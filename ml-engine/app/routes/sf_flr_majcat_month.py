@@ -238,7 +238,7 @@ _H_LYSP_REV = "_H_LYSP_SSN_REVISED_FIX"
 
 
 def _q(v):
-    return "'" + str(v).replace("'", "''") + "'"
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 def _qa(name):

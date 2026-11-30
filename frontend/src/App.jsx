@@ -2,7 +2,7 @@ import React, { useState, useRef, useCallback, useEffect, lazy, Suspense } from 
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { recordVisit } from './lib/recentPages';
 import CommandPalette from './components/CommandPalette';
-import { Toaster } from 'react-hot-toast';
+import HudToaster from './components/hud/HudToaster';
 /* Both imported EAGERLY, not lazily. They have to work in the situation where a
    lazy chunk is the thing that failed, and together they are a couple of KB. */
 import ErrorBoundary from './components/ErrorBoundary';
@@ -14,6 +14,9 @@ import { JobsProvider } from './contexts/JobsContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
+import PageLoader from './components/shell/PageLoader';
+import usePageEnter from './components/shell/usePageEnter';
+import { armShellSound } from './components/shell/shellSound';
 // three.js is ~150 kB of decoration. Loading it lazily keeps it out of the
 // initial bundle entirely; it is only ever mounted in dark mode.
 const ThreeBackground = lazy(() => import('./components/ThreeBackground'));
@@ -46,15 +49,12 @@ const SfAllocGapReport = lazy(() => import('./pages/SfAllocGapReport'));
 const SfStMjGap = lazy(() => import('./pages/SfStMjGap'));
 import ResetPassword from './pages/ResetPassword';
 
-/** Shown while a route chunk is in flight. Deliberately quiet — a spinner that
- *  appears for 80ms reads as a flicker, so this is a soft branded pulse. */
+/** Shown while a route chunk is in flight: the V2 bag mark with a soft shimmer and
+ *  "Opening page…" (static when motion is off). PageLoader carries role="status" itself. */
 function RouteFallback() {
   return (
-    <div className="flex h-full w-full items-center justify-center" role="status" aria-live="polite">
-      <div className="flex flex-col items-center gap-3">
-        <div className="h-8 w-8 rounded-full border-2 border-line border-t-brand animate-spin" />
-        <span className="text-[11px] text-content-muted">Loading…</span>
-      </div>
+    <div className="flex h-full min-h-[240px] w-full items-center justify-center">
+      <PageLoader />
     </div>
   );
 }
@@ -77,6 +77,8 @@ const UserManagement = lazy(() => import('./pages/admin/UserManagement'));
 const RoleManagement = lazy(() => import('./pages/admin/RoleManagement'));
 const Welcome = lazy(() => import('./pages/Welcome'));
 const DumpScheduler = lazy(() => import('./pages/DumpScheduler'));
+// Command HUD design-system showcase (Phase 2). Any signed-in user: it shows no business data.
+const DesignSystem = lazy(() => import('./pages/DesignSystem'));
 const Aks = {
   // Plan Live 360 / Plan Store Live: read-only views over the four monthly plans, shown in MIS.
   AksPlanLive360: lazy(() => import('./pages/MisPlanPages').then(m => ({ default: m.MisPlanLive360 }))),
@@ -93,6 +95,11 @@ function AppLayout() {
   // Drives the page ErrorBoundary's resetKey - see below.
   const { pathname } = useLocation();
   useEffect(() => { recordVisit(pathname); }, [pathname]);
+  // Page enter (slide + fade + blur, CSS only) and the optional route whoosh.
+  const pageRef = useRef(null);
+  usePageEnter(pageRef, pathname);
+  // Sounds stay silent until a click / key - and only if the viewer turned them on.
+  useEffect(() => armShellSound(), []);
   const { theme } = useTheme();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -164,7 +171,9 @@ function AppLayout() {
       {/* Ambient animated backdrop — dark mode only, sits behind everything.
           Gated on the theme here (not just inside the component) so the three.js
           chunk is never even fetched while the user is in light mode. */}
-      {theme === 'dark' && (
+      {/* V2 Retail fashion theme (30-Nov-2026): the neon particle field is retired - a fashion
+          brand reads clean. Kept behind VITE_AMBIENT=1 for anyone who wants it back. */}
+      {theme === 'dark' && import.meta.env.VITE_AMBIENT === '1' && (
         <Suspense fallback={null}><ThreeBackground /></Suspense>
       )}
 
@@ -197,14 +206,10 @@ function AppLayout() {
       {!sidebarCollapsed && (
         <div
           onMouseDown={onResizerMouseDown}
-          className="hidden lg:flex items-center justify-center w-3 shrink-0 cursor-col-resize group relative z-20 bg-transparent hover:bg-brand/10 transition-colors"
+          className="ck-resizer hidden lg:flex items-center justify-center w-2 -ml-1 shrink-0 cursor-col-resize group relative z-20 bg-transparent"
           title="Drag to resize sidebar"
         >
-          <div className="flex flex-col gap-[3px] opacity-0 group-hover:opacity-100 transition-opacity">
-            {[...Array(5)].map((_, i) => (
-              <div key={i} className="w-1 h-1 rounded-full bg-brand" />
-            ))}
-          </div>
+          <div className="relative h-8 w-[3px] rounded-full bg-brand/70 opacity-0 group-hover:opacity-100 transition-opacity duration-fast" />
         </div>
       )}
 
@@ -219,7 +224,7 @@ function AppLayout() {
         {/* Page content — tight padding so tables fill window edge-to-edge */}
         <main className="app-main flex-1 min-h-0 relative overflow-hidden">
           <div className="absolute inset-0 overflow-hidden p-3 md:p-4 flex flex-col">
-          <div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
+          <div ref={pageRef} className="flex-1 min-h-0 flex flex-col overflow-y-auto">
           {/* PAGE boundary. Inside <main>, so a page that throws leaves the sidebar and
               header usable and you can navigate away. resetKey is the pathname: without
               it the boundary latches and every subsequent page looks broken too. */}
@@ -337,6 +342,7 @@ function AppLayout() {
             {/* CATCH-ALL, and it must stay LAST. Without it an unmatched path rendered an
                 empty <main> inside a working shell: no message, nothing to click, and
                 indistinguishable from a render crash. */}
+            <Route path='/design-system' element={<ProtectedRoute><DesignSystem /></ProtectedRoute>} />
             <Route path='*' element={<NotFound />} />
           </Routes>
           </Suspense>
@@ -349,22 +355,8 @@ function AppLayout() {
       {/* Toaster renders outside .app-main, so the CSS remap can't reach it. It reads the
           design tokens straight off :root instead, which keeps it in step with the theme
           automatically rather than needing a hardcoded palette per mode. */}
-      <Toaster
-        position='top-right'
-        toastOptions={{
-          duration: 4000,
-          style: {
-            background: 'rgb(var(--c-bg-card))',
-            color: 'rgb(var(--c-text-primary))',
-            border: '1px solid rgb(var(--c-border))',
-            borderRadius: 'var(--r-lg)',
-            boxShadow: 'var(--sh-lg)',
-            fontSize: '12.5px',
-          },
-          success: { iconTheme: { primary: 'rgb(var(--c-success))', secondary: 'rgb(var(--c-bg-card))' } },
-          error:   { iconTheme: { primary: 'rgb(var(--c-danger))',  secondary: 'rgb(var(--c-bg-card))' } },
-        }}
-      />
+      {/* Command HUD toasts (Phase 2): same position, duration and icon colours as before. */}
+      <HudToaster />
     </div>
   );
 }

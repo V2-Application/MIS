@@ -28,6 +28,8 @@ const { dumps } = require('../routes/saleplan');
 // MIS / planning split (30-Nov-2026): both apps share DUMP_SCHEDULE, so each registers, runs and
 // reaps only the kinds it owns, and SCHEDULER_ENABLED=0 keeps this instance's crons off entirely.
 const { ownsViewKind, ownedKindSql, SCHEDULER_ENABLED, APP_MODULE } = require('../config/appModule');
+// Per-schedule mutex, transient-error retry and the fail-closed overlap guard (30-Nov-2026).
+const { createScheduleMutex, withRetry, checkOverlap } = require('./runGuard');
 /* The month-wise KPI load is a schedulable JOB rather than a dump — it runs the two loader
    procedures instead of writing files. Its module exposes the SAME { start, status } contract as
    `dumps`, so everything below dispatches on the kind and then treats them identically. */
@@ -98,6 +100,14 @@ const DEFAULT_TZ = process.env.TZ || 'Asia/Kolkata';
 
 const tasks = new Map();          // scheduleId -> cron task
 const activeJobs = new Map();     // scheduleId -> dump jobId (for a scoped Stop)
+const runMutex = createScheduleMutex();   // scheduleId -> the run in flight in THIS process (see runSchedule)
+
+/* Retry for the scheduler's OWN bookkeeping statements only (see runGuard.js for why each one is
+   safe to send twice). A statement that still fails after the retries is logged - never silently
+   swallowed - and the caller decides whether the run can carry on without it. */
+const bk = (label, fn) => withRetry(fn, { label });
+const bkSoft = (label, fn) => bk(label, fn)
+  .catch(e => { console.warn(`[dump-sched] ${label}: not written - ${String(e && e.message || e).split('\n')[0]}`); });
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -416,22 +426,76 @@ async function notifyFailure(pool, { scheduleId, runId, label, viewKind, trigger
 // `user` — the login name of whoever pressed Run now (MANUAL runs only, db-scripts/339). A cron fire
 // has no person behind it and leaves TRIGGERED_BY NULL; the run log falls back to the schedule's
 // CURRENT owner there, which stays truthful when an administrator reassigns the schedule.
-async function runSchedule(scheduleId, { trigger = 'SCHEDULED', viewKind = 'plan', config = null, timeoutMin = null, name = '', origin = null, user = null } = {}) {
+//
+// ONE RUN PER SCHEDULE PER PROCESS (runMutex). The cross-host guard below ignores this host's own
+// rows, and only the report-dump kinds have an in-memory duplicate lock (_dumpLocks in
+// routes/saleplan.js), so without this a second Run now - or Run now landing on a cron fire - ran a
+// non-dump kind (a load, the morning chain, ...) twice at once here. The second caller gets a
+// SKIPPED run row saying so, which is what a report-dump DUP already produced.
+//
+// NEVER REJECTS. Both callers fire and forget (routes/dumpScheduler.js run-now, the cron callback
+// below) and this process has no unhandledRejection handler, so a throw here - e.g. Snowflake down
+// when the RUN row is inserted - used to be an unhandled rejection, which on Node 22 ends the
+// process. It now resolves { status: 'FAILED', error } and logs.
+async function runSchedule(scheduleId, opts = {}) {
+  const label = opts.name || `schedule ${scheduleId}`;
+  const holder = runMutex.tryAcquire(scheduleId, { trigger: opts.trigger || 'SCHEDULED' });
+  if (holder) {
+    const msg = `Already running on this server (${INSTANCE}) since `
+      + `${new Date(holder.since).toISOString()} (${holder.trigger}) - skipped so the same schedule does not run twice at once`;
+    console.log(`[dump-sched] ${label}: skipped (${msg})`);
+    await recordSkippedRun(scheduleId, opts, msg);
+    return { status: 'SKIPPED' };
+  }
+  try {
+    return await runScheduleOnce(scheduleId, opts);
+  } catch (e) {
+    const why = explainError(e);
+    console.error(`[dump-sched] ${label}: could not start - ${why}`);
+    return { status: 'FAILED', error: why };
+  } finally {
+    runMutex.release(scheduleId);
+  }
+}
+
+// A RUN row for a run the mutex turned away, so a second click is visible in Recent Activity. The
+// parent schedule is not touched: the run in flight owns its displayed status. Best-effort.
+async function recordSkippedRun(scheduleId, { trigger = 'SCHEDULED', origin = null, user = null } = {}, msg) {
+  try {
+    const id = await bk('skipped run id', () => D.nextId(D.SEQ.RUN));
+    await D.exec(`INSERT INTO ${D.T.RUN} (ID, SCHEDULE_ID, TRIGGER_TYPE, STATUS, STARTED_AT, COMPLETED_AT, DURATION_MS, HOST_NAME, ORIGIN_HOST, HEARTBEAT_AT, TRIGGERED_BY, ERROR_MSG)
+              VALUES (@id, @sid, @tr, 'SKIPPED', CURRENT_TIMESTAMP(), CURRENT_TIMESTAMP(), 0, @host, @orig, CURRENT_TIMESTAMP(), @user, @err)`, {
+      id, sid: scheduleId, tr: trigger, host: INSTANCE,
+      orig: origin ? String(origin).slice(0, 150) : null,
+      user: user ? String(user).trim().slice(0, 100) : null,
+      err: msg,
+    });
+  } catch (e) { console.warn(`[dump-sched] schedule ${scheduleId}: skipped-run row not written - ${String(e.message).split('\n')[0]}`); }
+}
+
+async function runScheduleOnce(scheduleId, { trigger = 'SCHEDULED', viewKind = 'plan', config = null, timeoutMin = null, name = '', origin = null, user = null } = {}) {
   const maxWaitMs = timeoutMin && timeoutMin > 0 ? timeoutMin * 60 * 1000 : MAX_WAIT_MIN * 60 * 1000;
   const label = name || `schedule ${scheduleId}`;
 
   const pool = null;   // the SQL Server pool is gone; kept only for notifyFailure's old signature
   const t0 = Date.now();
+  let jobId = null;    // declared up here: the heartbeat below reads it
   // Born QUEUED, not RUNNING: the dump API caps concurrency, so a fired schedule may wait behind
   // another dump for the better part of an hour. Claiming RUNNING for that whole wait made a queued
   // run indistinguishable from a wedged one (0 files, no timing) and it is simply not true.
   // The id is drawn from the sequence first (Snowflake has no OUTPUT INSERTED).
-  const runId = await D.nextId(D.SEQ.RUN);
-  await D.exec(`INSERT INTO ${D.T.RUN} (ID, SCHEDULE_ID, TRIGGER_TYPE, STATUS, STARTED_AT, HOST_NAME, ORIGIN_HOST, HEARTBEAT_AT, TRIGGERED_BY)
+  // Both statements are retried on a transient error. NEXTVAL: a retry only burns a number. The
+  // INSERT: an "ack lost" error may hide a row that DID land, so before each retry the row is read
+  // back by its id and the retry is skipped when it is already there - never two rows for one run.
+  const runId = await bk(`${label}: run id`, () => D.nextId(D.SEQ.RUN));
+  await withRetry(() => D.exec(`INSERT INTO ${D.T.RUN} (ID, SCHEDULE_ID, TRIGGER_TYPE, STATUS, STARTED_AT, HOST_NAME, ORIGIN_HOST, HEARTBEAT_AT, TRIGGERED_BY)
             VALUES (@id, @sid, @tr, 'QUEUED', CURRENT_TIMESTAMP(), @host, @orig, CURRENT_TIMESTAMP(), @user)`, {
     id: runId, sid: scheduleId, tr: trigger, host: INSTANCE,
     orig: origin ? String(origin).slice(0, 150) : null,
     user: user ? String(user).trim().slice(0, 100) : null,
+  }), {
+    label: `${label}: run row ${runId}`,
+    beforeRetry: async () => !!(await D.one(`SELECT ID FROM ${D.T.RUN} WHERE ID=@id`, { id: runId }).catch(() => null)),
   });
 
   // "I am still alive" ticker, running for the whole life of this run — queue wait included, since a
@@ -478,8 +542,16 @@ async function runSchedule(scheduleId, { trigger = 'SCHEDULED', viewKind = 'plan
   // stamped by Snowflake's one clock, with HOST_NAME breaking an exact tie, so both sides agree on the
   // winner. GUARD_SETTLE_MS lets a peer's INSERT that began just before ours commit before we look -
   // without it, a peer that started first but committed after our check would also proceed.
+  //
+  // FAIL-CLOSED (30-Nov-2026). This query used to end in `.catch(() => null)`, so a Snowflake hiccup
+  // read as "no conflict" and BOTH hosts ran. Transient errors are now retried (runGuard.withRetry);
+  // if the check still cannot answer, this run does NOT start and is closed FAILED with the reason.
+  // FAILED rather than SKIPPED on purpose: SKIPPED means "another server is doing it" and is not
+  // mailed, but here nobody knows that - the work may simply not happen, so the creator gets the
+  // usual failure mail. Run now UX is unchanged in the normal case: the route already answered
+  // { started: true } before this point, and the run log shows the FAILED row like any other.
   await new Promise(r => setTimeout(r, GUARD_SETTLE_MS));
-  const conflict = await D.one(`SELECT r.STATUS, r.HOST_NAME
+  const guard = await checkOverlap(() => D.one(`SELECT r.STATUS, r.HOST_NAME
                FROM ${D.T.RUN} r
                JOIN ${D.T.RUN} me ON me.ID = @rid
              WHERE r.SCHEDULE_ID=@sid AND r.ID <> @rid AND r.STATUS IN ('RUNNING','QUEUED')
@@ -487,31 +559,47 @@ async function runSchedule(scheduleId, { trigger = 'SCHEDULED', viewKind = 'plan
                AND r.HEARTBEAT_AT > DATEADD(MINUTE, -${HEARTBEAT_STALE_MIN}, CURRENT_TIMESTAMP())
                AND (r.STARTED_AT < me.STARTED_AT
                     OR (r.STARTED_AT = me.STARTED_AT AND r.HOST_NAME < @host))
-             ORDER BY r.STARTED_AT, r.HOST_NAME LIMIT 1`, { sid: scheduleId, rid: runId, host: INSTANCE })
-    .catch(() => null);
+             ORDER BY r.STARTED_AT, r.HOST_NAME LIMIT 1`, { sid: scheduleId, rid: runId, host: INSTANCE }),
+    { label: `${label}: overlap check` });
+  if (guard.error) {
+    clearInterval(beat);
+    const why = `Not started: the check for the same schedule running on another server failed `
+      + `(${explainError(guard.error)}) - skipped rather than risk two servers writing the same files`;
+    console.error(`[dump-sched] ${label}: ${why}`);
+    await bkSoft(`${label}: run ${runId} FAILED`, () => D.exec(`UPDATE ${D.T.RUN}
+                 SET STATUS='FAILED', COMPLETED_AT=CURRENT_TIMESTAMP(), DURATION_MS=@dur, ERROR_MSG=@err
+               WHERE ID=@id AND STATUS IN ('RUNNING','QUEUED')`, { id: runId, dur: Date.now() - t0, err: why.slice(0, 4000) }));
+    await bkSoft(`${label}: schedule status`, () => D.exec(`UPDATE ${D.T.SCHEDULE}
+                 SET LAST_RUN_AT=CURRENT_TIMESTAMP(), LAST_STATUS='FAILED', LAST_RUN_ID=@rid, LAST_HOST=@host
+               WHERE ID=@sid AND (LAST_RUN_ID IS NULL OR LAST_RUN_ID <= @rid)`, { sid: scheduleId, rid: runId, host: INSTANCE }));
+    notifyFailure(pool, { scheduleId, runId, label, viewKind, trigger, user, origin, why });   // not awaited; never throws
+    return { status: 'FAILED', error: why };
+  }
+  const conflict = guard.conflict;
   if (conflict) {
     clearInterval(beat);
     const msg = `Already ${String(conflict.STATUS).toLowerCase()} on ${conflict.HOST_NAME} — skipped to avoid two servers writing the same files`;
     console.log(`[dump-sched] ${label}: skipped (${msg})`);
     // The RUN row only. DUMP_SCHEDULE is deliberately left alone: the other host's run owns the
     // schedule's displayed status, and stamping SKIPPED over its RUNNING would be a lie.
-    await D.exec(`UPDATE ${D.T.RUN}
+    await bkSoft(`${label}: run ${runId} SKIPPED`, () => D.exec(`UPDATE ${D.T.RUN}
                  SET STATUS='SKIPPED', COMPLETED_AT=CURRENT_TIMESTAMP(), DURATION_MS=0, ERROR_MSG=@err
-               WHERE ID=@id`, { id: runId, err: msg })
-      .catch(() => {});
+               WHERE ID=@id`, { id: runId, err: msg }));
     return { status: 'SKIPPED' };
   }
 
   // Reflect QUEUED on the parent schedule immediately so the UI shows live status and starts
   // polling (matters most for manual "Run now") — it just says "waiting", not "working".
   // LAST_HOST rides along so the schedules table can say WHERE a busy schedule is busy.
-  await D.exec(`UPDATE ${D.T.SCHEDULE}
+  await bkSoft(`${label}: schedule QUEUED`, () => D.exec(`UPDATE ${D.T.SCHEDULE}
             SET LAST_RUN_AT=CURRENT_TIMESTAMP(), LAST_STATUS='QUEUED', LAST_RUN_ID=@rid, LAST_HOST=@host
-            WHERE ID=@sid`, { sid: scheduleId, rid: runId, host: INSTANCE })
-    .catch(() => {});
+            WHERE ID=@sid`, { sid: scheduleId, rid: runId, host: INSTANCE }));
 
+  // Both statements are retried on a transient error (each is safe to apply twice: the CASE keeps
+  // the first ERROR_MSG, the schedule update is guarded on LAST_RUN_ID). A hiccup here used to be
+  // swallowed and leave the row RUNNING until the next restart's reap.
   const finish = async (status, files, errMsg, timing, jobId) => {
-    await D.exec(`UPDATE ${D.T.RUN}
+    await bkSoft(`${label}: run ${runId} ${status}`, () => D.exec(`UPDATE ${D.T.RUN}
               SET STATUS=@st, COMPLETED_AT=CURRENT_TIMESTAMP(), DURATION_MS=@dur, ROWS_SYNCED=@files,
                   TIMING_INFO=@tim, JOB_ID=@job,
                   -- Stopped from the other server: keep its "Stopped by ..." message.
@@ -519,23 +607,35 @@ async function runSchedule(scheduleId, { trigger = 'SCHEDULED', viewKind = 'plan
               WHERE ID=@id`, {
       id: runId, st: status, dur: Date.now() - t0, files: files == null ? null : files,
       tim: timing ? String(timing).slice(0, 200) : null, job: jobId || null, err: errMsg || null,
-    }).catch(() => {});
+    }));
     // Guarded on LAST_RUN_ID exactly as markRunning is: with two servers on one database, the other
     // one may have claimed this schedule with a NEWER run while ours was finishing. The newest run
     // owns the displayed status, so we must not overwrite it with our terminal state.
-    await D.exec(`UPDATE ${D.T.SCHEDULE}
+    await bkSoft(`${label}: schedule ${status}`, () => D.exec(`UPDATE ${D.T.SCHEDULE}
               SET LAST_RUN_AT=CURRENT_TIMESTAMP(), LAST_STATUS=@st, LAST_RUN_ID=@rid, LAST_HOST=@host
               WHERE ID=@sid AND (LAST_RUN_ID IS NULL OR LAST_RUN_ID <= @rid)`,
-      { sid: scheduleId, st: status, rid: runId, host: INSTANCE })
-      .catch(() => {});
+      { sid: scheduleId, st: status, rid: runId, host: INSTANCE }));
   };
 
-  let jobId = null;
   // The schedule's optional "File name" (config.fileName), else its Name: what every file this run
   // writes is called (see _fileHead in routes/saleplan.js). Stamped right after the starter returns.
   const fileName = String((config && config.fileName) || name || '').trim();
   const startedAt = Date.now();
   try {
+    /* RE-RUN SAFETY (for a person deciding whether to press Run now again after a FAILED row - the
+       engine itself NEVER retries a job, see runGuard.js):
+         safe     - every file dump (plan/gap, monthly_*, store-plan roll-ups, mis_report, inv_report,
+                    bin_wise, day_trend, tna, var_po_*, scm_report, alloc_gap, stmj_gap,
+                    wk_purchase_plan, gandola_report): files are rewritten / resume-aware, though a
+                    re-run writes them again; mis_health_check (read-only);
+                    aks_day_ref_load (a MERGE over the window, see morningChain.js)
+         check first - the loader procs (aks_open_stock_load, vert_inv_build, month_kpi_load / month_art_kpi_load,
+                    mis_day_load, mis_month_stock_load, aks_day_var_ref_load, mis_var_po_load,
+                    mis_cc_rebuild): idempotent only if the proc replaces its window - the
+                    24-Nov-2026 tripled day-wise stock came from concurrent runs, not a re-run
+         not safe - aks_auto_sale_daily and aks_ajay_pipeline (generate -> approve -> Auto PR
+                    create downstream documents); anything that mails its output.
+       When in doubt treat a kind as "check first". */
     // Both starters share the same contract (return { jobId }, throw .code 'BAD_REQUEST'|'DUP') and
     // the same job store, so everything below this line is identical for either dump kind.
     // The report-style branch covers plan/gap AND monthly_plan/monthly_gap — toDumpOpts emits the
@@ -931,6 +1031,12 @@ function dirSize(p) {
   return total;
 }
 
+// MISSED RUNS ARE NOT CAUGHT UP. node-cron only fires while the process is up; a fire that falls in
+// a restart window (or while this host is down) is simply lost - there is no "last fired" bookmark
+// and nothing at boot compares CRON_EXPR with LAST_RUN_AT. Deliberately not built here: this app runs
+// with DUMP_SCHEDULER_ENABLED=0 permanently (README, "MIS stays in Sale Plan too"), so Sale Plan
+// fires every cron and this instance only executes Run now. Catch-up, if ever wanted, belongs in the
+// app that owns the crons, and must respect the RE-RUN SAFETY notes in runScheduleOnce.
 async function initDumpScheduler() {
   // Crons off (DUMP_SCHEDULER_ENABLED=0): the other app still owns these schedules, so leave its runs
   // and staging alone - reaping or sweeping here could kill a dump it is writing right now.

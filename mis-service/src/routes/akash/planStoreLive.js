@@ -29,6 +29,7 @@ const router  = express.Router();
 
 const sf = require('../../db/snowflake');
 const { postJson } = require('../../utils/mlHttp');
+const { sendJsonWithStreamedArray } = require('../../utils/jsonStream');
 const fixOverride = require('../../db/spFixOverride');
 const { requireAuth }       = require('../../middleware/auth');
 const { requirePermission } = require('../../middleware/rbac');
@@ -244,9 +245,9 @@ router.get('/status', requirePermission(PERM), asyncHandler(async (req, res) => 
    BGT PUR INIT = PURCHASE_QTY; no HAS_* flags, WITHOUT STR sale, PUR_SHARE, SALE_SESSION, SP_TABLE,
    RDC_BGT_PUR_INIT, MTF_SESSION. */
 const COLS = ['MONTH_YEAR', 'MONTH_ID', 'ST_CD', 'ST_NM', 'RDC_CD', 'MAJ_CAT',
-  'SALE_BGT_Q', 'SALE_BGT_V', 'GANDOLA', 'DISPLAY', 'DISPLAY_V', 'TRANSFER_QTY', 'PURCHASE_QTY',
+  'SALE_BGT_Q', 'SALE_BGT_V', 'GANDOLA', 'DISPLAY', 'DISPLAY_V', 'ST_MODEL_FIX', 'TRANSFER_QTY', 'PURCHASE_QTY',
   'AUTO_FIX_L7D', 'AUTO_FIX_MTD', 'AUTO_FIX_L30D'];
-const NUM = new Set(['MONTH_ID', 'SALE_BGT_Q', 'SALE_BGT_V', 'GANDOLA', 'DISPLAY', 'DISPLAY_V', 'TRANSFER_QTY', 'PURCHASE_QTY',
+const NUM = new Set(['MONTH_ID', 'SALE_BGT_Q', 'SALE_BGT_V', 'GANDOLA', 'DISPLAY', 'DISPLAY_V', 'ST_MODEL_FIX', 'TRANSFER_QTY', 'PURCHASE_QTY',
   'AUTO_FIX_L7D', 'AUTO_FIX_MTD', 'AUTO_FIX_L30D']);
 const qid = c => `"${c}"`;
 const shown = c => (NUM.has(c) && c !== 'MONTH_ID' && c !== 'PUR_SHARE' ? `ROUND(${qid(c)}, 2)` : qid(c));
@@ -279,12 +280,24 @@ router.get('/rows', requirePermission(PERM), asyncHandler(async (req, res) => {
   const page = all ? 1 : Math.max(1, parseInt(q.page, 10) || 1);
   const dir = String(q.dir || '').toLowerCase() === 'desc' ? 'DESC' : 'ASC';
   const sort = COLS.includes(q.sort) ? `${qid(q.sort)} ${dir} NULLS LAST` : 'MONTH_ID, ST_CD, MAJ_CAT';
+  const rowsSql = `SELECT ${COLS.map(c => `${shown(c)} AS ${qid(c)}`).join(', ')} FROM ${V_LIVE} ${w}
+              ORDER BY ${sort} LIMIT ${limit} OFFSET ${(page - 1) * limit}`;
+  const envelope = (rows, cnt) => ({ data: rows, total: Number(cnt?.N || 0), page, limit, columns: COLS, naCols: [], totals: null });
+  if (all) {
+    /* all=true (up to 2,000,000 rows): the same JSON, written row by row (utils/jsonStream.js)
+       instead of one in-memory array + string. The COUNT still runs alongside. */
+    const cntP = sf.queryOne(`SELECT COUNT(*) AS N FROM ${V_LIVE} ${w}`);
+    cntP.catch(() => {});   // awaited below; this only stops an early rejection being "unhandled"
+    return sendJsonWithStreamedArray(res, {
+      envelope: async () => envelope(null, await cntP),
+      rows: onRow => sf.stream(rowsSql, {}, onRow, { timeout: 600 }),
+    });
+  }
   const [rows, cnt] = await Promise.all([
-    sf.query(`SELECT ${COLS.map(c => `${shown(c)} AS ${qid(c)}`).join(', ')} FROM ${V_LIVE} ${w}
-              ORDER BY ${sort} LIMIT ${limit} OFFSET ${(page - 1) * limit}`, {}, { timeout: 600 }),
+    sf.query(rowsSql, {}, { timeout: 600 }),
     sf.queryOne(`SELECT COUNT(*) AS N FROM ${V_LIVE} ${w}`),
   ]);
-  res.json({ data: rows, total: Number(cnt?.N || 0), page, limit, columns: COLS, naCols: [], totals: null });
+  res.json(envelope(rows, cnt));
 }));
 
 router.get('/distinct', requirePermission(PERM), asyncHandler(async (req, res) => {

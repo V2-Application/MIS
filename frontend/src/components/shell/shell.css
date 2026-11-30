@@ -1,0 +1,256 @@
+/* ══════════════════════════════════════════════════════════════════════════════════════
+   APP SHELL - the signed-in frame: navigation column, header, page transition, route
+   loader (V2 Retail fashion look, 30-Nov-2026).
+
+   Reads like the menu of a premium fashion store: a clean ivory/white column with a hairline
+   edge, small Jost caps for section names, a slim red bar + soft red tint for the selected
+   page, the V2 red bag at the top. Evening (dark) is warm charcoal from the same tokens
+   (styles/hud-theme.css), so both themes work without overrides.
+
+   Prefix: ck-. Every animation here stops under Performance mode (html[data-perf="on"]) and
+   prefers-reduced-motion (kill switches at the bottom). CSS only, no JS animation.
+   ══════════════════════════════════════════════════════════════════════════════════════ */
+
+/* ── Column ───────────────────────────────────────────────────────────────────────── */
+.ck-rail {
+  position: relative;
+  background: rgb(var(--c-bg-card));
+  border-right: 1px solid rgb(var(--c-border));
+}
+
+/* ── Column header: bag mark + "V2 MIS" + editorial tagline ───────────────────────── */
+.ck-brand-name {
+  font-family: var(--font-display); font-weight: 600; font-size: 14px; line-height: 1;
+  letter-spacing: 0.22em; text-transform: uppercase; color: rgb(var(--c-text-primary));
+}
+.ck-brand-tag {
+  font-family: var(--font-serif); font-style: italic; font-weight: 400; font-size: 12px; line-height: 1.1;
+  color: rgb(var(--c-text-muted));
+}
+.ck-brand-tag b { font-weight: 400; color: rgb(var(--c-brand)); }
+
+/* Small square icon buttons in the column chrome (collapse / close / sign out). */
+/* display sits in :where() (zero specificity) so Tailwind's hidden / md:hidden / lg:inline-flex
+   on the same element still win. */
+:where(.ck-ctl), :where(.ck-ibtn) { display: inline-flex; }
+.ck-ctl {
+  align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--r-md);
+  color: rgb(var(--c-text-muted)); background: transparent;
+  transition: color var(--dur-fast), background-color var(--dur-fast);
+}
+.ck-ctl:hover { color: rgb(var(--c-text-primary)); background: rgb(var(--c-bg-hover)); }
+.ck-ctl:focus-visible { outline: none; box-shadow: 0 0 0 2px rgb(var(--c-cyan) / 0.7); }
+
+/* ── Search field (opens the Ctrl+K palette) ──────────────────────────────────────── */
+.ck-cmd {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 10px;
+  border: 1px solid rgb(var(--c-border)); border-radius: var(--r-lg);
+  background: rgb(var(--c-bg-base)); color: rgb(var(--c-text-muted));
+  font-family: var(--font-ui); font-size: 12px; font-weight: 400;
+  transition: color var(--dur-fast), border-color var(--dur-fast), background-color var(--dur-fast);
+}
+.ck-cmd:hover { color: rgb(var(--c-text-secondary)); border-color: rgb(var(--c-border-strong)); background: rgb(var(--c-bg-card)); }
+.ck-cmd:focus-visible { outline: none; border-color: rgb(var(--c-cyan)); box-shadow: 0 0 0 2px rgb(var(--c-cyan) / 0.25); }
+.ck-cmd kbd {
+  margin-left: auto; padding: 1px 5px; border-radius: var(--r-sm); border: 1px solid rgb(var(--c-border));
+  background: rgb(var(--c-bg-card));
+  font-family: var(--font-display); font-size: 9.5px; font-weight: 500; letter-spacing: 0.08em; color: rgb(var(--c-text-muted));
+}
+.ck-cmd--icon { width: 36px; height: 32px; margin: 0 auto; justify-content: center; padding: 0; }
+
+/* ── Section header: small Jost caps in muted gold, no numbering ──────────────────── */
+.ck-group {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 12px 14px 5px 14px;
+  color: rgb(var(--c-cyan) / 0.85);
+  transition: color var(--dur-fast);
+}
+.ck-group:focus-visible { outline: none; box-shadow: inset 0 0 0 1px rgb(var(--c-cyan) / 0.7); border-radius: var(--r-md); }
+.ck-group-label {
+  flex: 1; min-width: 0; text-align: left;
+  font-family: var(--font-display); font-weight: 500; font-size: 10px; letter-spacing: 0.24em; text-transform: uppercase;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ck-group-chev { flex-shrink: 0; opacity: 0.55; transition: transform var(--dur-base) var(--ease-premium), opacity var(--dur-fast); }
+.ck-group:hover { color: rgb(var(--c-cyan)); }
+.ck-group:hover .ck-group-chev { opacity: 1; }
+.ck-group.is-live { color: rgb(var(--c-cyan)); }
+
+/* ── Nav rows ─────────────────────────────────────────────────────────────────────── */
+.ck-row {
+  position: relative; display: flex; align-items: center; gap: 9px; width: calc(100% - 12px); margin: 0 6px;
+  min-height: 30px; padding-right: 10px; border-radius: var(--r-md); text-align: left;
+  color: rgb(var(--c-text-secondary));
+  transition: color var(--dur-fast), background-color var(--dur-fast);
+}
+.ck-row:hover { color: rgb(var(--c-text-primary)); background: rgb(var(--c-bg-hover)); }
+.ck-row:focus-visible { outline: none; box-shadow: inset 0 0 0 1px rgb(var(--c-cyan) / 0.8); }
+.ck-row.is-trail { color: rgb(var(--c-text-primary)); }
+.ck-row.is-trail .ck-label { font-weight: 600; }
+
+/* Label: Inter, compact but readable. */
+.ck-label { font-family: var(--font-ui); font-size: 12.5px; font-weight: 450; line-height: 1.25; letter-spacing: 0.005em; }
+
+/* Icon: plain, no box - the label carries the row. */
+.ck-chip {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 18px; height: 18px;
+  color: rgb(var(--c-text-muted)); transition: color var(--dur-fast);
+}
+.ck-chip--sm { width: 16px; height: 16px; }
+.ck-row:hover .ck-chip { color: rgb(var(--c-text-primary)); }
+.ck-row.is-trail .ck-chip { color: rgb(var(--c-text-secondary)); }
+
+/* Selected page: red text, slim red bar on the left, soft red tint - like a chosen category. */
+.ck-row.is-active { color: rgb(var(--c-brand)); background: rgb(var(--c-brand-soft)); }
+.ck-row.is-active .ck-label { font-weight: 600; }
+.ck-row.is-active .ck-chip { color: rgb(var(--c-brand)); }
+.ck-row.is-active::before {
+  content: ''; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2.5px; border-radius: 0 2px 2px 0;
+  background: rgb(var(--c-brand));
+}
+.ck-twisty { flex-shrink: 0; color: rgb(var(--c-text-muted)); opacity: 0.8; transition: transform var(--dur-base) var(--ease-premium); }
+
+/* Favourites (pinned pages): gold star + count. */
+.ck-fav-head { color: rgb(var(--c-cyan)); }
+.ck-count {
+  font-family: var(--font-display); font-weight: 500; font-size: 10px; line-height: 1; letter-spacing: 0.04em;
+  padding: 2px 6px; border-radius: var(--r-pill);
+  color: rgb(var(--c-cyan)); background: rgb(var(--c-cyan) / 0.1);
+}
+
+/* ── Collapsed column: icons only (labels in tooltips) ────────────────────────────── */
+.ck-ichip {
+  position: relative; display: flex; align-items: center; justify-content: center; width: 36px; height: 32px; margin: 0 auto;
+  border-radius: var(--r-md); color: rgb(var(--c-text-secondary));
+  transition: color var(--dur-fast), background-color var(--dur-fast);
+}
+.ck-ichip:hover { color: rgb(var(--c-text-primary)); background: rgb(var(--c-bg-hover)); }
+.ck-ichip:focus-visible { outline: none; box-shadow: 0 0 0 2px rgb(var(--c-cyan) / 0.7); }
+.ck-ichip.is-trail { color: rgb(var(--c-text-primary)); background: rgb(var(--c-bg-hover)); }
+.ck-ichip.is-active { color: rgb(var(--c-brand)); background: rgb(var(--c-brand-soft)); }
+.ck-ichip.is-active::before {
+  content: ''; position: absolute; left: -6px; top: 7px; bottom: 7px; width: 2.5px; border-radius: 0 2px 2px 0;
+  background: rgb(var(--c-brand));
+}
+.ck-ichip--fav { color: rgb(var(--c-cyan)); }
+.ck-ichip--fav.is-active { color: rgb(var(--c-brand)); }
+.ck-tick { display: flex; justify-content: center; padding: 5px 0; }
+.ck-tick::before { content: ''; width: 20px; height: 1px; background: rgb(var(--c-border-strong)); }
+
+/* ── Profile card ─────────────────────────────────────────────────────────────────── */
+.ck-avatar {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 32px; height: 32px;
+  border-radius: 9999px; background: rgb(var(--c-brand)); color: #fff;
+  font-family: var(--font-display); font-weight: 600; font-size: 11.5px; letter-spacing: 0.06em;
+}
+.ck-avatar--sm { width: 28px; height: 28px; font-size: 10px; }
+.ck-person { font-family: var(--font-ui); font-size: 12.5px; font-weight: 600; color: rgb(var(--c-text-primary)); }
+.ck-person-sub { font-family: var(--font-ui); font-size: 11px; color: rgb(var(--c-text-muted)); }
+.ck-link {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 0;
+  font-family: var(--font-display); font-weight: 500; font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase;
+  color: rgb(var(--c-text-secondary));
+  background-image: linear-gradient(currentColor, currentColor); background-repeat: no-repeat;
+  background-size: 0% 1px; background-position: 0 100%;
+  transition: color var(--dur-fast), background-size var(--dur-base) var(--ease-premium);
+}
+.ck-link:hover { color: rgb(var(--c-text-primary)); background-size: 100% 1px; }
+.ck-link.is-danger:hover { color: rgb(var(--c-brand)); }
+.ck-link:focus-visible { outline: none; box-shadow: 0 0 0 2px rgb(var(--c-cyan) / 0.6); border-radius: 2px; }
+.ck-foot { font-family: var(--font-display); font-size: 9.5px; font-weight: 500; letter-spacing: 0.18em; text-transform: uppercase; color: rgb(var(--c-text-muted)); }
+
+/* ── Resize handle (App.jsx): a hairline that turns red on hover / drag ───────────── */
+.ck-resizer::before {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; transform: translateX(-50%);
+  background: transparent; transition: background-color var(--dur-fast);
+}
+.ck-resizer:hover::before, .ck-resizer:active::before { background: rgb(var(--c-brand) / 0.7); }
+
+/* ── Header ───────────────────────────────────────────────────────────────────────── */
+.ck-header { background: rgb(var(--c-bg-card)); border-bottom: 1px solid rgb(var(--c-border)); }
+/* Slim accent under the bar: V2 red into blush, fading out. */
+.ck-hdr-rule {
+  position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; pointer-events: none;
+  background: linear-gradient(90deg, rgb(var(--c-brand)) 0%, rgb(var(--c-violet) / 0.7) 38%, rgb(var(--c-violet) / 0) 78%);
+}
+.ck-crumb {
+  font-family: var(--font-display); font-weight: 500; font-size: 10.5px; letter-spacing: 0.2em; text-transform: uppercase;
+  color: rgb(var(--c-text-muted));
+}
+.ck-title {
+  font-family: var(--font-display); font-weight: 600; font-size: 13px; letter-spacing: 0.16em; text-transform: uppercase;
+  color: rgb(var(--c-text-primary));
+}
+.ck-user { font-family: var(--font-ui); font-size: 12px; font-weight: 500; color: rgb(var(--c-text-secondary)); }
+.ck-hdr-sep { width: 1px; height: 18px; background: rgb(var(--c-border)); }
+
+/* Minimal icon buttons in the header (bell, sound, performance). */
+.ck-ibtn {
+  position: relative; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 30px; height: 30px; border-radius: 9999px; color: rgb(var(--c-text-muted));
+  transition: color var(--dur-fast), background-color var(--dur-fast);
+}
+.ck-ibtn:hover { color: rgb(var(--c-text-primary)); background: rgb(var(--c-bg-hover)); }
+.ck-ibtn:focus-visible { outline: none; box-shadow: 0 0 0 2px rgb(var(--c-cyan) / 0.7); }
+.ck-ibtn.is-on { color: rgb(var(--c-cyan)); }
+.ck-ibtn.is-on::after {
+  content: ''; position: absolute; bottom: 3px; left: 50%; width: 3px; height: 3px; margin-left: -1.5px;
+  border-radius: 9999px; background: currentColor;
+}
+
+/* Day / Evening switch. */
+.ck-theme {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px 0 8px; flex-shrink: 0;
+  border: 1px solid rgb(var(--c-border)); border-radius: 9999px; color: rgb(var(--c-text-secondary));
+  font-family: var(--font-display); font-weight: 500; font-size: 10px; letter-spacing: 0.2em; text-transform: uppercase;
+  transition: color var(--dur-fast), border-color var(--dur-fast), background-color var(--dur-fast);
+}
+.ck-theme:hover { color: rgb(var(--c-text-primary)); border-color: rgb(var(--c-border-strong)); background: rgb(var(--c-bg-hover)); }
+.ck-theme:focus-visible { outline: none; box-shadow: 0 0 0 2px rgb(var(--c-cyan) / 0.7); }
+.ck-theme svg { color: rgb(var(--c-cyan)); }
+
+/* ── Page enter: fade + 8px rise. Fill mode `backwards` so no transform is left on the
+   scroll container afterwards - fixed-position modals inside pages keep positioning
+   against the viewport. ───────────────────────────────────────────────────────────── */
+.ck-page-enter { animation: ck-page-in 240ms var(--ease-premium) backwards; }
+@keyframes ck-page-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* ── Route loader: the bag mark with a soft shimmer ───────────────────────────────── */
+.ck-loader-mark { position: relative; display: inline-block; overflow: hidden; line-height: 0; animation: ck-breathe 1.8s var(--ease-in-out) infinite alternate; }
+.ck-loader-mark::after {
+  content: ''; position: absolute; top: -10%; bottom: -10%; left: -60%; width: 45%; pointer-events: none;
+  background: linear-gradient(100deg, transparent, rgb(255 255 255 / 0.55), transparent);
+  transform: skewX(-18deg);
+  animation: ck-shimmer 1.6s var(--ease-in-out) infinite;
+}
+@keyframes ck-shimmer { 0% { left: -60%; } 70%, 100% { left: 120%; } }
+@keyframes ck-breathe { from { opacity: 0.82; } to { opacity: 1; } }
+.ck-loader-bar { position: relative; width: 72px; height: 1px; overflow: hidden; background: rgb(var(--c-border-strong)); }
+.ck-loader-bar::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 40%; background: rgb(var(--c-brand));
+  animation: ck-slide 1.3s var(--ease-in-out) infinite;
+}
+@keyframes ck-slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+.ck-loader-text {
+  font-family: var(--font-display); font-weight: 500; font-size: 10.5px; letter-spacing: 0.28em; text-transform: uppercase;
+  color: rgb(var(--c-text-muted));
+}
+
+/* ── Kill switches ─────────────────────────────────────────────────────────────────── */
+html[data-perf='on'] .ck-page-enter,
+html[data-perf='on'] .ck-loader-mark,
+html[data-perf='on'] .ck-loader-mark::after,
+html[data-perf='on'] .ck-loader-bar::after { animation: none !important; }
+html[data-perf='on'] .ck-loader-mark::after { display: none; }
+html[data-perf='on'] .ck-loader-bar::after { left: 30%; }
+html[data-perf='on'] .ck-row, html[data-perf='on'] .ck-chip, html[data-perf='on'] .ck-ichip,
+html[data-perf='on'] .ck-twisty, html[data-perf='on'] .ck-group-chev, html[data-perf='on'] .ck-link { transition: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ck-page-enter, .ck-loader-mark, .ck-loader-mark::after, .ck-loader-bar::after { animation: none !important; }
+  .ck-loader-mark::after { display: none; }
+  .ck-loader-bar::after { left: 30%; }
+  .ck-twisty, .ck-group-chev, .ck-link { transition: none; }
+}

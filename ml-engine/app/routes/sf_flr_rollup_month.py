@@ -103,7 +103,7 @@ def _san(vals):
 
 
 def _q(v):
-    return "'" + str(v).replace("'", "''") + "'"
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 # ── the recipe (identical to the weekly roll-ups) ────────────────────────────────

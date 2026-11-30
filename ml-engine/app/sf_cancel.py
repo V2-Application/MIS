@@ -92,7 +92,15 @@ class QueryGuard:
         Raises ClientGone if the client has ALREADY left, which is what stops a
         three-statement body from starting statements two and three into the void.
         """
-        sid = getattr(getattr(cur, "connection", None), "session_id", None)
+        conn = getattr(cur, "connection", None)
+        sid = getattr(conn, "session_id", None)
+        # A session this guard may cancel BY SESSION ID must never go back to the connection
+        # pool (app/sf_pool.py): returned early, it could be serving another request by the time
+        # SYSTEM$CANCEL_ALL_QUERIES lands. Marked here, it is closed on close() as before.
+        try:
+            conn._aks_no_pool = True
+        except Exception:                           # noqa: BLE001 - not a poolable object
+            pass
         with self._lock:
             if self._cancelled:
                 raise ClientGone()

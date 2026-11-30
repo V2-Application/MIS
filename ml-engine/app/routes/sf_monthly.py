@@ -301,7 +301,7 @@ def _month_clause(months, alias="A."):
 
 def _saved_latest_src(fy, months, src_where=""):
     """LATEST snapshot row per (FY_YEAR,FY_MONTH,ST_CD,MAJ_CAT) from SAVED (Snowflake QUALIFY)."""
-    fyq = str(fy).replace("'", "''")
+    fyq = str(fy).replace("\\", "\\\\").replace("'", "''")
     ms = _months_arg(months)
     ml = _month_inlist(ms) if ms else "NULL"
     inner = f" AND ({src_where})" if src_where else ""

@@ -33,6 +33,11 @@ export default {
           soft:    token('brand-soft'),
         },
         accent: token('accent'),
+        // Command HUD neon accents (styles/hud-theme.css).
+        neon: {
+          cyan:   token('cyan'),
+          violet: token('violet'),
+        },
 
         // ── Status ───────────────────────────────────────────────
         success: token('success'),
@@ -82,16 +87,37 @@ export default {
         lg:   'var(--sh-lg)',
         xl:   'var(--sh-xl)',
         ring: 'var(--sh-ring)',
+        // Command HUD glow levels; flatten to plain shadows in Performance mode.
+        'glow-1': 'var(--glow-1)',
+        'glow-2': 'var(--glow-2)',
+        'glow-3': 'var(--glow-3)',
+        'glow-cyan': 'var(--glow-cyan)',
+        'glow-violet': 'var(--glow-violet)',
+      },
+
+      zIndex: {
+        dropdown: 'var(--z-dropdown)', overlay: 'var(--z-overlay)', modal: 'var(--z-modal)',
+        palette: 'var(--z-palette)', toast: 'var(--z-toast)', tooltip: 'var(--z-tooltip)',
+      },
+
+      transitionDuration: {
+        fast: 'var(--dur-fast)', base: 'var(--dur-base)', slow: 'var(--dur-slow)',
       },
 
       fontFamily: {
-        sans: ['Inter var', 'Inter', 'ui-sans-serif', '-apple-system', 'BlinkMacSystemFont',
+        // V2 Retail fashion type (styles/hud-theme.css): Jost ~ the V2 wordmark; Playfair = editorial.
+        display: ['Jost', 'Inter Variable', 'ui-sans-serif', 'sans-serif'],
+        hud: ['Jost', 'Inter Variable', 'ui-sans-serif', 'sans-serif'],
+        serif: ['Playfair Display', 'Georgia', 'serif'],
+        sans: ['Inter Variable', 'Inter var', 'Inter', 'ui-sans-serif', '-apple-system', 'BlinkMacSystemFont',
                'Segoe UI', 'Roboto', 'Helvetica Neue', 'Arial', 'sans-serif'],
         mono: ['ui-monospace', 'SFMono-Regular', 'JetBrains Mono', 'Menlo', 'Consolas', 'monospace'],
       },
 
       transitionTimingFunction: {
         premium: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        'out-expo': 'cubic-bezier(0.16, 1, 0.3, 1)',
+        snap: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
       },
 
       keyframes: {

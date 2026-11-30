@@ -543,9 +543,15 @@ def get_sf_connection(warehouse=None):
         raise RuntimeError("SNOWFLAKE_ACCOUNT not set — configure ml-engine/.env (Snowflake D-Weekly).")
     wh = warehouse or _WH.COMPUTE_WH
     from ..sf_connect import connect_with_deadline
+    from ..sf_pool import pooled_connect
     # Deadline-bound: this is the connect behind every sf_* route's _conn(), and a stalled
     # login here once hung the whole service for 80 minutes. See app/sf_connect.py.
-    return connect_with_deadline(lambda: _open_sf_connection(acct, wh))
+    # Pooled: close() hands a clean session back for the next request instead of logging out;
+    # a session that changed state (USE, ALTER SESSION, temp objects, BEGIN ...) is closed as
+    # before. See app/sf_pool.py.
+    key = ("gandola", acct, os.getenv("SNOWFLAKE_USER"), os.getenv("SNOWFLAKE_DATABASE", "V2RETAIL"),
+           SF_SCHEMA, str(wh).upper())
+    return pooled_connect(key, lambda: connect_with_deadline(lambda: _open_sf_connection(acct, wh)))
 
 
 def _open_sf_connection(acct, wh):

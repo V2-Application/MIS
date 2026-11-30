@@ -151,8 +151,12 @@ def load_week_ref_active_flags(fy):
 
 def get_snowflake_connection():
     from .sf_connect import connect_with_deadline
+    from .sf_pool import pooled_connect
     # Deadline-bound: a stalled login must fail this request, not park the thread. See sf_connect.py.
-    return connect_with_deadline(_open_snowflake_connection)
+    # Pooled: a clean session goes back for reuse on close(); see app/sf_pool.py.
+    key = ("db", os.getenv('SNOWFLAKE_ACCOUNT'), os.getenv('SNOWFLAKE_USER'),
+           os.getenv('SNOWFLAKE_DATABASE'), os.getenv('SNOWFLAKE_SCHEMA'), str(_WH.COMPUTE_WH).upper())
+    return pooled_connect(key, lambda: connect_with_deadline(_open_snowflake_connection))
 
 
 def _open_snowflake_connection():

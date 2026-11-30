@@ -39,6 +39,8 @@ const path = require('path');
 const zlib = require('zlib');
 const { randomUUID, createPrivateKey } = require('crypto');
 
+const { SfPool } = require('../utils/sfPool');
+
 let snowflake = null;
 try { snowflake = require('snowflake-sdk'); } catch (_) { /* surfaced on first use */ }
 
@@ -83,15 +85,44 @@ const STAGE = {
 const POOL_MAX      = Number(process.env.AKS_SF_POOL_MAX || 6);
 const CONNECT_RETRY = 3;
 
-// ── Connection pool ─────────────────────────────────────────────────────────
+// ── Connection pools ────────────────────────────────────────────────────────
 // snowflake-sdk ships its own pool, but it is callback-based and its checkout
 // semantics differ across versions. A small explicit pool is easier to reason
 // about and lets us validate a connection before handing it out — a Snowflake
 // connection can be dropped server-side after a long idle period and the SDK
-// does not always notice until the next statement fails.
-const pool     = [];   // idle, validated connections
-let   leased   = 0;
-const waiters  = [];
+// does not always notice until the next statement fails. (utils/sfPool.js)
+//
+// POOLS (30-Nov-2026). Statements can run up to 30 minutes, and the old single
+// pool queued waiters forever: six long exports held every connection and every
+// dropdown on every page hung behind them. Two changes:
+//
+//   1. ACQUIRE TIMEOUT. A caller that cannot get a connection within
+//      AKS_SF_ACQUIRE_TIMEOUT_MS (default 120 s) is rejected with a clear
+//      "Snowflake is busy" error (code AKS_SF_ACQUIRE_TIMEOUT) instead of hanging.
+//
+//   2. A SEPARATE LONG POOL, strictly OPT-IN: pass { long: true } in the opts of
+//      query / queryOne / scalar / batch / transaction / stream / unload (or in the
+//      bulkLoad spec). Such work runs on its own AKS_SF_LONG_POOL_MAX (default 2)
+//      connections, so it can never occupy the interactive pool. It is opt-in by an
+//      explicit flag rather than inferred from opts.timeout on purpose: a caller's
+//      timeout is a ceiling, not a duration (UI reads pass timeout: 600), and routing
+//      on it would silently move existing calls onto a 2-connection pool. Without
+//      { long: true } every call behaves exactly as before, apart from the timeout.
+//      The long pool waits longer by default (AKS_SF_LONG_ACQUIRE_TIMEOUT_MS,
+//      default 30 min = the longest statement), because queuing is normal there.
+const ACQUIRE_TIMEOUT_MS      = Number(process.env.AKS_SF_ACQUIRE_TIMEOUT_MS ?? 120000);
+const LONG_POOL_MAX           = Number(process.env.AKS_SF_LONG_POOL_MAX || 2);
+const LONG_ACQUIRE_TIMEOUT_MS = Number(process.env.AKS_SF_LONG_ACQUIRE_TIMEOUT_MS ?? 30 * 60 * 1000);
+
+const mainPool = new SfPool({
+  name: 'interactive', max: POOL_MAX, acquireTimeoutMs: ACQUIRE_TIMEOUT_MS,
+  open: () => openConnection(), destroy: c => destroy(c),
+});
+const longPool = new SfPool({
+  name: 'long-running', max: LONG_POOL_MAX, acquireTimeoutMs: LONG_ACQUIRE_TIMEOUT_MS,
+  open: () => openConnection(), destroy: c => destroy(c),
+});
+const poolFor = opts => (opts && opts.long === true ? longPool : mainPool);
 
 function assertDriver() {
   if (!snowflake) {
@@ -194,35 +225,14 @@ async function openConnection() {
   throw new Error(`Snowflake connect failed after ${CONNECT_RETRY} attempts: ${lastErr.message}`);
 }
 
-async function acquire() {
-  while (pool.length) {
-    const conn = pool.pop();
-    // isUp() is a local flag, not a round trip — cheap enough to check always.
-    if (typeof conn.isUp !== 'function' || conn.isUp()) {
-      leased++;
-      return conn;
-    }
-    destroy(conn);
-  }
-  if (leased < POOL_MAX) {
-    const conn = await openConnection();
-    leased++;
-    return conn;
-  }
-  return new Promise((resolve, reject) => waiters.push({ resolve, reject }));
+/** A connection from the pool the opts select (see POOLS above). */
+function acquire(opts) {
+  return poolFor(opts).acquire();
 }
 
+/** Back to the pool it came from (each connection remembers its pool). */
 function release(conn, broken = false) {
-  leased--;
-  if (broken) {
-    destroy(conn);
-  } else {
-    pool.push(conn);
-  }
-  const next = waiters.shift();
-  if (next) {
-    acquire().then(next.resolve, next.reject);
-  }
+  (conn._aksPool || mainPool).release(conn, broken);
 }
 
 function destroy(conn) {
@@ -373,11 +383,12 @@ function ciRow(row) {
  * @param {boolean} [opts.ci]         wrap rows for case-insensitive access
  * @param {string}  [opts.warehouse]  run on a different warehouse (e.g. AKS_WH_L)
  * @param {number}  [opts.timeout]    statement timeout in seconds
+ * @param {boolean} [opts.long]       run on the separate long-running pool (see POOLS)
  * @returns {Promise<Array<object>>}
  */
 async function query(sql, params = {}, opts = {}) {
   const { sql: text, binds } = bindNamed(sql, params);
-  const conn = await acquire();
+  const conn = await acquire(opts);
   let broken = false;
   try {
     if (opts.warehouse) {
@@ -420,7 +431,7 @@ async function scalar(sql, params = {}, opts = {}) {
  * atomic — do the DDL first and make it idempotent (plan sheet 08).
  */
 async function batch(statements, opts = {}) {
-  const conn = await acquire();
+  const conn = await acquire(opts);
   let broken = false;
   const results = [];
   /* multiPrefix: send the first N statements as ONE multi-statement request instead of
@@ -505,7 +516,7 @@ async function batch(statements, opts = {}) {
  * DML only — see the DDL caveat on batch().
  */
 async function transaction(fn, opts = {}) {
-  const conn = await acquire();
+  const conn = await acquire(opts);
   let broken = false;
   let open   = false;
   try {
@@ -546,37 +557,50 @@ async function transaction(fn, opts = {}) {
  */
 async function stream(sql, params = {}, onRow, opts = {}) {
   const { sql: text, binds } = bindNamed(sql, params);
-  const conn = await acquire();
+  const conn = await acquire(opts);
   let broken = false;
   try {
     await syncTimeout(conn, opts.timeout);
     if (opts.warehouse) await execRaw(conn, `USE WAREHOUSE ${opts.warehouse}`, []);
     return await new Promise((resolve, reject) => {
       let count = 0;
+      let rs = null;
+      let settled = false;
+      /* A consumer that throws or rejects (e.g. the HTTP client went away mid-export) STOPS the
+         row stream: it used to be left paused, still holding its fetched chunks, while the
+         connection went back to the pool. */
+      const fail = (e) => {
+        if (settled) return;
+        settled = true;
+        try { if (rs && typeof rs.destroy === 'function') rs.destroy(); } catch (_) { /* gone */ }
+        reject(e);
+      };
       const stmt = conn.execute({
         sqlText: text,
         binds,
         streamResult: true,
         complete: (err) => {
-          if (err) return reject(enrich(err, text));
-          const rs = stmt.streamRows();
+          if (err) return fail(enrich(err, text));
+          rs = stmt.streamRows();
           // Result column names + types ('text', 'fixed', 'date', ...) before the first row, for
           // writers that treat text and numbers differently (blank text -> 'NA').
           if (opts.onColumns) {
             try { opts.onColumns(stmt.getColumns().map(c => ({ name: c.getName(), type: c.getType() }))); }
             catch (_) { /* metadata is best-effort; the rows still stream */ }
           }
-          rs.on('error', reject);
+          rs.on('error', fail);
           rs.on('data', row => {
+            if (settled) return;
             count++;
-            const maybe = onRow(opts.ci ? ciRow(row) : row);
+            let maybe;
+            try { maybe = onRow(opts.ci ? ciRow(row) : row); } catch (e) { return fail(e); }
             // Support async consumers with backpressure.
             if (maybe && typeof maybe.then === 'function') {
               rs.pause();
-              maybe.then(() => rs.resume(), reject);
+              maybe.then(() => { if (!settled) rs.resume(); }, fail);
             }
           });
-          rs.on('end', () => resolve(count));
+          rs.on('end', () => { if (!settled) { settled = true; resolve(count); } });
         },
       });
     });
@@ -609,6 +633,7 @@ async function stream(sql, params = {}, onRow, opts = {}) {
  * @param {string}   [spec.deleteWhere] DELETE FROM target WHERE <this> before loading
  *                                      (replace-by-scope; mutually exclusive with truncate)
  * @param {object}   [spec.deleteParams] binds for deleteWhere
+ * @param {boolean}  [spec.long]  run on the separate long-running pool (see POOLS)
  * @returns {Promise<{rowsWritten:number, rowsLoaded:number, file:string}>}
  */
 async function bulkLoad(spec) {
@@ -667,8 +692,8 @@ async function bulkLoad(spec) {
     // Still honour the clear-out: an upload of an empty file for a scope is a
     // legitimate "there is nothing for this scope" instruction.
     const wh0 = warehouse || process.env.AKS_SF_LOAD_WAREHOUSE || CFG.warehouse;
-    if (truncate)         await query(`TRUNCATE TABLE ${table}`, {}, { warehouse: wh0 });
-    else if (deleteWhere) await query(`DELETE FROM ${table} WHERE ${deleteWhere}`, deleteParams, { warehouse: wh0 });
+    if (truncate)         await query(`TRUNCATE TABLE ${table}`, {}, { warehouse: wh0, long: spec.long === true });
+    else if (deleteWhere) await query(`DELETE FROM ${table} WHERE ${deleteWhere}`, deleteParams, { warehouse: wh0, long: spec.long === true });
     return { rowsWritten: 0, rowsLoaded: 0, file: null };
   }
 
@@ -696,7 +721,7 @@ async function bulkLoad(spec) {
   // ── 2. PUT + COPY INTO on ONE connection ──
   // PUT is connection-scoped: the file lands in that session's view of the
   // stage, so the COPY must run on the same connection.
-  const conn = await acquire();
+  const conn = await acquire(spec);
   let broken = false;
   try {
     await syncTimeout(conn, null);
@@ -755,7 +780,7 @@ async function unload(sql, params = {}, opts = {}) {
   const token = `unload_${Date.now()}_${randomUUID().slice(0, 8)}`;
   const dest  = `${STAGE.UNLOAD}/${token}/`;
   const { sql: text, binds } = bindNamed(sql, params);
-  const conn = await acquire();
+  const conn = await acquire(opts);
   let broken = false;
   try {
     await syncTimeout(conn, opts.timeout);
@@ -851,7 +876,8 @@ async function ping() {
 }
 
 async function close() {
-  while (pool.length) destroy(pool.pop());
+  mainPool.close();
+  longPool.close();
 }
 
 // ── Internals ───────────────────────────────────────────────────────────────
@@ -1010,4 +1036,5 @@ module.exports = {
   // exported for unit tests
   _bindNamed: bindNamed,
   _csvCell: csvCell,
+  _pools: { main: mainPool, long: longPool, poolFor },
 };

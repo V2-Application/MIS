@@ -240,7 +240,7 @@ def _cont_join(conn, tbl):
 
 def _live_from_where(conn, tbl, joins, fy, weeks, rdcs, filters):
     wl = ",".join(str(int(w)) for w in weeks)
-    fyq = str(fy).replace("'", "''")
+    fyq = str(fy).replace("\\", "\\\\").replace("'", "''")
     rdc_filter = (_rdc_clause(conn, rdcs) + build_grid_filter(filters, "A.")
                   + _cluster_clause(conn, (filters or {}).get("clusters"), "A."))
     frm = f"FROM {_saved_latest_src(fy, weeks)} A\n {joins}\n {_cont_join(conn, tbl)}"

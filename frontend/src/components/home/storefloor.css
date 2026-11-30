@@ -1,0 +1,285 @@
+/* HOME — the "fashion storefront" skin (30-Nov-2026), replacing the racing pit-lane draft.
+   A campaign banner (silk backdrop, drifting light, editorial greeting, e-commerce search bar),
+   minimal stat cards for "Today at a glance", department "collection" tiles with abstract fabric
+   swatches, a horizontal shortlist strip and a clean recently-viewed list.
+   Colours come from the theme tokens (styles/hud-theme.css), so Day and Evening both work.
+   Motion (entrance, drifting light, hover lift / swatch zoom, blinking colon) runs only under
+   .hm-motion (set from useMotionPrefs().motionOK) and is killed again under Performance mode
+   and prefers-reduced-motion. */
+
+.hm-root {
+  /* Fabric grounds for the department swatches. */
+  --g-ivory: #FBF5EF;
+  --g-blush: #F3DAD6;
+  --g-sand:  #EEE1CF;
+  --g-char:  #2B2725;
+  --g-ink:   255 255 255;          /* pattern ink on dark grounds */
+}
+.dark .hm-fab-1 { opacity: 0.8; }
+.dark .hm-root {
+  --g-ivory: #2A2422;
+  --g-blush: #3A2628;
+  --g-sand:  #322A21;
+  --g-char:  #141211;
+}
+.hm-num { font-variant-numeric: tabular-nums lining-nums; }
+
+/* ── Campaign banner ────────────────────────────────────────────────────────────── */
+.hm-hero {
+  position: relative;
+  border: 1px solid rgb(var(--c-border) / 0.9);
+  border-radius: var(--r-2xl);
+  box-shadow: var(--glow-2);
+}
+.hm-hero-decor { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; pointer-events: none; }
+
+.hm-silk { position: absolute; inset: 0; background: var(--grad-silk); }
+.hm-light {
+  position: absolute; border-radius: 9999px; filter: blur(48px); opacity: 0.75;
+  will-change: transform;
+}
+.hm-light.is-a { width: 46%; height: 120%; right: 4%;  top: -40%; background: radial-gradient(circle, rgb(255 255 255 / 0.95), transparent 65%); }
+.hm-light.is-b { width: 38%; height: 90%;  right: 26%; bottom: -45%; background: radial-gradient(circle, rgb(var(--c-violet) / 0.32), transparent 65%); }
+.hm-light.is-c { width: 30%; height: 80%;  left: -6%;  top: -30%; background: radial-gradient(circle, rgb(var(--c-cyan) / 0.20), transparent 65%); }
+.dark .hm-light.is-a { background: radial-gradient(circle, rgb(var(--c-cyan) / 0.16), transparent 65%); }
+.dark .hm-light.is-b { background: radial-gradient(circle, rgb(var(--c-brand) / 0.20), transparent 65%); }
+.hm-motion .hm-light.is-a { animation: hm-drift-a 18s var(--ease-in-out) infinite alternate; }
+.hm-motion .hm-light.is-b { animation: hm-drift-b 22s var(--ease-in-out) infinite alternate; }
+.hm-motion .hm-light.is-c { animation: hm-drift-c 26s var(--ease-in-out) infinite alternate; }
+@keyframes hm-drift-a { to { transform: translate(-14%, 10%) scale(1.08); } }
+@keyframes hm-drift-b { to { transform: translate(12%, -8%) scale(1.12); } }
+@keyframes hm-drift-c { to { transform: translate(10%, 14%); } }
+
+.hm-drape {
+  position: absolute; right: 0; top: 0; height: 100%; width: 62%; opacity: 0.7;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 55%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 55%);
+}
+.hm-motion .hm-drape path { animation: hm-sway 14s var(--ease-in-out) infinite alternate; transform-origin: 100% 0; }
+.hm-motion .hm-drape path:nth-child(odd) { animation-duration: 17s; }
+@keyframes hm-sway { to { transform: translateX(-10px) skewX(-2deg); } }
+/* Keeps the left (text) side calm on narrow screens. */
+.hm-silk-veil {
+  position: absolute; inset: 0;
+  background: linear-gradient(90deg, rgb(var(--c-bg-card) / 0.35) 0%, transparent 60%);
+}
+
+/* Round badge behind the planner bot (the bot is drawn white). */
+.hm-bot {
+  border-radius: 9999px;
+  background: radial-gradient(circle at 50% 30%, #3a3431 0%, #161414 80%);
+  box-shadow: 0 0 0 1px rgb(var(--c-cyan) / 0.55), 0 0 0 5px rgb(var(--c-cyan) / 0.10), var(--glow-1);
+}
+
+/* Greeting */
+.hm-hello { font-family: var(--font-display); font-weight: 300; letter-spacing: 0.01em; }
+.hm-hello .fx-editorial { color: rgb(var(--c-brand)); }
+
+/* Clock */
+.hm-clock {
+  font-family: var(--font-display); font-weight: 300;
+  font-variant-numeric: tabular-nums lining-nums; letter-spacing: 0.04em;
+  color: rgb(var(--c-text-primary));
+}
+.hm-clock .hm-sec { color: rgb(var(--c-cyan)); font-weight: 400; }
+.hm-motion .hm-colon { animation: hm-blink 2s var(--ease-in-out) infinite; }
+@keyframes hm-blink { 50% { opacity: 0.3; } }
+.hm-rule { height: 1px; border: 0; background: linear-gradient(90deg, rgb(var(--c-cyan) / 0.6), transparent); }
+
+/* Search bar: e-commerce style pill */
+.hm-search {
+  border: 1px solid rgb(var(--c-border-strong) / 0.9);
+  background: rgb(var(--c-bg-card) / 0.96);
+  box-shadow: var(--glow-1);
+  transition: border-color var(--dur-fast) var(--ease-premium), box-shadow var(--dur-base) var(--ease-premium);
+}
+.hm-search:focus-within { border-color: rgb(var(--c-brand) / 0.7); box-shadow: 0 0 0 4px rgb(var(--c-brand) / 0.10), var(--glow-2); }
+.hm-search-go {
+  display: flex; align-items: center; justify-content: center;
+  width: 40px; height: 40px; border-radius: 9999px;
+  background: rgb(var(--c-brand)); color: #fff;
+}
+.hm-results {
+  background: rgb(var(--c-bg-card));
+  border: 1px solid rgb(var(--c-border));
+  border-radius: var(--r-xl);
+  box-shadow: var(--glow-3);
+}
+
+/* Small figures under the clock */
+.hm-fig + .hm-fig { border-left: 1px solid rgb(var(--c-border-strong) / 0.7); }
+
+/* ── Today at a glance: stat cards (TodayBar) ─────────────────────────────────────── */
+.hm-stat {
+  position: relative; flex: 1 1 170px; min-width: 0;
+  display: inline-flex; align-items: center; gap: 10px;
+  min-height: 56px; padding: 9px 14px;
+  border: 1px solid rgb(var(--c-border));
+  background: rgb(var(--c-bg-card));
+  border-radius: var(--r-lg);
+  color: rgb(var(--c-text-body));
+  text-align: left; overflow: hidden;
+}
+.hm-stat.is-fit { flex: 0 0 auto; justify-content: center; min-width: 56px; }
+.hm-stat::before { content: ''; position: absolute; left: 14px; right: 14px; top: 0; height: 2px; border-radius: 0 0 2px 2px; background: transparent; }
+.hm-stat.is-green::before { background: rgb(var(--c-success)); }
+.hm-stat.is-amber::before { background: rgb(var(--c-warning)); }
+.hm-stat.is-red::before   { background: rgb(var(--c-danger)); }
+.hm-stat.is-red { border-color: rgb(var(--c-danger) / 0.45); }
+a.hm-stat, button.hm-stat { cursor: pointer; transition: border-color var(--dur-fast), box-shadow var(--dur-base) var(--ease-premium), transform var(--dur-base) var(--ease-premium); }
+a.hm-stat:hover, button.hm-stat:hover { border-color: rgb(var(--c-border-strong)); box-shadow: var(--glow-1); }
+.hm-motion a.hm-stat:hover, .hm-motion button.hm-stat:hover { transform: translateY(-1px); }
+.hm-stat-k {
+  display: block; font-family: var(--font-hud); font-size: 10px; font-weight: 500;
+  letter-spacing: 0.2em; text-transform: uppercase; line-height: 1.2;
+  color: rgb(var(--c-text-muted));
+}
+.hm-stat-v {
+  display: block; margin-top: 2px; font-size: 13.5px; font-weight: 600; line-height: 1.3;
+  color: rgb(var(--c-text-primary)); font-variant-numeric: tabular-nums lining-nums;
+}
+.hm-led { width: 7px; height: 7px; border-radius: 9999px; flex-shrink: 0; }
+.hm-led.is-green { background: rgb(var(--c-success)); }
+.hm-led.is-amber { background: rgb(var(--c-warning)); }
+.hm-led.is-red   { background: rgb(var(--c-danger)); }
+.hm-motion .hm-led.is-amber, .hm-motion .hm-led.is-red { animation: hud-pulse 1.6s ease-in-out infinite; }
+.hm-meter { display: inline-block; width: 56px; height: 3px; border-radius: 9999px; overflow: hidden; background: rgb(var(--c-border)); }
+.hm-meter > span { display: block; height: 100%; border-radius: inherit; background: rgb(var(--c-cyan)); transition: width 0.6s var(--ease-premium); }
+
+/* ── Department "collection" cards ───────────────────────────────────────────────── */
+.hm-card {
+  display: flex; flex-direction: column; min-width: 0;
+  background: rgb(var(--c-bg-card));
+  border: 1px solid rgb(var(--c-border));
+  border-radius: var(--r-xl);
+  overflow: hidden;
+  box-shadow: var(--glow-1);
+  transition: transform var(--dur-slow) var(--ease-premium), box-shadow var(--dur-slow) var(--ease-premium), border-color var(--dur-base);
+}
+.hm-card:hover, .hm-card:focus-within { border-color: rgb(var(--c-border-strong)); }
+.hm-motion .hm-card:hover { transform: translateY(-4px); box-shadow: var(--glow-3); }
+.hm-card-media { position: relative; display: block; height: 104px; overflow: hidden; }
+.hm-card-media::after {   /* soft silk sheen across the swatch */
+  content: ''; position: absolute; inset: 0;
+  background: linear-gradient(115deg, transparent 25%, rgb(255 255 255 / 0.22) 48%, transparent 70%),
+              linear-gradient(180deg, transparent 55%, rgb(0 0 0 / 0.10));
+}
+.hm-fab { position: absolute; inset: 0; transition: transform 0.9s var(--ease-premium); }
+.hm-motion .hm-card:hover .hm-fab { transform: scale(1.08); }
+.hm-card-no {
+  position: absolute; right: 12px; top: 10px; z-index: 1;
+  font-family: var(--font-serif); font-style: italic; font-size: 13px;
+  padding: 1px 8px 2px; border-radius: 9999px; line-height: 1.3;
+  color: #fff; background: rgb(22 22 22 / 0.32);
+  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+}
+.hm-chip {
+  position: relative; z-index: 1;
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 48px; height: 48px; border-radius: 9999px;
+  color: rgb(var(--c-brand));
+  background: rgb(var(--c-bg-card));
+  border: 1px solid rgb(var(--c-border));
+  box-shadow: var(--glow-1);
+}
+.dark .hm-chip { color: rgb(var(--c-cyan)); }
+.hm-explore { display: inline-flex; align-items: center; gap: 6px; }
+.hm-explore svg { transition: transform var(--dur-base) var(--ease-premium); }
+.hm-explore:hover { color: rgb(var(--c-brand-hover)); }
+.hm-motion .hm-card:hover .hm-explore svg { transform: translateX(3px); }
+
+/* Fabric swatches — eight weaves, cycled per tile. */
+.hm-fab-0 {   /* pinstripe on blush */
+  background:
+    repeating-linear-gradient(90deg, rgb(var(--c-brand) / 0.40) 0 1px, transparent 1px 13px),
+    linear-gradient(135deg, var(--g-blush), var(--g-ivory));
+}
+.hm-fab-1 {   /* gold gingham */
+  background:
+    linear-gradient(90deg, rgb(var(--c-cyan) / 0.26) 50%, transparent 50%) 0 0 / 22px 22px,
+    linear-gradient(0deg,  rgb(var(--c-cyan) / 0.26) 50%, transparent 50%) 0 0 / 22px 22px,
+    var(--g-ivory);
+}
+.hm-fab-2 {   /* herringbone chevrons on charcoal */
+  background:
+    linear-gradient(135deg, rgb(var(--c-cyan) / 0.40) 25%, transparent 25%) -11px 0 / 22px 22px,
+    linear-gradient(225deg, rgb(var(--c-cyan) / 0.40) 25%, transparent 25%) -11px 0 / 22px 22px,
+    linear-gradient(315deg, rgb(var(--c-cyan) / 0.40) 25%, transparent 25%) 0 0 / 22px 22px,
+    linear-gradient(45deg,  rgb(var(--c-cyan) / 0.40) 25%, transparent 25%) 0 0 / 22px 22px,
+    var(--g-char);
+}
+.hm-fab-3 {   /* polka dots on rose */
+  background:
+    radial-gradient(rgb(var(--g-ink) / 0.85) 2.4px, transparent 3px) 0 0 / 16px 16px,
+    radial-gradient(rgb(var(--g-ink) / 0.85) 2.4px, transparent 3px) 8px 8px / 16px 16px,
+    linear-gradient(135deg, rgb(var(--c-violet) / 0.75), rgb(var(--c-violet) / 0.45)), var(--g-blush);
+}
+.hm-fab-4 {   /* charcoal twill */
+  background:
+    repeating-linear-gradient(45deg, rgb(var(--g-ink) / 0.09) 0 2px, transparent 2px 6px),
+    repeating-linear-gradient(-45deg, rgb(0 0 0 / 0.12) 0 1px, transparent 1px 9px),
+    linear-gradient(135deg, #46403c, var(--g-char));
+}
+.hm-fab-5 {   /* ivory waves on V2 red */
+  background:
+    radial-gradient(circle at 50% 0, transparent 8px, rgb(var(--g-ink) / 0.45) 9px 10px, transparent 11px) 0 0 / 22px 13px,
+    linear-gradient(135deg, rgb(var(--c-brand)), rgb(var(--c-brand-hover)));
+}
+.hm-fab-6 {   /* diamonds on sand */
+  background:
+    conic-gradient(from 45deg, rgb(var(--c-cyan) / 0.34) 25%, transparent 0 50%, rgb(var(--c-cyan) / 0.34) 0 75%, transparent 0) 0 0 / 20px 20px,
+    var(--g-sand);
+}
+.hm-fab-7 {   /* block-print rosettes on ivory */
+  background:
+    radial-gradient(circle, rgb(var(--c-brand) / 0.55) 2.6px, transparent 3.2px) 0 0 / 24px 24px,
+    radial-gradient(circle, transparent 6px, rgb(var(--c-brand) / 0.28) 6.5px 7.5px, transparent 8px) 0 0 / 24px 24px,
+    radial-gradient(circle, rgb(var(--c-cyan) / 0.45) 1.6px, transparent 2.2px) 12px 12px / 24px 24px,
+    var(--g-ivory);
+}
+
+/* ── Shortlist strip + panels ────────────────────────────────────────────────────── */
+.hm-panel {
+  background: rgb(var(--c-bg-card));
+  border: 1px solid rgb(var(--c-border));
+  border-radius: var(--r-xl);
+  box-shadow: var(--glow-1);
+}
+.hm-strip {
+  display: flex; gap: 10px; overflow-x: auto; padding: 2px 2px 8px;
+  scroll-snap-type: x proximity; overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+.hm-fav {
+  flex: 0 0 236px; scroll-snap-align: start;
+  display: flex; align-items: center; gap: 6px;
+  padding: 10px 10px 10px 12px;
+  background: rgb(var(--c-bg-card));
+  border: 1px solid rgb(var(--c-border));
+  border-top: 2px solid rgb(var(--c-cyan) / 0.75);
+  border-radius: var(--r-lg);
+  transition: box-shadow var(--dur-base) var(--ease-premium), transform var(--dur-base) var(--ease-premium);
+}
+.hm-fav:hover { box-shadow: var(--glow-1); }
+.hm-motion .hm-fav:hover { transform: translateY(-2px); }
+.hm-fav-no { font-family: var(--font-serif); font-style: italic; font-size: 20px; line-height: 1; color: rgb(var(--c-cyan)); flex-shrink: 0; }
+.hm-empty {
+  padding: 14px 16px; font-size: 13px; line-height: 1.6; color: rgb(var(--c-text-muted));
+  border: 1px dashed rgb(var(--c-border-strong)); border-radius: var(--r-lg);
+  background: rgb(var(--c-bg-card) / 0.6);
+}
+
+/* ── Entrance ─────────────────────────────────────────────────────────────────────── */
+.hm-motion .hm-rise { animation: hm-rise 0.7s var(--ease-out-expo) backwards; animation-delay: var(--d, 0ms); }
+@keyframes hm-rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+
+/* ── Kill switches ────────────────────────────────────────────────────────────────── */
+html[data-perf='on'] .hm-root *,
+html[data-perf='on'] .hm-root *::before,
+html[data-perf='on'] .hm-root *::after { animation: none !important; }
+html[data-perf='on'] .hm-light { filter: blur(32px); }
+html[data-perf='on'] .hm-card, html[data-perf='on'] .hm-fab { transform: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .hm-root *, .hm-root *::before, .hm-root *::after { animation: none !important; }
+  .hm-card, .hm-fab, .hm-fav { transform: none !important; transition: none !important; }
+}

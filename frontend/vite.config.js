@@ -1,57 +1,93 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
+// Straight to mis-service: there is no api-gateway in the MIS app (removed 30-Nov-2026).
+const BACKEND = process.env.VITE_BACKEND_URL || 'http://localhost:3101';
 const proxyRoutes = {
   '/api': {
-    target: 'http://localhost:3100',
+    target: BACKEND,
     changeOrigin: true,
+    // Pass the browser's address on as X-Forwarded-For / -Proto. mis-service trusts those from
+    // loopback only, which gives its rate limits and audit log the real client instead of
+    // 127.0.0.1 for everyone, and lets it mark the refresh cookie Secure behind https.
+    xfwd: true,
     proxyTimeout: 3_600_000,
     timeout: 3_600_000,
   },
-  '/sysinfo':  { target: 'http://localhost:3100', changeOrigin: true },
-  '/health':   { target: 'http://localhost:3100', changeOrigin: true },
-  '/services': { target: 'http://localhost:3100', changeOrigin: true },
+  '/health':   { target: BACKEND, changeOrigin: true },
 };
 
+/* ── Production headers (VAPT, 30-Nov-2026) ───────────────────────────────────────────────
+   Applied by `vite preview`, i.e. `npm run serve` - the production server. Not applied to the dev
+   server, whose React-refresh preamble is an inline script a strict CSP would block.
+   The app loads nothing from another origin (no CDN, no web fonts), so 'self' covers it all.
+   data:/blob: images are the chart snapshots (html-to-image) and downloads. */
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",   // React style={{}} props and the Tailwind build
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': CSP,
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+  'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
+};
+
+/** Security headers on every preview response, plus the right caching for a hashed build:
+ *  /assets/* never changes under its name (cache a year), index.html must always revalidate
+ *  so a deploy is picked up on the next load. */
+const productionHeaders = () => ({
+  name: 'mis-production-headers',
+  configurePreviewServer(server) {
+    server.middlewares.use((req, res, next) => {
+      for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+      const path = (req.url || '').split('?')[0];
+      if (!path.startsWith('/api') && !path.startsWith('/health')) {
+        res.setHeader('Cache-Control', path.startsWith('/assets/')
+          ? 'public, max-age=31536000, immutable'
+          : 'no-cache');
+      }
+      next();
+    });
+  },
+});
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), productionHeaders()],
   server: {
     port: 5174,
     host: true,
     proxy: proxyRoutes,
     /* HMR (live auto-reload) is OFF by default.
 
-       This dev server is what people actually USE — locally on :5173 and, through
-       Cloudflare, on dfs.v2retail.net (deploy.ps1 starts the frontend with
-       `npm run dev`). Vite holds a websocket to every open tab, so every save of a
-       frontend source file pushed an update into those tabs while someone was mid-task.
-
-       It is rarely a clean hot-swap. Modules like services/api.js, config/navTree.jsx
-       and config/permissionTree.js export constants and functions rather than React
-       components, so react-refresh cannot treat them as a refresh boundary: the update
-       is invalidated and bubbles up to App.jsx, which remounts. Every page below it
-       loses its state — a half-filled Role Management permission matrix snaps back to
-       the last saved values, as does any other in-progress form.
-
-       With hmr:false the tab no longer listens: nothing changes under you, and you pick
-       up new code with an ordinary browser refresh. Set VITE_HMR=1 to get live reload
-       back for a session where you want it. */
+       Vite holds a websocket to every open tab, so every save of a frontend source file pushed
+       an update into those tabs while someone was mid-task. It is rarely a clean hot-swap:
+       modules like services/api.js, config/navTree.jsx and config/permissionTree.js export
+       constants and functions rather than React components, so react-refresh cannot treat them
+       as a refresh boundary - the update bubbles up to App.jsx, which remounts, and every page
+       below it loses its state. Set VITE_HMR=1 to get live reload back for a session. */
     hmr: process.env.VITE_HMR === '1' || process.env.VITE_HMR === 'true',
-    // Production (dfs.v2retail.net) serves this DEV server through Cloudflare — see
-    // deploy.ps1, which starts the frontend with `npm run dev`. Without an explicit
-    // directive the raw ES modules under /src/* were being handed out with
-    // `Cache-Control: max-age=14400`, so after a deploy a browser could hold a 4-hour-old
-    // api.js while fetching a fresh page module. That is a HARD failure, not a stale
-    // render: the pair no longer agrees, e.g.
-    //   "The requested module '/src/services/api.js' does not provide an export named
-    //    'countSfMonthSubLevelPlan'" (SfSubLevelPlan.jsx:10)
-    // even though both sides shipped in the SAME commit. no-store keeps unhashed dev
-    // modules out of every cache; a real build (hashed filenames) would not need this.
+    /* THE DEV SERVER IS FOR DEVELOPMENT ONLY (30-Nov-2026). Production used to be served by
+       `npm run dev` through Cloudflare: unminified modules, React's dev build, one request per
+       source file and no-store on all of them. Measured on the login page: Lighthouse mobile
+       55 (LCP 25.5 s) against 99 (LCP 2.0 s) for the built app. Production is `npm run serve`.
+       no-store stays here so a developer never runs a stale unhashed module. */
     headers: { 'Cache-Control': 'no-store' },
   },
   preview: {
     port: 5174,
-    host: true,     // same network exposure for production preview
+    host: true,     // LAN + Cloudflare reach the production server on this port
     /* Which Host headers this server will answer to. DERIVED, not a baked hostname: a
        leading dot is Vite's "this domain and any subdomain", so dfs.v2retail.net,
        forecasthub.v2retail.com and whatever goes up next all work with no edit here.
@@ -59,5 +95,8 @@ export default defineConfig({
     allowedHosts: (process.env.VITE_ALLOWED_HOSTS || '.v2retail.net,.v2retail.com')
       .split(',').map(h => h.trim()).filter(Boolean),
     proxy: proxyRoutes,
+    // Explicitly empty: without it `vite preview` inherits server.headers (the dev no-store above),
+    // which would override the per-path caching that productionHeaders() sets.
+    headers: {},
   },
 });

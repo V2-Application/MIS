@@ -1,0 +1,166 @@
+/* ══════════════════════════════════════════════════════════════════════════════════════
+   V2 RETAIL FASHION THEME — design tokens (30-Nov-2026)
+
+   The look of the V2 Retail brand (v2retail.com): the red shopping-bag mark, "Value & Variety",
+   clean ivory/white surfaces, charcoal type, a refined gold accent. Light is the default
+   ("Day"); dark is a warm charcoal "Evening" theme.
+
+   The VARIABLE NAMES are the ones the HUD design system introduced (--c-cyan, --glow-*,
+   --font-hud …) so every component keeps working; only the values changed. In this theme:
+     --c-brand  = V2 red          --c-cyan   = gold accent (highlights, focus, links)
+     --c-violet = blush rose      --glow-*   = soft elevation shadows, not neon
+   Loaded AFTER index.css (see main.jsx). Colours are SPACE-SEPARATED RGB CHANNELS so
+   Tailwind's slash opacity keeps working.
+   ══════════════════════════════════════════════════════════════════════════════════════ */
+
+:root {
+  /* ── Surfaces (Day) ─────────────────────────────────────────────────────────────── */
+  --c-bg-base:       247 245 242;   /* #F7F5F2 warm ivory canvas */
+  --c-bg-subtle:     251 250 248;   /* #FBFAF8 */
+  --c-bg-card:       255 255 255;   /* #FFFFFF */
+  --c-bg-hover:      243 239 234;   /* #F3EFEA */
+
+  /* ── Brand ──────────────────────────────────────────────────────────────────────── */
+  --c-brand:         227  30  37;   /* #E31E25 V2 red */
+  --c-brand-hover:   196  22  29;   /* #C4161D */
+  --c-brand-soft:    253 236 236;   /* #FDECEC */
+  --c-accent:        138 102  48;   /* #8A6630 gold - 5.1:1 on white (AA) */
+  --c-cyan:          138 102  48;   /* accent role -> gold */
+  --c-violet:        201  92 110;   /* #C95C6E blush rose */
+
+  /* ── Status ─────────────────────────────────────────────────────────────────────── */
+  --c-success:        22 128  87;   /* #168057 emerald */
+  --c-warning:       180 109  10;   /* #B46D0A amber */
+  --c-danger:        200  28  36;   /* #C81C24 */
+
+  /* ── Content ────────────────────────────────────────────────────────────────────── */
+  --c-text-primary:   22  22  22;   /* #161616 */
+  --c-text-body:      46  44  42;   /* #2E2C2A */
+  --c-text-secondary: 88  84  80;   /* #585450 */
+  --c-text-muted:    112 106 100;   /* #706A64 — 5.1:1 on white */
+
+  /* ── Lines ──────────────────────────────────────────────────────────────────────── */
+  --c-border:        231 226 220;   /* #E7E2DC */
+  --c-border-strong: 211 204 196;   /* #D3CCC4 */
+
+  /* ── Glass (frosted white) ──────────────────────────────────────────────────────── */
+  --glass-alpha:   0.86;
+  --glass-blur:    14px;
+  --glass-edge:    rgb(255 255 255 / 0.9);
+
+  /* ── Elevation (the --glow-* names are kept; fashion = soft, diffused shadows) ──── */
+  --glow-0: none;
+  --glow-1: 0 1px 2px rgb(22 22 22 / 0.05), 0 6px 18px -8px rgb(22 22 22 / 0.14);
+  --glow-2: 0 2px 4px rgb(22 22 22 / 0.05), 0 14px 32px -12px rgb(22 22 22 / 0.20);
+  --glow-3: 0 4px 8px rgb(22 22 22 / 0.06), 0 22px 48px -16px rgb(22 22 22 / 0.26);
+  --glow-cyan:   0 0 0 1px rgb(var(--c-cyan) / 0.35), 0 8px 22px -10px rgb(var(--c-cyan) / 0.35);
+  --glow-violet: 0 0 0 1px rgb(var(--c-brand) / 0.25), 0 8px 22px -10px rgb(var(--c-brand) / 0.30);
+  --glow-text: none;
+
+  /* ── Gradients ──────────────────────────────────────────────────────────────────── */
+  --grad-brand: linear-gradient(135deg, rgb(var(--c-brand)) 0%, rgb(var(--c-brand-hover)) 100%);
+  --grad-hud:   linear-gradient(90deg, rgb(var(--c-brand)) 0%, rgb(var(--c-violet)) 60%, rgb(var(--c-cyan)) 100%);
+  --grad-panel: linear-gradient(180deg, rgb(var(--c-bg-card)) 0%, rgb(var(--c-bg-card)) 100%);
+  --grad-silk:  linear-gradient(135deg, #FFF8F3 0%, #F6E7E1 45%, #EFE3D3 100%);   /* hero backdrops */
+  --grid-line:  transparent;        /* no tech grid in the fashion theme */
+
+  /* ── Radius: crisp, like the bag mark ───────────────────────────────────────────── */
+  --r-sm:  2px;
+  --r-md:  4px;
+  --r-lg:  6px;
+  --r-xl:  10px;
+  --r-2xl: 16px;
+  --r-pill: 999px;
+  --hud-cut: 0px;                   /* angular cut corners off */
+
+  /* ── Spacing scale (4px grid) ───────────────────────────────────────────────────── */
+  --sp-1: 4px;  --sp-2: 8px;  --sp-3: 12px; --sp-4: 16px;
+  --sp-5: 20px; --sp-6: 24px; --sp-8: 32px; --sp-10: 40px;
+
+  /* ── Z-index scale ──────────────────────────────────────────────────────────────── */
+  --z-base: 0;  --z-raised: 10;  --z-sticky: 20;  --z-dropdown: 40;  --z-overlay: 60;
+  --z-modal: 70;  --z-palette: 80;  --z-toast: 90;  --z-tooltip: 100;
+
+  /* ── Motion: smooth and unhurried, never bouncy ─────────────────────────────────── */
+  --ease-premium:  cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out:   cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-snap:     cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-instant: 90ms;
+  --dur-fast:    160ms;
+  --dur-base:    240ms;
+  --dur-slow:    420ms;
+  --dur-xslow:   700ms;
+  --dur-counter: 900ms;
+
+  /* ── Type: geometric sans like the V2 wordmark + an editorial serif ─────────────── */
+  --font-ui:      'Inter Variable', Inter, ui-sans-serif, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+  --font-display: 'Jost', 'Inter Variable', ui-sans-serif, sans-serif;
+  --font-hud:     'Jost', 'Inter Variable', ui-sans-serif, sans-serif;
+  --font-serif:   'Playfair Display', Georgia, 'Times New Roman', serif;
+
+  color-scheme: light;
+}
+
+.dark {
+  /* ── Surfaces (Evening: warm charcoal, not navy) ────────────────────────────────── */
+  --c-bg-base:        17  16  15;   /* #11100F */
+  --c-bg-subtle:      23  22  21;   /* #171615 */
+  --c-bg-card:        30  28  27;   /* #1E1C1B */
+  --c-bg-hover:       40  37  35;   /* #282523 */
+
+  --c-brand:         240  68  74;   /* #F0444A V2 red, lifted for dark */
+  --c-brand-hover:   255 102 107;   /* #FF666B */
+  --c-brand-soft:     58  26  27;   /* #3A1A1B */
+  --c-accent:        214 178 112;   /* #D6B270 gold */
+  --c-cyan:          214 178 112;
+  --c-violet:        232 140 154;   /* #E88C9A blush */
+
+  --c-success:        76 196 145;   /* #4CC491 */
+  --c-warning:       236 170  72;   /* #ECAA48 */
+  --c-danger:        255  99 105;   /* #FF6369 */
+
+  --c-text-primary:  246 242 236;   /* #F6F2EC ivory */
+  --c-text-body:     222 216 208;   /* #DED8D0 */
+  --c-text-secondary: 176 168 158;  /* #B0A89E */
+  --c-text-muted:    150 142 133;   /* #968E85 — 5.2:1 on card */
+
+  --c-border:         52  48  45;   /* #34302D */
+  --c-border-strong:  74  68  63;   /* #4A443F */
+
+  --glass-alpha:   0.80;
+  --glass-blur:    16px;
+  --glass-edge:    rgb(255 255 255 / 0.06);
+
+  --glow-1: 0 1px 2px rgb(0 0 0 / 0.40), 0 8px 22px -10px rgb(0 0 0 / 0.60);
+  --glow-2: 0 2px 4px rgb(0 0 0 / 0.40), 0 16px 36px -12px rgb(0 0 0 / 0.70);
+  --glow-3: 0 4px 8px rgb(0 0 0 / 0.45), 0 24px 52px -16px rgb(0 0 0 / 0.80);
+  --glow-cyan:   0 0 0 1px rgb(var(--c-cyan) / 0.40), 0 8px 24px -10px rgb(var(--c-cyan) / 0.35);
+  --glow-violet: 0 0 0 1px rgb(var(--c-brand) / 0.40), 0 8px 24px -10px rgb(var(--c-brand) / 0.40);
+  --glow-text: none;
+
+  --grad-panel: linear-gradient(180deg, rgb(var(--c-bg-card)) 0%, rgb(var(--c-bg-card)) 100%);
+  --grad-silk:  linear-gradient(135deg, #2A2221 0%, #241B1C 45%, #1E1A16 100%);
+
+  --sh-xs: 0 1px 2px 0 rgb(0 0 0 / 0.40);
+  --sh-sm: 0 2px 6px -1px rgb(0 0 0 / 0.50);
+  --sh-md: 0 6px 18px -6px rgb(0 0 0 / 0.60);
+  --sh-lg: 0 16px 36px -10px rgb(0 0 0 / 0.70);
+  --sh-xl: 0 28px 60px -14px rgb(0 0 0 / 0.80);
+  --sh-ring: 0 0 0 3px rgb(var(--c-brand) / 0.40);
+
+  color-scheme: dark;
+}
+
+/* ── PERFORMANCE MODE + REDUCED MOTION ──────────────────────────────────────────────
+   html[data-perf="on"] (lib/motionPrefs.js) and the OS reduced-motion preference turn the
+   heavy effects off from one place: no backdrop blur, flatter shadows, no count-ups. */
+html[data-perf='on'] {
+  --glow-1: var(--sh-sm); --glow-2: var(--sh-md); --glow-3: var(--sh-md);
+  --glow-cyan: var(--sh-sm); --glow-violet: var(--sh-sm); --glow-text: none;
+  --glass-blur: 0px; --glass-alpha: 1;
+  --dur-counter: 0ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-counter: 0ms; }
+}

@@ -117,7 +117,7 @@ def for_module(module: str, note: str | None = None):
 def _literal(tag) -> str:
     """The tag as a single-quoted SQL literal, hard-capped at Snowflake's 2000-char limit."""
     s = json.dumps(tag, separators=(",", ":"))[:900]
-    return "'" + s.replace("'", "''") + "'"
+    return "'" + s.replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 def apply(conn, tag=None) -> bool:

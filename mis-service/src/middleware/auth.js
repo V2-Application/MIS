@@ -6,6 +6,13 @@ if (!JWT_SECRET) {
   console.error('FATAL: JWT_SECRET environment variable is not set');
   process.exit(1);
 }
+/* Strength check (VAPT, 30-Nov-2026). Every access token and refresh cookie is an HMAC with this
+   secret, so a short or guessable one lets anyone mint a token with any permissions. 32 chars is
+   the floor; generate one with: node -e "console.log(require('crypto').randomBytes(48).toString('hex'))" */
+if (JWT_SECRET.length < 32 || /^(changeme|secret|password|jwt)/i.test(JWT_SECRET)) {
+  console.error('FATAL: JWT_SECRET is too weak - use at least 32 random characters');
+  process.exit(1);
+}
 
 /**
  * Middleware: verify Bearer JWT. Attaches req.user on success.

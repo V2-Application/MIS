@@ -1,14 +1,19 @@
 import React from 'react';
-import { AlertTriangle, CheckCircle2, CircleSlash, Crown, FileSpreadsheet, Loader2, MonitorPlay, RefreshCw, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, CircleSlash, FileSpreadsheet, MonitorPlay, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import { prettyDate, prettyTime } from '../../lib/commandCenterFormat';
+import NeonButton from '../hud/NeonButton';
+import Badge from '../hud/Badge';
+import V2Mark from '../brand/V2Mark';
 
-/* The executive header band: title, the as-of day, one honest pill per feed (late feeds say so with
-   their own date - never shown as zero), the as-of picker and the admin-only Rebuild / Verify. */
+/* The executive header band - "Command Center": title, the as-of day, one honest pill per feed (late
+   feeds say so with their own date - never shown as zero), the as-of picker and the actions (Present,
+   Board pack, Ask; admin-only Verify / Rebuild). V2 Retail look: a silk-toned band with the bag mark,
+   Jost caps title and a Playfair italic accent line. */
 
 const FEED = {
-  ok: { Icon: CheckCircle2, cls: 'bg-emerald-400/15 text-emerald-200 ring-emerald-300/30' },
-  late: { Icon: AlertTriangle, cls: 'bg-amber-400/15 text-amber-200 ring-amber-300/40' },
-  missing: { Icon: CircleSlash, cls: 'bg-rose-400/15 text-rose-200 ring-rose-300/40' },
+  ok: { Icon: CheckCircle2, tone: 'success' },
+  late: { Icon: AlertTriangle, tone: 'warning' },
+  missing: { Icon: CircleSlash, tone: 'danger' },
 };
 
 function feedText(f) {
@@ -18,71 +23,95 @@ function feedText(f) {
 }
 
 function CcPulseBar({ pulse, asOf, onAsOf, canManage, onRebuild, rebuilding, onVerify, verifying,
-  onPresent, canExport, onBoardPack, packing }) {
+  onPresent, canExport, onBoardPack, packing, onAsk }) {
   const dates = pulse?.dates || [];
   const lastBuild = pulse?.builds?.find((b) => b.status === 'SUCCESS');
   const isD1 = asOf && pulse?.yesterday && asOf === pulse.yesterday;
+  const feeds = pulse?.feeds || [];
+  const healthy = feeds.length > 0 && feeds.every((f) => f.status === 'ok');
   return (
-    <div className="rounded-2xl bg-gradient-to-r from-[#0b1b3a] via-[#10264f] to-[#0b1b3a] px-5 py-4 text-white shadow-lg dark:from-[#060d1d] dark:via-[#0a1630] dark:to-[#060d1d]">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/10 ring-1 ring-white/20">
-            <Crown size={20} aria-hidden="true" />
+    <header className="hud-panel fx-silk overflow-hidden px-4 py-4 md:px-6 md:py-5">
+      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-[#E31E25]" />
+      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="grid h-12 w-12 shrink-0 place-items-center rounded-full border border-line bg-card shadow-glow-1">
+            <V2Mark size={26} title="" />
           </div>
           <div className="min-w-0">
-            <h1 className="text-[20px] font-semibold tracking-tight">Command Center</h1>
-            <div className="text-[13px] text-blue-100/80">
-              Data as of <b className="text-white">{asOf ? prettyDate(asOf) : '—'}</b>
+            <div className="hud-label !text-[10px] !tracking-[0.24em]">V2 Retail · MIS</div>
+            <h1 className="font-display text-[20px] font-semibold leading-tight tracking-[0.2em] text-content sm:text-[26px]">
+              COMMAND CENTER
+            </h1>
+            <div className="fx-editorial text-[14px] leading-snug text-brand sm:text-[15px]">Value &amp; Variety, store by store</div>
+            <div className="mt-1 text-[12.5px] text-content-secondary">
+              Data as of <b className="hud-num font-semibold text-content">{asOf ? prettyDate(asOf) : '—'}</b>
               {asOf ? (isD1 ? ' (D-1)' : ' (historic snapshot)') : ''}
-              {lastBuild ? <span className="hidden sm:inline"> · built {prettyTime(lastBuild.finishedAt)}</span> : null}
             </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {(pulse?.feeds || []).map((f) => {
-            const { Icon, cls } = FEED[f.status] || FEED.missing;
-            return (
-              <span key={f.name} className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] ring-1 ${cls}`}
-                    title={`${f.name}: ${f.status === 'ok' ? 'up to date' : f.status}${f.at ? ` · loaded ${prettyTime(f.at)}` : ''}${f.detail ? ` · ${f.detail}` : ''}`}>
-                <Icon size={13} aria-hidden="true" /><b className="font-semibold">{f.name}</b> {feedText(f)}
-              </span>
-            );
-          })}
+        <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:justify-end sm:gap-2">
           <label className="sr-only" htmlFor="cc-asof">As of</label>
           <select id="cc-asof" value={asOf || ''} onChange={(e) => onAsOf(e.target.value)}
-                  className="rounded-lg border-0 bg-white/10 px-2.5 py-1.5 text-[13px] text-white ring-1 ring-white/20 focus:ring-2 focus:ring-blue-300">
-            {dates.map((d) => <option key={d} value={d} className="text-slate-900">{prettyDate(d)}{d === pulse?.latest ? ' · latest' : ''}</option>)}
+                  className="h-8 max-w-full rounded-md border border-line-strong bg-card px-2 font-hud text-[13px] font-medium tracking-[0.04em] text-content focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/50">
+            {dates.map((d) => <option key={d} value={d}>{prettyDate(d)}{d === pulse?.latest ? ' · latest' : ''}</option>)}
           </select>
           {onPresent && (
-            <button type="button" onClick={onPresent} title="Presentation mode for the boardroom screen (F)"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 text-[13px] ring-1 ring-white/20 hover:bg-white/20">
-              <MonitorPlay size={14} /> Present
-            </button>
+            <NeonButton variant="secondary" size="sm" leftIcon={MonitorPlay} onClick={onPresent}
+                        title="Presentation mode for the boardroom screen (F)">
+              <span className="max-sm:sr-only">Present</span>
+            </NeonButton>
           )}
           {canExport && onBoardPack && (
-            <button type="button" onClick={onBoardPack} disabled={packing} title="One workbook: summary, yesterday, insights, actions, regions, divisions and your saved reports"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/90 px-3 py-1.5 text-[13px] font-medium hover:bg-emerald-500 disabled:opacity-60">
-              {packing ? <Loader2 size={14} className="animate-spin" /> : <FileSpreadsheet size={14} />} Board pack
-            </button>
+            <NeonButton variant="secondary" size="sm" leftIcon={FileSpreadsheet} onClick={onBoardPack} loading={packing}
+                        title="One workbook: summary, yesterday, insights, actions, regions, divisions and your saved reports">
+              <span className="max-sm:sr-only">Board pack</span>
+            </NeonButton>
+          )}
+          {onAsk && (
+            <NeonButton variant="secondary" size="sm" leftIcon={Sparkles} onClick={onAsk} title="Ask Command Center">
+              Ask
+            </NeonButton>
           )}
           {canManage && (
             <>
-              <button type="button" onClick={onVerify} disabled={verifying}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 text-[13px] ring-1 ring-white/20 hover:bg-white/20 disabled:opacity-60"
-                      title="Re-derive the headline from the raw facts and compare with the snapshot">
-                {verifying ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />} Verify
-              </button>
-              <button type="button" onClick={onRebuild} disabled={rebuilding}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-500 px-3 py-1.5 text-[13px] font-medium hover:bg-blue-400 disabled:opacity-60"
-                      title="Rebuild this day's snapshot now (about 2 minutes)">
-                {rebuilding ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} Rebuild
-              </button>
+              <NeonButton variant="ghost" size="sm" leftIcon={ShieldCheck} onClick={onVerify} loading={verifying}
+                          className="border-line-strong"
+                          title="Re-derive the headline from the raw facts and compare with the snapshot">
+                Verify
+              </NeonButton>
+              <NeonButton variant="primary" size="sm" leftIcon={RefreshCw} onClick={onRebuild} loading={rebuilding}
+                          title="Rebuild this day's snapshot now (about 2 minutes)">
+                Rebuild
+              </NeonButton>
             </>
           )}
         </div>
       </div>
-    </div>
+
+      {/* Status bar: live dot, last build, one chip per feed. */}
+      <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-content/10 pt-3">
+        <Badge tone={feeds.length ? (healthy ? 'success' : 'warning') : 'neutral'} variant="outline" dot>
+          {feeds.length ? (healthy ? 'Feeds live' : 'Feeds check') : 'Linking…'}
+        </Badge>
+        {lastBuild && (
+          <Badge tone="cyan" title="Last successful snapshot build">
+            Built <span className="hud-num normal-case tracking-normal">{prettyTime(lastBuild.finishedAt)}</span>
+          </Badge>
+        )}
+        <span aria-hidden="true" className="mx-1 hidden h-4 w-px bg-line-strong sm:inline-block" />
+        {feeds.map((f) => {
+          const { Icon, tone } = FEED[f.status] || FEED.missing;
+          return (
+            <Badge key={f.name} tone={tone}
+                   title={`${f.name}: ${f.status === 'ok' ? 'up to date' : f.status}${f.at ? ` · loaded ${prettyTime(f.at)}` : ''}${f.detail ? ` · ${f.detail}` : ''}`}>
+              <Icon size={12} aria-hidden="true" />{f.name}
+              <span className="hud-num font-medium normal-case tracking-normal opacity-90">{feedText(f)}</span>
+            </Badge>
+          );
+        })}
+      </div>
+    </header>
   );
 }
 

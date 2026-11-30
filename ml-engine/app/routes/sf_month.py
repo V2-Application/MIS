@@ -66,7 +66,7 @@ def _san(vals):
 
 
 def _q(v):
-    return "'" + str(v).replace("'", "''") + "'"
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 # ── per-column aggregation recipe ─────────────────────────────────────────────

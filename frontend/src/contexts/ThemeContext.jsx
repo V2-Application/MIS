@@ -7,8 +7,9 @@ function getInitialTheme() {
   try {
     const saved = localStorage.getItem('theme');
     if (saved === 'light' || saved === 'dark') return saved;
-    if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) return 'dark';
   } catch { /* ignore */ }
+  // V2 Retail fashion theme is light-first ("Day"); "Evening" (dark) is one toggle away and is
+  // remembered once chosen.
   return 'light';
 }
 

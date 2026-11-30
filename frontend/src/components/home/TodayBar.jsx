@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarDays, Hourglass, CheckCircle2, AlertTriangle, Loader2, UploadCloud, Database, CalendarPlus } from 'lucide-react';
+import { CalendarDays, CheckCircle2, AlertTriangle, Loader2, UploadCloud, Database, CalendarPlus } from 'lucide-react';
 import { useJobs } from '../../contexts/useJobs';
 import { useAuth } from '../../contexts/useAuth';
 import { getDashboardStats, getHomeFreshness, getHomeEvents } from '../../services/api';
 import { EVENT_KINDS } from './eventKinds';
 import EventsManager from './EventsManager';
+import ProgressRing from '../hud/ProgressRing';
 
-/* "Today" strip under the Home hero — one compact line, most useful first:
+/* "Today at a glance" row on Home — minimal stat cards, most useful first:
  *   calendar  (ISO week · month · fiscal year)
  *   data freshness — is yesterday's sale / stock in? (MIS Monitor verdicts)
  *   event countdowns — sale events, plan freezes, deadlines (admin-kept, per role)
@@ -38,24 +39,24 @@ const daysTo = ymd => Math.round((new Date(`${ymd}T00:00:00`) - new Date(`${ymdL
 const short = ymd => (ymd ? new Date(`${ymd}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '—');
 const inDays = n => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n}d`);
 
-const TONES = {
-  gray:  'bg-white border-gray-200 text-gray-600',
-  amber: 'bg-amber-50 border-amber-200 text-amber-700',
-  red:   'bg-red-50 border-red-200 text-red-700',
-  green: 'bg-emerald-50 border-emerald-200 text-emerald-700',
-  blue:  'bg-indigo-50 border-indigo-200 text-indigo-700',
-  pink:  'bg-pink-50 border-pink-200 text-pink-700',
-};
-const DOT = { green: 'bg-emerald-500', amber: 'bg-amber-500', red: 'bg-red-500' };
+/* Tones: only real status (green / amber / red) gets colour — a thin top rule on the card
+ * (storefloor.css .hm-stat.is-*); gray / blue / pink stay neutral. */
 const WORST = { green: 0, amber: 1, red: 2 };
+const FOCUS = 'focus:outline-none focus-visible:ring-2 focus-visible:ring-neon-cyan';
 
-const Chip = ({ tone = 'gray', to, onClick, children, title, style }) => {
-  const live = to || onClick;
-  const cls = `today-chip home-rise shrink-0 inline-flex items-center gap-1.5 h-6 px-2 rounded-full border ${TONES[tone]} ${live ? 'hover:shadow-sm hover:-translate-y-px transition cursor-pointer' : ''}`;
-  if (to) return <Link to={to} title={title} style={style} className={cls}>{children}</Link>;
-  if (onClick) return <button type="button" onClick={onClick} title={title} style={style} className={cls}>{children}</button>;
-  return <span title={title} style={style} className={cls}>{children}</span>;
+/** One stat card: a Link, a button or a plain readout; `tone` marks real status only. */
+const Pod = ({ tone = 'gray', to, onClick, children, title, style, label, fit = false }) => {
+  const cls = `hm-stat hm-rise is-${tone} ${fit ? 'is-fit' : ''} ${to || onClick ? FOCUS : ''}`;
+  if (to) return <Link to={to} title={title} aria-label={label} style={style} className={cls}>{children}</Link>;
+  if (onClick) return <button type="button" onClick={onClick} title={title} aria-label={label} style={style} className={cls}>{children}</button>;
+  return <div title={title} style={style} className={cls}>{children}</div>;
 };
+const KV = ({ k, children }) => (
+  <span className="min-w-0">
+    <span className="hm-stat-k">{k}</span>
+    <span className="hm-stat-v">{children}</span>
+  </span>
+);
 
 function EventChip({ e, style }) {
   const K = EVENT_KINDS[e.kind] || EVENT_KINDS.info;
@@ -71,10 +72,13 @@ function EventChip({ e, style }) {
   if (running && e.kind !== 'deadline') tone = e.kind === 'sale' ? 'pink' : 'green';
   const span = oneDay ? short(e.startDate) : `${short(e.startDate)} – ${short(e.endDate)}`;
   return (
-    <Chip style={style} tone={tone} title={`${K.label}: ${e.title} · ${span}${e.roles ? `\nFor: ${e.roles}` : ''}`}>
-      <K.icon size={11} className={`${tone === 'gray' ? K.color : ''} ${urgent ? 'today-shake' : ''}`} />
-      <b className="max-w-[140px] truncate">{e.title}</b> {when}
-    </Chip>
+    <Pod style={style} tone={tone} title={`${K.label}: ${e.title} · ${span}${e.roles ? `\nFor: ${e.roles}` : ''}`}>
+      <K.icon size={17} strokeWidth={1.6} aria-hidden="true" className={`${K.color} ${urgent ? 'today-shake' : ''}`} />
+      <KV k={K.label}>
+        <span className="inline-block max-w-[160px] truncate align-bottom">{e.title}</span>{' '}
+        <span className="font-semibold text-content-secondary">{when}</span>
+      </KV>
+    </Pod>
   );
 }
 
@@ -124,75 +128,92 @@ export default function TodayBar() {
 
   let d = 0;
   const delay = () => ({ '--d': `${(d++) * 60 + 120}ms` });
+  const LEVEL_TEXT = { green: 'on time', amber: 'late', red: 'missing' };
 
   return (
-    <div className="flex items-center gap-1.5 overflow-hidden shrink-0">
-      <Chip style={delay()} title="ISO week · month · fiscal year">
-        <CalendarDays size={11} className="text-indigo-500" /> <b>Wk {wk}</b> · {monthName} · {fy}
-      </Chip>
+    <div className="flex flex-wrap items-stretch gap-2.5">
+      <Pod style={delay()} tone="blue" title="ISO week · month · fiscal year">
+        <CalendarDays size={17} strokeWidth={1.6} aria-hidden="true" className="text-neon-cyan" />
+        <KV k={`${monthName} · ${fy}`}><span className="hm-num">WK {wk}</span></KV>
+      </Pod>
 
       {fresh && (
-        <Chip style={delay()} tone={worst === 'green' ? 'gray' : worst}
+        <Pod style={delay()} tone={worst}
               to={hasPermission('sfwg_mis_monitor:view') ? '/sf-mis-monitor' : undefined}
               title={fresh.kinds.map(k => `${k.kind === 'sale' ? 'Sale' : 'Stock'}: loaded up to ${short(k.upTo)} — ${k.note}${
                 k.lastLoadedAt ? ` (last load ${ago(k.lastLoadedAt)})` : ''}`).join('\n')}>
-          <Database size={11} className={worst === 'red' ? 'today-shake' : 'text-sky-500'} />
-          {fresh.kinds.map(k => (
-            <span key={k.kind} className="inline-flex items-center gap-1">
-              <span className={`w-1.5 h-1.5 rounded-full ${DOT[k.level]} ${k.level !== 'green' ? 'animate-pulse' : ''}`} />
-              {k.kind === 'sale' ? 'Sale' : 'Stock'} <b>{short(k.upTo)}</b>
+          <Database size={16} aria-hidden="true" strokeWidth={1.6} className={worst === 'red' ? 'text-danger today-shake' : 'text-neon-cyan'} />
+          <KV k="Data feed">
+            <span className="inline-flex flex-wrap items-center gap-x-3">
+              {fresh.kinds.map(k => (
+                <span key={k.kind} className="inline-flex items-center gap-1.5">
+                  <span className={`hm-led is-${k.level}`} aria-hidden="true" />
+                  {k.kind === 'sale' ? 'Sale' : 'Stock'} {short(k.upTo)}
+                  <span className="sr-only"> ({LEVEL_TEXT[k.level] || k.level})</span>
+                </span>
+              ))}
             </span>
-          ))}
-        </Chip>
+          </KV>
+        </Pod>
       )}
+
+      <Pod style={delay()} tone={left <= 3 ? 'amber' : 'gray'} title="Days until month end">
+        <ProgressRing value={now.getDate()} max={lastDay} size={32} stroke={3} tone={left <= 3 ? 'warning' : 'cyan'}
+          label={left} ariaLabel={`${left} day${left === 1 ? '' : 's'} to month end`} />
+        <KV k="Month-end">
+          {left === 0 ? <b className="today-shake inline-block">Ends today</b> : <>{left} day{left > 1 ? 's' : ''} to go</>}
+        </KV>
+      </Pod>
 
       {events.slice(0, MAX_EVENTS).map(e => <EventChip key={e.id} e={e} style={delay()} />)}
       {events.length > MAX_EVENTS && (
-        <Chip style={delay()} title={events.slice(MAX_EVENTS).map(e => `${e.title} · ${short(e.startDate)}`).join('\n')}>
-          +{events.length - MAX_EVENTS} events
-        </Chip>
+        <Pod style={delay()} title={events.slice(MAX_EVENTS).map(e => `${e.title} · ${short(e.startDate)}`).join('\n')}>
+          <KV k="Events">+{events.length - MAX_EVENTS} more</KV>
+        </Pod>
       )}
       {canEdit && (
-        <Chip style={delay()} tone="blue" onClick={() => setEditing(true)} title="Add or edit Home events (administrators)">
-          <CalendarPlus size={11} />{events.length ? '' : ' Add event'}
-        </Chip>
+        <Pod style={delay()} tone="blue" fit={!!events.length} onClick={() => setEditing(true)} title="Add or edit Home events (administrators)"
+             label="Add or edit Home events">
+          <CalendarPlus size={17} strokeWidth={1.6} aria-hidden="true" className="text-brand" />
+          {events.length ? null : <KV k="Events">Add event</KV>}
+        </Pod>
       )}
 
-      <Chip style={delay()} tone={left <= 3 ? 'amber' : 'gray'} title="Days until month end">
-        <Hourglass size={11} className={left <= 3 ? 'today-shake' : ''} />
-        {left === 0 ? <b>Month ends today</b> : <>Month-end in <b>{left}</b> day{left > 1 ? 's' : ''}</>}
-      </Chip>
-
       {running.length === 0 ? (
-        <Chip style={delay()} tone="green" to={jobsLink}><CheckCircle2 size={11} /> No jobs running</Chip>
+        <Pod style={delay()} tone="green" to={jobsLink}>
+          <CheckCircle2 size={17} strokeWidth={1.6} aria-hidden="true" className="text-success" />
+          <KV k="Background jobs">No jobs running</KV>
+        </Pod>
       ) : running.slice(0, 3).map(j => {
         const pct = j.total ? Math.min(100, Math.round((j.saved || 0) / j.total * 100)) : null;
         return (
-          <Chip key={`${j.kind}:${j.id}`} style={delay()} tone="blue" to={jobsLink} title={j.phase || j.status}>
-            <Loader2 size={11} className="animate-spin" />
-            <b>{j.label}</b> #{j.id}
-            {pct != null && (
-              <span className="inline-block w-12 h-1.5 rounded-full bg-indigo-100 overflow-hidden">
-                <span className="today-bar block h-full rounded-full bg-indigo-500" style={{ width: `${pct}%` }} />
+          <Pod key={`${j.kind}:${j.id}`} style={delay()} tone="blue" to={jobsLink} title={j.phase || j.status}>
+            <Loader2 size={17} strokeWidth={1.6} aria-hidden="true" className="animate-spin text-neon-cyan" />
+            <KV k={`${j.label} #${j.id}`}>
+              <span className="inline-flex items-center gap-2">
+                {pct != null && (
+                  <span className="hm-meter" aria-hidden="true"><span className="today-bar" style={{ width: `${pct}%` }} /></span>
+                )}
+                {pct != null ? `${pct}%` : (j.phase || j.status)}
               </span>
-            )}
-            {pct != null ? `${pct}%` : (j.phase || j.status)}
-          </Chip>
+            </KV>
+          </Pod>
         );
       })}
-      {running.length > 3 && <Chip style={delay()} tone="blue" to={jobsLink}>+{running.length - 3} more</Chip>}
+      {running.length > 3 && <Pod style={delay()} tone="blue" to={jobsLink}><KV k="Jobs">+{running.length - 3} more</KV></Pod>}
 
       {failed.length > 0 && (
-        <Chip style={delay()} tone="red" to={jobsLink} title={failed.map(j => `${j.label} #${j.id}: ${j.message || 'error'}`).join('\n')}>
-          <AlertTriangle size={11} className="today-shake" /> <b>{failed.length}</b> job{failed.length > 1 ? 's' : ''} failed today
-        </Chip>
+        <Pod style={delay()} tone="red" to={jobsLink} title={failed.map(j => `${j.label} #${j.id}: ${j.message || 'error'}`).join('\n')}>
+          <AlertTriangle size={17} strokeWidth={1.6} aria-hidden="true" className="text-danger today-shake" />
+          <KV k="Failed today">{failed.length} job{failed.length > 1 ? 's' : ''}</KV>
+        </Pod>
       )}
 
       {lastUpload && (
-        <Chip style={delay()}
-              title={`${lastUpload.UPLOAD_TYPE} · ${lastUpload.FILE_NAME || ''}`}>
-          <UploadCloud size={11} className="text-sky-500" /> Last upload <b>{ago(lastUpload.UPLOADED_AT)}</b>
-        </Chip>
+        <Pod style={delay()} title={`${lastUpload.UPLOAD_TYPE} · ${lastUpload.FILE_NAME || ''}`}>
+          <UploadCloud size={17} strokeWidth={1.6} aria-hidden="true" className="text-neon-cyan" />
+          <KV k="Last upload">{ago(lastUpload.UPLOADED_AT)}</KV>
+        </Pod>
       )}
 
       {editing && <EventsManager onClose={() => setEditing(false)} onChanged={loadEvents} />}

@@ -91,4 +91,34 @@ function isOwnOrigin(value) {
   return isCompanyHost(n.hostname) && n.origin.startsWith('https://');
 }
 
-module.exports = { normalizeOrigin, isPrivateHost, isCompanyHost, isOwnOrigin, companyDomains };
+/**
+ * Is this hostname THIS machine: loopback, or one of its own network-interface addresses?
+ *
+ * isPrivateHost says "somewhere on the LAN", which is right for CORS but not for a mailed
+ * password-reset link: any LAN host - an attacker's laptop included - is private, so a forged
+ * `origin` naming the attacker's own IP would get the victim mailed a link (token and all) to
+ * the attacker. Office users reach the app on THIS server's address, so requiring a private
+ * origin to be one of our own addresses costs them nothing. (VAPT, Phase 1a, 30-Nov-2026.)
+ */
+function isThisMachine(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return false;
+  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127\./.test(h)) return true;
+  const os = require('os');
+  return Object.values(os.networkInterfaces()).some(list =>
+    (list || []).some(a => String(a.address).toLowerCase() === h));
+}
+
+/**
+ * May a mailed reset link point at this origin? A company host over https, or a private
+ * address that is this machine itself (see isThisMachine). Stricter than isOwnOrigin.
+ */
+function isResetLinkOrigin(value) {
+  const n = normalizeOrigin(value);
+  if (!n) return false;
+  if (isPrivateHost(n.hostname)) return isThisMachine(n.hostname);
+  return isCompanyHost(n.hostname) && n.origin.startsWith('https://');
+}
+
+module.exports = { normalizeOrigin, isPrivateHost, isCompanyHost, isOwnOrigin, companyDomains,
+                   isThisMachine, isResetLinkOrigin };

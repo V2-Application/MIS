@@ -78,7 +78,7 @@ _JOBS_MAX = 60
 
 
 def _q(v):
-    return "'" + str(v).replace("'", "''") + "'"
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 def _qa(name):

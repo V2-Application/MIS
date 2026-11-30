@@ -1,0 +1,355 @@
+/* ══════════════════════════════════════════════════════════════════════════════════════
+   V2 RETAIL SKIN - restyles the EXISTING pages from their own Tailwind classes into the
+   V2 Retail fashion look: white cards on hairlines, V2-red actions, thin gold accents. Imported last in main.jsx, after index.css, hud-theme.css, hud.css.
+
+   HOW IT WORKS
+   - Scoped to .app-main (routed page area) and .app-overlay (portalled modals/popovers).
+     Sidebar and header are themed elsewhere and are never touched.
+   - Cooperates with index.css's dark remap layer: that layer owns background-COLOR (with
+     !important); this skin mostly adds background-IMAGE (sheen, corner ticks), box-shadow
+     (edges, glows, rings), type and transitions, so the two never fight. !important is used
+     only to tint borders / focus borders the remap layer already pins with !important.
+   - Never changes layout: no display / position / size / padding / font-size on existing
+     elements, no pseudo-elements, no backdrop-filter or filter on in-flow containers (those
+     would make a containing block for fixed modals inside them).
+   - Report grids: typography + hover/focus tints only, never motion.
+   - Performance mode (html[data-perf='on']) and prefers-reduced-motion flatten every glow,
+     blur and transition through the --skin-* tokens below (kill switches at the bottom).
+   Remove the import in main.jsx to roll the skin back.
+   ══════════════════════════════════════════════════════════════════════════════════════ */
+
+/* ── 0. Skin tokens ──────────────────────────────────────────────────────────────── */
+:root {
+  --skin-card-shadow: 0 1px 2px rgb(22 22 22 / 0.04);
+  --skin-card-hover:  0 0 0 1px rgb(var(--c-border-strong)), var(--glow-1);
+  --skin-edge-dark:   rgb(var(--c-border));
+  /* Primary buttons: solid V2 red, a deeper red on hover. Fixed stops in both themes so the
+     white label stays AA (4.7:1 rest, 6.0:1 hover). */
+  --skin-btn-bg:      linear-gradient(#E31E25, #E31E25);
+  --skin-btn-bg-hover: linear-gradient(#C4161D, #C4161D);
+  --skin-btn-shadow:  0 1px 2px rgb(22 22 22 / 0.10);
+  --skin-btn-hover:   0 6px 16px -8px rgb(196 22 29 / 0.55);
+  --skin-btn-lift:    translateY(-1px);
+  --skin-btn-off:     linear-gradient(#A8A29C, #A8A29C);
+  --skin-outline:     0 0 0 1px rgb(var(--c-text-primary) / 0.55);
+  --skin-outline-glow: 0 0 0 1px rgb(var(--c-text-primary) / 0.7), 0 0 0 4px rgb(var(--c-cyan) / 0.22);
+  --skin-field-inset: none;
+  --skin-ring:        inset 0 -1px 0 rgb(var(--c-brand)), 0 0 0 3px rgb(var(--c-brand) / 0.10);
+  --skin-focus:       rgb(var(--c-brand));
+  --skin-th-line:     rgb(var(--c-cyan) / 0.45);
+  --skin-row-hover:   rgb(var(--c-brand) / 0.04);
+  --skin-row-pick:    rgb(var(--c-brand));
+  --skin-title-line:  linear-gradient(90deg, rgb(var(--c-brand)), rgb(var(--c-brand)));
+  --skin-tab-line:    rgb(var(--c-brand));
+  --skin-overlay:     rgb(22 18 16 / 0.42);
+  --skin-blur:        4px;
+  --skin-dialog:      0 0 0 1px rgb(var(--c-border)), var(--glow-3);
+  --skin-scroll:      rgb(var(--c-text-muted) / 0.35);
+  --skin-scroll-hover: rgb(var(--c-text-muted) / 0.6);
+  --skin-select:      rgb(var(--c-brand) / 0.16);
+  --skin-dur:         180ms;
+}
+.dark {
+  --skin-card-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
+  --skin-card-hover:  0 0 0 1px rgb(var(--c-border-strong)), var(--glow-1);
+  --skin-edge-dark:   rgb(var(--c-border));
+  --skin-btn-shadow:  0 1px 2px rgb(0 0 0 / 0.4);
+  --skin-btn-hover:   0 8px 18px -8px rgb(0 0 0 / 0.8);
+  --skin-btn-off:     linear-gradient(#4A443F, #4A443F);
+  --skin-outline:     0 0 0 1px rgb(var(--c-text-primary) / 0.5);
+  --skin-outline-glow: 0 0 0 1px rgb(var(--c-text-primary) / 0.6), 0 0 0 4px rgb(var(--c-cyan) / 0.25);
+  --skin-ring:        inset 0 -1px 0 rgb(var(--c-brand)), 0 0 0 3px rgb(var(--c-brand) / 0.18);
+  --skin-th-line:     rgb(var(--c-cyan) / 0.40);
+  --skin-overlay:     rgb(0 0 0 / 0.6);
+  --skin-dialog:      0 0 0 1px rgb(var(--c-border-strong)), var(--glow-3);
+  --skin-select:      rgb(var(--c-brand) / 0.30);
+}
+
+/* ── 0b. Dark palette alignment ──────────────────────────────────────────────────────
+   Pages also carry explicit `dark:bg-gray-800`-style utilities (~400 uses). Those paint the
+   old Tailwind greys (#1F2937) instead of the HUD navy, so the HUD look broke wherever a page
+   had styled its own dark mode. Map them onto the same tokens. Base rules skip elements with
+   their own dark hover / hover border, so per-page hover feedback is never frozen. */
+.dark :is(.app-main, .app-overlay) :is(.dark\:bg-gray-950, .dark\:bg-gray-900, .dark\:bg-slate-900, .dark\:bg-slate-950):not([class*="dark:hover:bg-"]) {
+  background-color: rgb(var(--c-bg-subtle));
+}
+.dark :is(.app-main, .app-overlay) :is(.dark\:bg-gray-800, .dark\:bg-slate-800):not([class*="dark:hover:bg-"]) {
+  background-color: rgb(var(--c-bg-card));
+}
+.dark :is(.app-main, .app-overlay) :is(.dark\:bg-gray-700, .dark\:bg-slate-700):not([class*="dark:hover:bg-"]) {
+  background-color: rgb(var(--c-bg-hover));
+}
+.dark :is(.app-main, .app-overlay) :is(.dark\:bg-gray-800\/60, .dark\:bg-gray-800\/50, .dark\:bg-gray-900\/40):not([class*="dark:hover:bg-"]) {
+  background-color: rgb(var(--c-bg-hover) / 0.45);
+}
+/* Striped report rows (odd/even variants). */
+.dark :is(.app-main, .app-overlay) :is(.dark\:odd\:bg-gray-800, .dark\:odd\:bg-gray-900):nth-child(odd):not([class*="dark:hover:bg-"]) {
+  background-color: rgb(var(--c-bg-card));
+}
+.dark :is(.app-main, .app-overlay) :is(.dark\:even\:bg-gray-800\/50, .dark\:even\:bg-gray-800\/40):nth-child(even):not([class*="dark:hover:bg-"]) {
+  background-color: rgb(var(--c-bg-hover) / 0.45);
+}
+/* Neutral dark hovers -> the hover token. */
+.dark :is(.app-main, .app-overlay) :is(.dark\:hover\:bg-gray-600, .dark\:hover\:bg-gray-700, .dark\:hover\:bg-gray-800, .dark\:hover\:bg-slate-700, .dark\:hover\:bg-slate-800):hover {
+  background-color: rgb(var(--c-bg-hover));
+}
+.dark :is(.app-main, .app-overlay) .dark\:hover\:bg-gray-700\/40:hover {
+  background-color: rgb(var(--c-bg-hover) / 0.6);
+}
+/* Neutral dark borders -> line tokens. */
+.dark :is(.app-main, .app-overlay) :is(.dark\:border-gray-700, .dark\:border-gray-800, .dark\:border-slate-700, .dark\:border-slate-800, .dark\:border-gray-700\/60):not([class*="hover:border-"]) {
+  border-color: rgb(var(--c-border));
+}
+.dark :is(.app-main, .app-overlay) :is(.dark\:border-gray-500, .dark\:border-gray-600, .dark\:border-slate-600):not([class*="hover:border-"]) {
+  border-color: rgb(var(--c-border-strong));
+}
+
+/* ── 1. Panels / cards ───────────────────────────────────────────────────────────────
+   A card = a bordered block that is either a white/card surface with rounded-lg+, or any
+   bordered rounded-xl/2xl container. Gets: a whisper of shadow under its hairline border.
+   Pages that paint their own gradient, and HUD components, are left alone. */
+:where(.app-main, .app-overlay) :is(div, section, article, aside, form).border:is(
+  .rounded-xl, .rounded-2xl,
+  .rounded-lg.bg-white, .rounded-lg.bg-card, .rounded-lg.bg-subtle
+):not([class*="bg-gradient"], [class*="hud-"], [class*="home-"], .inline-flex, .rounded-full, .skeleton) {
+  box-shadow: var(--skin-card-shadow);
+}
+/* Dark: the neutral border becomes the warm hairline token (the remap pins it with !important). */
+.dark :is(.app-main, .app-overlay) :is(div, section, article, aside, form).border:is(
+  .rounded-xl, .rounded-2xl,
+  .rounded-lg.bg-white, .rounded-lg.bg-card, .rounded-lg.bg-subtle
+):is([class*="border-gray-"], [class*="border-slate-"], .border-line, .border-line-strong):not([class*="bg-gradient"], [class*="hud-"], [class*="home-"], .inline-flex, .rounded-full, [class*="hover:border-"]) {
+  border-color: var(--skin-edge-dark) !important;
+}
+/* Interactive cards only (clickable / page-declared hover) lift on hover - plain report
+   panels stay calm. Zero-specificity transition so page transitions still win. */
+:where(.app-main, .app-overlay) :where(div, section, article, a, button).border:is(.rounded-xl, .rounded-2xl, .rounded-lg):is(.cursor-pointer, [class*="hover:shadow"], [class*="hover:border-"], a, button):where(.bg-white, .bg-card):not([class*="bg-gradient"], [class*="hud-"], [class*="home-"]):hover {
+  box-shadow: var(--skin-card-hover);
+}
+:where(.app-main, .app-overlay) :where(div, section, article, a, button):where(.border):where(.rounded-xl, .rounded-2xl, .rounded-lg) {
+  transition-property: color, background-color, border-color, box-shadow, opacity, transform;
+  transition-duration: var(--skin-dur);
+}
+
+/* ── 2. Buttons ──────────────────────────────────────────────────────────────────────
+   Primary = a solid brand / blue / indigo / sky / violet surface with a white label. */
+:where(.app-main, .app-overlay) :is(button, a, [role="button"], label).text-white:is(
+  .bg-brand, .bg-primary, .bg-primary-600, .bg-blue-500, .bg-blue-600, .bg-blue-700, .bg-blue-800,
+  .bg-indigo-500, .bg-indigo-600, .bg-indigo-700, .bg-violet-600, .bg-violet-700, .bg-sky-600, .bg-sky-700
+):not([class*="bg-gradient"], [class*="hud-"], [class*="home-"]) {
+  background-image: var(--skin-btn-bg);
+  box-shadow: var(--skin-btn-shadow);
+  font-family: var(--font-hud);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  transition: box-shadow var(--skin-dur) ease, transform var(--skin-dur) var(--ease-premium), opacity var(--skin-dur) ease;
+}
+:where(.app-main, .app-overlay) :is(button, a, [role="button"], label).text-white:is(
+  .bg-brand, .bg-primary, .bg-primary-600, .bg-blue-500, .bg-blue-600, .bg-blue-700, .bg-blue-800,
+  .bg-indigo-500, .bg-indigo-600, .bg-indigo-700, .bg-violet-600, .bg-violet-700, .bg-sky-600, .bg-sky-700
+):not([class*="bg-gradient"], [class*="hud-"], [class*="home-"], :disabled, [aria-disabled="true"]):is(:hover, :focus-visible) {
+  background-image: var(--skin-btn-bg-hover);
+  box-shadow: var(--skin-btn-hover);
+  transform: var(--skin-btn-lift);
+}
+:where(.app-main, .app-overlay) :is(button, [role="button"]).text-white:is(
+  .bg-brand, .bg-primary, .bg-primary-600, .bg-blue-500, .bg-blue-600, .bg-blue-700, .bg-blue-800,
+  .bg-indigo-500, .bg-indigo-600, .bg-indigo-700, .bg-violet-600, .bg-violet-700, .bg-sky-600, .bg-sky-700
+):is(:disabled, [aria-disabled="true"]) {
+  background-image: var(--skin-btn-off);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+/* Semantic solid buttons (success / danger / warning) keep their hue, get the HUD label
+   and a soft lift on hover (no glow). */
+:where(.app-main, .app-overlay) button.text-white:is(
+  .bg-emerald-600, .bg-emerald-700, .bg-green-600, .bg-green-700, .bg-teal-600, .bg-teal-700,
+  .bg-red-600, .bg-red-700, .bg-rose-600, .bg-rose-700, .bg-amber-600, .bg-orange-600
+):not([class*="hud-"], .rounded-full) {
+  font-family: var(--font-hud);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+:where(html:not([data-perf='on'])) :is(.app-main, .app-overlay) button.text-white:is(
+  .bg-emerald-600, .bg-emerald-700, .bg-green-600, .bg-green-700, .bg-teal-600, .bg-teal-700,
+  .bg-red-600, .bg-red-700, .bg-rose-600, .bg-rose-700, .bg-amber-600, .bg-orange-600
+):not([class*="hud-"], :disabled):hover {
+  box-shadow: var(--glow-1);
+}
+/* Secondary / outline buttons: a charcoal hairline ring on hover, plus a gold halo on focus.
+   Drawn as an outer box-shadow so it never fights the remap's !important border colour. */
+:where(.app-main, .app-overlay) :where(button, a[role="button"]).border:not(.text-white, [class*="hud-"], :disabled):hover {
+  box-shadow: var(--skin-outline);
+}
+:where(.app-main, .app-overlay) :where(button, a[role="button"]).border:not(.text-white, [class*="hud-"]):focus-visible {
+  box-shadow: var(--skin-outline-glow);
+}
+:where(.app-main, .app-overlay) :where(button):where(.border) {
+  transition-property: color, background-color, border-color, box-shadow, opacity, transform;
+  transition-duration: var(--skin-dur);
+}
+
+/* ── 3. Form fields ──────────────────────────────────────────────────────────────────── */
+:where(.app-main, .app-overlay) {
+  accent-color: rgb(var(--c-brand));
+}
+:where(.app-main, .app-overlay) :where(
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"]),
+  select, textarea
+):where(.border) {
+  box-shadow: var(--skin-field-inset);
+  transition: border-color var(--skin-dur) ease, box-shadow var(--skin-dur) ease;
+}
+/* Focus: a clean V2-red line under the field + a faint red halo. !important on the border
+   only, to beat the remap layer. */
+:is(.app-main, .app-overlay) :is(
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"]),
+  select, textarea
+).border:focus {
+  border-color: rgb(var(--c-brand) / 0.55) !important;
+  box-shadow: var(--skin-ring);
+}
+/* Placeholder >= 4.5:1 in light (Tailwind's default gray-400 is 2.5:1 on white).
+   Dark placeholders are already set to --c-text-muted by index.css. */
+.app-main :where(input, textarea)::placeholder,
+.app-overlay :where(input, textarea)::placeholder {
+  color: rgb(var(--c-text-muted));
+  opacity: 1;
+}
+
+/* ── 4. Tables ───────────────────────────────────────────────────────────────────────
+   Header: Jost caps + a thin gold underline (inset shadow: no size change, survives sticky).
+   Sizes, paddings and fonts of cells are untouched; hover is a colour tint only. */
+:where(.app-main, .app-overlay) :where(thead th) {
+  text-transform: uppercase;
+}
+:where(.app-main, .app-overlay) :where(thead th) :where(p, small, .normal-case) {
+  text-transform: none;
+}
+:where(.app-main, .app-overlay) :where(table:not(.hud-grid) thead tr:last-child > th, table:not(.hud-grid) thead th[rowspan]) {
+  box-shadow: inset 0 -1px 0 var(--skin-th-line);
+}
+/* Sticky head with no background of its own anywhere: give the cells an opaque one so
+   rows never show through while scrolling. Any page background class still wins. */
+:where(.app-main, .app-overlay) :where(thead.sticky:not([class*="bg-"]) > tr:not([class*="bg-"]) > th) {
+  background-color: rgb(var(--c-bg-subtle));
+}
+:where(:root:not(.dark) .app-main, :root:not(.dark) .app-overlay) :where(tbody tr:hover > td) {
+  background-color: var(--skin-row-hover);
+}
+/* Selected / active row: a V2-red stripe on the first cell. */
+:where(.app-main, .app-overlay) :where(
+  tbody tr[aria-selected="true"] > td:first-child,
+  tbody tr[data-selected="true"] > td:first-child,
+  tbody tr:is(.bg-sky-50, .bg-blue-50, .bg-indigo-50, .bg-brand-soft, .bg-cyan-50) > td:first-child
+) {
+  box-shadow: inset 2px 0 0 var(--skin-row-pick);
+}
+
+/* ── 5. Page titles + section labels ─────────────────────────────────────────────────
+   Underline is a background layer pinned to the bottom of the heading box: no padding,
+   no pseudo-element, no layout change. */
+:where(.app-main) :where(h1:not(.home-title, .font-display, .hud-title, [class*="bg-gradient"], [class*="bg-clip-text"])) {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  background-image: var(--skin-title-line);
+  background-size: 40px 2px;
+  background-position: left bottom;
+  background-repeat: no-repeat;
+}
+:where(.app-main, .app-overlay) :where(h2:not(.hud-title, .font-display, [class*="bg-gradient"], [class*="bg-clip-text"], [class*="normal-case"])) {
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  background-image: linear-gradient(90deg, rgb(var(--c-cyan)), rgb(var(--c-cyan)));
+  background-size: 24px 1px;
+  background-position: left bottom;
+  background-repeat: no-repeat;
+}
+/* Small uppercase tracked labels -> the Jost label face (sizes unchanged). */
+:where(.app-main, .app-overlay) :where(:is(span, p, div, label, h3, h4).uppercase:is(.tracking-wide, .tracking-wider, .tracking-widest)) {
+  font-family: var(--font-hud);
+  font-weight: 600;
+}
+
+/* ── 6. Tabs ─────────────────────────────────────────────────────────────────────────
+   role="tab" (non-HUD components) and the common `border-b-2` active-tab pattern. */
+:where(.app-main, .app-overlay) [role="tab"]:not(.font-hud, [class*="hud-"])[aria-selected="true"] {
+  box-shadow: inset 0 -2px 0 var(--skin-tab-line);
+}
+:where(.app-main, .app-overlay) :is(button, a).border-b-2:is(
+  .border-blue-500, .border-blue-600, .border-indigo-500, .border-indigo-600, .border-brand,
+  .border-sky-500, .border-sky-600, .border-violet-500, .border-violet-600
+) {
+  border-color: var(--skin-tab-line) !important;
+}
+
+/* ── 7. Modals / overlays ──────────────────────────────────────────────────────────── */
+:is(.app-main .fixed, .app-overlay.fixed, .app-overlay .fixed).inset-0[class*="bg-black/"] {
+  background-color: var(--skin-overlay);
+  -webkit-backdrop-filter: blur(var(--skin-blur)) saturate(120%);
+  backdrop-filter: blur(var(--skin-blur)) saturate(120%);
+}
+:is(.app-main .fixed, .app-overlay.fixed, .app-overlay .fixed).inset-0[class*="bg-black/"] > :is(.bg-white, .bg-card):not([class*="hud-"], [class*="bg-gradient"]),
+:is(.app-main, .app-overlay) [role="dialog"]:is(.bg-white, .bg-card):not([class*="hud-"], [class*="bg-gradient"]) {
+  box-shadow: var(--skin-dialog);
+}
+/* Popovers / dropdown panels (absolute, shadowed, white) get the dialog edge, lighter. */
+:is(.app-main .absolute, .app-overlay.absolute, .app-overlay .absolute, .app-overlay.fixed:not(.inset-0)):is(.bg-white, .bg-card)[class*="shadow-"]:not([class*="hud-"], [class*="bg-gradient"], .rounded-full) {
+  box-shadow: var(--skin-dialog);
+}
+
+/* ── 8. Badges, tooltips, scrollbars, selection, focus ─────────────────────────────── */
+/* Text pills: a refined hairline in the pill's own hue (index.css sets --hue-bg). */
+:where(.app-main, .app-overlay) :where(span.rounded-full[class*="bg-"]:not([class*="bg-gray-"], [class*="bg-slate-"], .bg-white, .bg-transparent, [class*="border"]):is([class*="text-["], .text-xs)) {
+  box-shadow: inset 0 0 0 1px rgb(var(--hue-bg, var(--c-text-muted)) / 0.22);
+}
+/* Non-HUD tooltips. */
+:where(.app-main, .app-overlay) [role="tooltip"]:not([class*="hud-"]) {
+  box-shadow: var(--skin-dialog);
+}
+/* Quiet warm-grey scrollbars. Chrome 121+ / Firefox use scrollbar-color; older WebKit the pseudo. */
+:where(.app-main, .app-overlay),
+:where(.app-main, .app-overlay) * {
+  scrollbar-color: var(--skin-scroll) transparent;
+}
+.app-main ::-webkit-scrollbar-thumb,
+.app-overlay ::-webkit-scrollbar-thumb {
+  background-color: var(--skin-scroll);
+}
+.app-main ::-webkit-scrollbar-thumb:hover,
+.app-overlay ::-webkit-scrollbar-thumb:hover {
+  background-color: var(--skin-scroll-hover);
+}
+.app-main ::selection,
+.app-overlay ::selection {
+  background-color: var(--skin-select);
+}
+/* Keyboard focus: V2-red ring everywhere in the page area (4.7:1 on white, 4.4:1 on Evening). */
+:where(.app-main, .app-overlay) :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline-color: var(--skin-focus);
+}
+
+/* ── Kill switches ───────────────────────────────────────────────────────────────────
+   Performance mode: no lifts, no blur, no transitions. Plain depth shadows stay so cards
+   and dialogs still separate from the canvas. Reduced motion: no transitions. */
+html[data-perf='on'] {
+  --skin-card-shadow: 0 0 0 1px transparent;
+  --skin-card-hover:  var(--sh-sm);
+  --skin-btn-shadow:  none;
+  --skin-btn-hover:   none;
+  --skin-outline-glow: var(--skin-outline);
+  --skin-btn-lift:    none;
+  --skin-ring:        inset 0 -1px 0 rgb(var(--c-brand));
+  --skin-dialog:      var(--sh-xl);
+  --skin-blur:        0px;
+  --skin-dur:         0ms;
+}
+html[data-perf='on'] :is(.app-main .fixed, .app-overlay.fixed, .app-overlay .fixed).inset-0[class*="bg-black/"] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --skin-dur: 0ms; --skin-btn-lift: none; }
+}

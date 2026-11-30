@@ -59,7 +59,7 @@ function Attention({ ins }) {
         const I = Icon[i.severity] || Info;
         return (
           <div key={i.id} className="flex items-start gap-4 rounded-2xl bg-white/5 p-5 ring-1 ring-white/10">
-            <I size={30} className={i.severity === 'critical' ? 'text-rose-400' : i.severity === 'warning' ? 'text-amber-300' : 'text-sky-300'} />
+            <I size={30} className={i.severity === 'critical' ? 'text-rose-400' : i.severity === 'warning' ? 'text-amber-300' : 'text-[#D6B270]'} />
             <div className="min-w-0">
               <div className="text-[24px] font-semibold text-white">{i.title}</div>
               {i.action && <div className="mt-1 text-[16px] text-slate-300">→ {i.action.title} <span className="text-slate-400">({i.action.owner})</span></div>}
@@ -137,11 +137,11 @@ function CcPresentation({ open, onClose, kpis, yday, insights, asOf, scope, filt
 
   if (!open) return null;
   return (
-    <div ref={ref} className="fixed inset-0 z-[60] flex flex-col bg-gradient-to-br from-[#060d1d] via-[#0b1b3a] to-[#060d1d] p-8 text-white" role="dialog" aria-label="Presentation">
+    <div ref={ref} className="fixed inset-0 z-[60] flex flex-col bg-gradient-to-br from-[#11100F] via-[#241B1C] to-[#11100F] p-8 text-white" role="dialog" aria-label="Presentation">
       <div className="flex items-center gap-4">
         <div>
-          <div className="text-[14px] uppercase tracking-[0.2em] text-blue-300">Command Center · {scope}</div>
-          <h1 className="text-[34px] font-semibold">{slides[i].title}</h1>
+          <div className="font-display text-[14px] uppercase tracking-[0.24em] text-[#D6B270]">Command Center · {scope}</div>
+          <h1 className="font-display text-[34px] font-medium tracking-[0.06em]">{slides[i].title}</h1>
         </div>
         <div className="ml-auto text-right text-[14px] text-slate-400">Data as of {prettyDate(asOf)} (D-1)<br />{win} vs {cmp}</div>
       </div>
@@ -153,7 +153,7 @@ function CcPresentation({ open, onClose, kpis, yday, insights, asOf, scope, filt
         <div className="flex flex-1 gap-1.5">
           {slides.map((s, k) => (
             <button key={s.title} type="button" onClick={() => setI(k)} className="h-1.5 flex-1 overflow-hidden rounded bg-white/15" aria-label={s.title}>
-              <span className={`block h-full bg-blue-400 ${k === i && playing ? 'animate-[ccprog_20s_linear]' : ''}`} style={{ width: k < i ? '100%' : k === i ? (playing ? undefined : '50%') : '0%' }} />
+              <span className={`block h-full bg-[#E31E25] ${k === i && playing ? 'animate-[ccprog_20s_linear]' : ''}`} style={{ width: k < i ? '100%' : k === i ? (playing ? undefined : '50%') : '0%' }} />
             </button>
           ))}
         </div>

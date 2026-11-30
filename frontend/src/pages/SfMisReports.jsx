@@ -295,7 +295,7 @@ const MEAS_LABEL = {
   NT_ACT_QTY: 'NT Act Qty', NET_BGT_CF: 'Net Bgt CF', CM_SALE: 'CM Sale', CM1_SALE: 'CM1 Sale', CM2_SALE: 'CM2 Sale',
   TRF_IN_QTY: 'Trf In Qty', DC_MBQ: 'DC MBQ', BGT_CL_STOCK: 'Bgt Cl Stock', BGT_NT_ACT: 'Bgt NT Act',
   NET_CL_STOCK: 'Net Cl Stock', EXCESS: 'Excess', SHORT: 'Short',
-  SALE_BGT_Q: 'Sale Bgt Q', SALE_BGT_V: 'Sale Bgt V', GANDOLA: 'Gandola', DISPLAY: 'Display', DISPLAY_V: 'Display V',
+  SALE_BGT_Q: 'Sale Bgt Q', SALE_BGT_V: 'Sale Bgt V', GANDOLA: 'Gandola', DISPLAY: 'Display', DISPLAY_V: 'Display V', ST_MODEL_FIX: 'St Model Fix',
   TRANSFER_QTY: 'Transfer Qty', PURCHASE_QTY: 'Purchase Qty',
   AUTO_FIX_L7D: 'Auto Fix L7D', AUTO_FIX_MTD: 'Auto Fix MTD', AUTO_FIX_L30D: 'Auto Fix L30D',
   /* DISP VS SALE, named as the Disp vs Sale page heads them. A gap is the first side less the

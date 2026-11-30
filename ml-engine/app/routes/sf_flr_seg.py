@@ -49,7 +49,7 @@ def _san(vals):
 
 
 def _q(v):
-    return "'" + str(v).replace("'", "''") + "'"
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 # Grain dimension is the raw SEG column — no derived CASE.

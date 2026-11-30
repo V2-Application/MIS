@@ -1,43 +1,31 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, Info, Minus } from 'lucide-react';
 import { LineChart, Line, ResponsiveContainer, Tooltip, YAxis } from 'recharts';
 import {
   inr, inrSmall, pct, signedPct, signed, count, qty, tileValue, tileDelta, tone, prettyMonth, prettyDate,
 } from '../../lib/commandCenterFormat';
 import { CC_KPI_HELP } from '../../config/commandCenterRegistry';
+import { useMotionPrefs } from '../../lib/motionPrefs';
+import useCountUp from '../hud/useCountUp';
+import ProgressRing from '../hud/ProgressRing';
+import Skeleton from '../hud/Skeleton';
 
 /* One hero tile: label · compact value (counts up on load) · signed delta vs a NAMED compare,
    coloured by direction x whether up is good (the server decides "good") · context lines ·
    the biggest driver one level down · a 13-point sparkline, grey with the current period in the
-   accent. Status colour sits on the delta only, always with an arrow and text - never alone. */
+   accent. Status colour sits on the delta only, always with an arrow and text - never alone.
+   V2 Retail look: a clean white card on a hairline, a large tabular Jost value, a red / emerald
+   delta pill, a thin charcoal sparkline with the current period dotted in V2 red, and a red / gold
+   ring for the achievement-type tiles (it only draws the tile's own value - nothing new computed). */
 
 const TONE = {
-  good: 'text-[#006300] dark:text-[#0ca30c] bg-[#0ca30c]/10',
-  bad: 'text-[#b42318] dark:text-[#f2795f] bg-[#d03b3b]/10',
-  neutral: 'text-slate-600 dark:text-slate-300 bg-slate-500/10',
+  good: 'text-success bg-success/10 border-success/30',
+  bad: 'text-danger bg-danger/10 border-danger/30',
+  neutral: 'text-content-secondary bg-subtle border-line',
 };
-
-function useCountUp(target, ms = 650) {
-  const [v, setV] = useState(target);
-  const from = useRef(null);
-  useEffect(() => {
-    if (target === null || target === undefined || Number.isNaN(Number(target))) { setV(target); return undefined; }
-    const start = from.current === null ? 0 : from.current;
-    from.current = target;
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) { setV(target); return undefined; }
-    let raf;
-    const t0 = performance.now();
-    const step = (now) => {
-      const k = Math.min(1, (now - t0) / ms);
-      const e = 1 - (1 - k) ** 3;
-      setV(start + (target - start) * e);
-      if (k < 1) raf = requestAnimationFrame(step);
-    };
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, [target, ms]);
-  return v;
-}
+const RING_TONE = { good: 'success', bad: 'brand', neutral: 'gold' };
+// Tiles whose value is a 0-1 share where a ring reads naturally (plan achievement, GM %).
+const RING_KEYS = new Set(['plan_ach', 'gm_pct']);
 
 function sparkFmt(tile, v) {
   if (v === null || v === undefined) return '—';
@@ -51,28 +39,33 @@ function SparkTip({ active, payload, tile }) {
   const p = payload[0].payload;
   const daily = tile.key === 'cover';
   return (
-    <div className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[11px] shadow">
-      <div className="text-slate-500 dark:text-slate-400">{daily ? prettyDate(p.p, { year: false }) : prettyMonth(p.p)}</div>
-      <div className="font-semibold text-slate-800 dark:text-slate-100">{sparkFmt(tile, p.v)}</div>
+    <div className="rounded-md border border-line bg-card px-2.5 py-1.5 text-[11px] shadow-glow-2">
+      <div className="hud-label !text-[10px]">{daily ? prettyDate(p.p, { year: false }) : prettyMonth(p.p)}</div>
+      <div className="font-hud text-[13px] font-semibold tabular-nums text-content">{sparkFmt(tile, p.v)}</div>
     </div>
   );
 }
+
+// SVG attributes cannot read CSS variables, so the line paints in currentColor (set by the
+// wrapper's text colour) and the dots carry the theme colour through a style.
+const DOT_STYLE = { fill: 'rgb(var(--c-brand))', stroke: 'rgb(var(--c-bg-card))' };
 
 function Sparkline({ tile }) {
   const data = tile.spark || [];
   if (!data.length) return <div className="h-10" />;
   const last = data.length - 1;
   return (
-    <div className="h-10 -mx-1" aria-label={tile.sparkLabel}>
+    <div className="relative h-10 -mx-1 text-content/55" aria-label={tile.sparkLabel}>
+      <span aria-hidden="true" className="pointer-events-none absolute inset-x-1 bottom-0.5 h-px bg-line" />
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={data} margin={{ top: 4, right: 6, bottom: 2, left: 6 }}>
           <YAxis hide domain={['dataMin', 'dataMax']} />
-          <Tooltip content={<SparkTip tile={tile} />} cursor={{ stroke: '#898781', strokeWidth: 1 }} />
-          <Line type="monotone" dataKey="v" stroke="#9ca3af" strokeWidth={2} connectNulls={false} isAnimationActive={false}
+          <Tooltip content={<SparkTip tile={tile} />} cursor={{ stroke: 'currentColor', strokeWidth: 1, strokeDasharray: '2 2' }} />
+          <Line type="monotone" dataKey="v" stroke="currentColor" strokeWidth={1.25} connectNulls={false} isAnimationActive={false}
                 dot={(p) => (p.index === last && p.value !== null
-                  ? <circle key="last" cx={p.cx} cy={p.cy} r={4} fill="#2563eb" stroke="white" strokeWidth={2} />
+                  ? <circle key="last" cx={p.cx} cy={p.cy} r={3.5} strokeWidth={2} style={DOT_STYLE} />
                   : <g key={p.index} />)}
-                activeDot={{ r: 4, fill: '#2563eb', stroke: 'white', strokeWidth: 2 }} />
+                activeDot={(p) => <circle key="active" cx={p.cx} cy={p.cy} r={4} strokeWidth={2} style={DOT_STYLE} />} />
         </LineChart>
       </ResponsiveContainer>
     </div>
@@ -127,70 +120,88 @@ function driverLine(t) {
 }
 
 function CcKpiTile({ tile, hero = false, onWhy }) {
-  const animated = useCountUp(typeof tile.value === 'number' ? tile.value : null);
-  const shown = tileValue({ ...tile, value: typeof tile.value === 'number' ? animated : tile.value });
+  const { motionOK } = useMotionPrefs();
+  // Count up from 0 on first paint (only when motion is allowed), then from the last shown value.
+  // useCountUp lands on EXACTLY tile.value, so the settled text is tileValue(tile), unchanged.
+  const [armed, setArmed] = useState(false);
+  useEffect(() => { setArmed(true); }, []);
+  const countable = typeof tile.value === 'number' && Number.isFinite(tile.value);
+  const animated = useCountUp(countable ? (motionOK && !armed ? 0 : tile.value) : 0, { duration: 650 });
+  const shown = tileValue({ ...tile, value: countable ? animated : tile.value });
+  const finalText = tileValue(tile);
   const delta = tileDelta(tile);
   const tn = tone(tile.good);
   const Arrow = tile.delta === null || tile.delta === undefined || tile.delta === 0
     ? Minus : tile.delta > 0 ? ArrowUpRight : ArrowDownRight;
   const lines = subLines(tile).filter(Boolean);
   const drv = driverLine(tile);
+  const ring = countable && !tile.na && RING_KEYS.has(tile.key);
 
   return (
     <div role={onWhy ? 'button' : undefined} tabIndex={onWhy ? 0 : undefined}
          onClick={onWhy} onKeyDown={(e) => { if (onWhy && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onWhy(); } }}
          aria-label={onWhy ? `${tile.label} - why did it move?` : undefined}
-         className={`group relative flex flex-col rounded-xl border bg-white dark:bg-slate-900 p-4 shadow-sm transition
-                     hover:shadow-md hover:-translate-y-0.5 border-slate-200 dark:border-slate-700
-                     ${onWhy ? 'cursor-pointer hover:border-blue-300 dark:hover:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-400' : ''}
-                     ${hero ? 'ring-1 ring-blue-500/20' : ''}`}>
+         className={`hud-panel group flex flex-col rounded-xl p-4 text-content-body
+                     transition-[box-shadow,border-color,transform] duration-base ease-premium hover:!shadow-glow-2
+                     ${motionOK ? 'hover:-translate-y-0.5' : ''}
+                     ${onWhy ? 'cursor-pointer hover:!border-line-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/50' : ''}
+                     ${hero ? '!shadow-glow-1' : ''}`}>
+      {hero && <span aria-hidden="true" className="pointer-events-none absolute left-4 top-0 h-[2px] w-10 bg-[#E31E25]" />}
       <div className="flex items-start justify-between gap-2">
-        <div className="text-[13px] font-medium text-slate-600 dark:text-slate-300">{tile.label}</div>
-        <span className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-help"
+        <div className="hud-label min-w-0 leading-5">{tile.label}</div>
+        <span className="text-content-muted transition-colors hover:text-brand cursor-help"
               title={CC_KPI_HELP[tile.key] || ''} aria-label={`About ${tile.label}`}>
           <Info size={14} />
         </span>
       </div>
 
-      <div className={`mt-1 font-semibold text-slate-900 dark:text-white leading-tight ${hero ? 'text-[34px]' : 'text-[28px]'}`}>
-        {shown}
+      <div className="mt-1 flex items-center justify-between gap-3">
+        <div className={`min-w-0 font-hud font-medium tabular-nums leading-tight tracking-tight text-content ${hero ? 'text-[36px]' : 'text-[30px]'}`}>
+          <span className="sr-only">{finalText}</span>
+          <span aria-hidden="true">{shown}</span>
+        </div>
+        {ring && (
+          <span aria-hidden="true" className="shrink-0">
+            <ProgressRing value={tile.value} max={1} size={44} stroke={4} tone={RING_TONE[tn]} label={null} />
+          </span>
+        )}
       </div>
 
       <div className="mt-1 min-h-[24px] flex flex-wrap items-center gap-x-2 gap-y-1">
         {tile.na ? (
-          <span className="text-[12px] text-amber-700 dark:text-amber-400">{tile.na}</span>
+          <span className="text-[12px] text-warning">{tile.na}</span>
         ) : tile.key === 'lfl_growth' && typeof tile.value === 'number' ? (
           <>
-            <span className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[12px] font-semibold ${TONE[tn]}`}>
+            <span className={`inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 font-hud text-[12.5px] font-semibold tracking-wide ${TONE[tn]}`}>
               {tile.value >= 0 ? <ArrowUpRight size={13} aria-hidden="true" /> : <ArrowDownRight size={13} aria-hidden="true" />}
               {tile.value >= 0 ? 'Above last year' : 'Below last year'}
             </span>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">{tile.cmpLabel}</span>
+            <span className="text-[11px] text-content-muted">{tile.cmpLabel}</span>
           </>
         ) : delta ? (
           <>
-            <span className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[12px] font-semibold ${TONE[tn]}`}>
+            <span className={`inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 font-hud text-[12.5px] font-semibold tabular-nums tracking-wide ${TONE[tn]}`}>
               <Arrow size={13} aria-hidden="true" />{delta}
             </span>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">{tile.cmpLabel}</span>
+            <span className="text-[11px] text-content-muted">{tile.cmpLabel}</span>
           </>
         ) : (
-          <span className="text-[11px] text-slate-500 dark:text-slate-400">{tile.cmpNote || tile.cmpLabel}</span>
+          <span className="text-[11px] text-content-muted">{tile.cmpNote || tile.cmpLabel}</span>
         )}
       </div>
 
-      <div className="mt-2 space-y-0.5 text-[12px] text-slate-600 dark:text-slate-400">
+      <div className="mt-2 space-y-0.5 text-[12px] text-content-secondary">
         {lines.map((l) => <div key={l} className="truncate" title={l}>{l}</div>)}
       </div>
 
       <div className="mt-auto pt-2">
         <Sparkline tile={tile} />
         <div className="flex items-center gap-2">
-          <div className="min-h-[16px] min-w-0 flex-1 text-[11px] text-slate-500 dark:text-slate-400 truncate" title={drv || tile.sparkLabel || ''}>
+          <div className="min-h-[16px] min-w-0 flex-1 text-[11px] text-content-muted truncate" title={drv || tile.sparkLabel || ''}>
             {drv || tile.sparkLabel || ''}
           </div>
           {onWhy && (
-            <span className="shrink-0 text-[11px] font-semibold text-blue-600 dark:text-blue-400 opacity-70 group-hover:opacity-100">
+            <span className="shrink-0 font-hud text-[11.5px] font-medium uppercase tracking-[0.16em] text-brand opacity-80 group-hover:opacity-100 group-focus-visible:opacity-100">
               Why? →
             </span>
           )}
@@ -202,12 +213,12 @@ function CcKpiTile({ tile, hero = false, onWhy }) {
 
 function CcKpiTileSkeleton() {
   return (
-    <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 shadow-sm animate-pulse">
-      <div className="h-3 w-24 rounded bg-slate-200 dark:bg-slate-700" />
-      <div className="mt-3 h-8 w-36 rounded bg-slate-200 dark:bg-slate-700" />
-      <div className="mt-3 h-4 w-28 rounded bg-slate-100 dark:bg-slate-800" />
-      <div className="mt-3 h-3 w-40 rounded bg-slate-100 dark:bg-slate-800" />
-      <div className="mt-6 h-10 w-full rounded bg-slate-100 dark:bg-slate-800" />
+    <div className="hud-panel rounded-xl p-4" aria-hidden="true">
+      <Skeleton w={96} h={10} />
+      <Skeleton w={144} h={30} rounded="md" className="mt-3" />
+      <Skeleton w={112} h={16} className="mt-3" />
+      <Skeleton w={160} h={10} className="mt-3" />
+      <Skeleton h={40} rounded="md" className="mt-6" />
     </div>
   );
 }

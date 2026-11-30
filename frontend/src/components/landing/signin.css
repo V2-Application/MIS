@@ -1,0 +1,147 @@
+/* Sign-in page - "editorial fashion landing" (30-Nov-2026).
+   Colours come from the V2 Retail fashion tokens (styles/hud-theme.css), so Day and Evening
+   both work. Everything decorative that moves is listed in the kill switch at the bottom:
+   Performance mode (html[data-perf=on]) and prefers-reduced-motion give a still page. */
+
+.si-root { --si-sheen: #ffffff; --si-thread: rgb(var(--c-cyan) / 0.45); }
+.dark .si-root { --si-sheen: #f6e3d6; --si-thread: rgb(var(--c-cyan) / 0.35); }
+
+/* ── Brand panel: silk backdrop ───────────────────────────────────────────────────── */
+.si-brand { background: var(--grad-silk); isolation: isolate; }
+.si-silk { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.si-blob {
+  position: absolute; border-radius: 9999px; will-change: transform;
+  animation: si-drift 26s var(--ease-in-out) infinite alternate;
+}
+.si-blob-a {
+  width: 70vmax; height: 70vmax; left: -20%; top: -30%;
+  background: radial-gradient(closest-side, rgb(var(--c-violet) / 0.30), transparent);
+}
+.si-blob-b {
+  width: 60vmax; height: 60vmax; right: -25%; bottom: -35%;
+  background: radial-gradient(closest-side, rgb(var(--c-cyan) / 0.26), transparent);
+  animation-duration: 32s; animation-delay: -9s;
+}
+.si-blob-c {
+  width: 42vmax; height: 42vmax; left: 30%; top: 25%;
+  background: radial-gradient(closest-side, rgb(255 255 255 / 0.55), transparent);
+  animation-duration: 22s; animation-delay: -4s;
+}
+.dark .si-blob-a { background: radial-gradient(closest-side, rgb(var(--c-brand) / 0.16), transparent); }
+.dark .si-blob-b { background: radial-gradient(closest-side, rgb(var(--c-cyan) / 0.14), transparent); }
+.dark .si-blob-c { background: radial-gradient(closest-side, rgb(var(--c-violet) / 0.10), transparent); }
+@keyframes si-drift {
+  0%   { transform: translate3d(0, 0, 0) scale(1); }
+  50%  { transform: translate3d(6%, 4%, 0) scale(1.08); }
+  100% { transform: translate3d(-4%, 7%, 0) scale(0.96); }
+}
+
+.si-folds { position: absolute; inset: 0; width: 100%; height: 100%; }
+.si-fold { transform-box: fill-box; transform-origin: center; animation: si-wave 18s var(--ease-in-out) infinite alternate; }
+.si-fold-1 { opacity: 0.9; }
+.si-fold-2 { opacity: 0.7; animation-duration: 23s; animation-delay: -7s; }
+.si-fold-3 { animation-duration: 15s; animation-delay: -3s; }
+.dark .si-fold-1, .dark .si-fold-2 { opacity: 0.12; }
+@keyframes si-wave {
+  from { transform: translate3d(-3%, 0, 0) skewY(-1.5deg); }
+  to   { transform: translate3d(3%, -3%, 0) skewY(1.5deg); }
+}
+/* A whisper of woven texture (two crossed hairline gradients, no image). */
+.si-grain {
+  position: absolute; inset: 0; opacity: 0.35;
+  background-image:
+    repeating-linear-gradient(45deg, rgb(var(--c-text-primary) / 0.018) 0 1px, transparent 1px 4px),
+    repeating-linear-gradient(-45deg, rgb(var(--c-text-primary) / 0.018) 0 1px, transparent 1px 4px);
+}
+.si-mark-shadow { filter: drop-shadow(0 18px 28px rgb(var(--c-brand) / 0.22)); }
+
+/* Headline lines clip their words so they can slide up into place. */
+.si-line { display: inline-block; overflow: hidden; vertical-align: top; }
+.si-line > .si-in-word { display: inline-block; }
+
+/* ── Category ticker ──────────────────────────────────────────────────────────────── */
+.si-ticker {
+  overflow: hidden; white-space: nowrap;
+  border-top: 1px solid rgb(var(--c-text-primary) / 0.10);
+  border-bottom: 1px solid rgb(var(--c-text-primary) / 0.10);
+  padding: 0.85rem 0;
+  font-family: var(--font-hud); font-weight: 400; font-size: 12px;
+  letter-spacing: 0.42em; text-transform: uppercase; color: rgb(var(--c-text-secondary));
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent);
+}
+.si-ticker-track { display: inline-flex; animation: si-marquee 46s linear infinite; }
+.si-ticker-row { display: inline-flex; padding-left: 1.5rem; }
+@keyframes si-marquee { from { transform: translate3d(0, 0, 0); } to { transform: translate3d(-50%, 0, 0); } }
+
+/* ── Sign-in card ─────────────────────────────────────────────────────────────────── */
+.si-card {
+  background: rgb(var(--c-bg-card));
+  border: 1px solid rgb(var(--c-border));
+  box-shadow: var(--glow-3);
+}
+.dark .si-card { border-color: rgb(var(--c-border-strong) / 0.6); }
+.si-view { animation: si-view-in 0.42s var(--ease-out-expo) both; }
+@keyframes si-view-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+.si-focusline {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 2px; pointer-events: none;
+  background: rgb(var(--c-brand));
+  transform: scaleX(0); transform-origin: left center;
+  transition: transform var(--dur-slow) var(--ease-out-expo);
+}
+.peer:focus ~ .si-focusline { transform: scaleX(1); }
+
+/* Primary button: a soft sheen sweeps across on hover / keyboard focus; the arrow nudges. */
+.si-primary::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: -45%; width: 35%; pointer-events: none;
+  background: linear-gradient(100deg, transparent, rgb(255 255 255 / 0.28), transparent);
+  transform: skewX(-20deg); transition: transform 0.7s var(--ease-premium);
+}
+.si-primary:enabled:hover::after, .si-primary:focus-visible::after { transform: skewX(-20deg) translateX(480%); }
+.si-arrow { transition: transform var(--dur-base) var(--ease-out-expo); }
+.si-primary:enabled:hover .si-arrow { transform: translateX(4px); }
+
+.si-spinner {
+  width: 15px; height: 15px; border-radius: 9999px;
+  border: 1.5px solid rgb(255 255 255 / 0.35); border-top-color: #fff;
+  animation: si-spin 0.8s linear infinite;
+}
+@keyframes si-spin { to { transform: rotate(360deg); } }
+
+/* ── Opening reveal (only while .si-intro is on the root; see useIntro) ───────────── */
+.si-intro .si-in-mark rect,
+.si-intro .si-in-mark > path {
+  transform-box: fill-box; transform-origin: 50% 100%;
+  animation: si-bag 0.6s var(--ease-out-expo) both;
+}
+.si-intro .si-in-mark > path { transform-origin: 50% 100%; animation-name: si-handle; animation-delay: 0.22s; }
+.si-intro .si-in-mark g path {
+  stroke-dasharray: 130; stroke-dashoffset: 130;
+  animation: si-draw 0.6s var(--ease-in-out) 0.38s forwards;
+}
+.si-intro .si-in-mark g path + path { animation-delay: 0.56s; }
+@keyframes si-bag    { from { transform: scaleY(0); } to { transform: none; } }
+@keyframes si-handle { from { transform: translateY(40%); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes si-draw   { to { stroke-dashoffset: 0; } }
+
+.si-intro .si-in-word {
+  animation: si-rise 0.7s var(--ease-out-expo) both;
+  animation-delay: calc(0.32s + var(--i, 0) * 0.1s);
+}
+@keyframes si-rise { from { transform: translateY(105%); } to { transform: none; } }
+
+.si-intro .si-in-fade { animation: si-fade 0.7s var(--ease-out-expo) 0.7s both; }
+.si-intro .si-in-card { animation: si-card 0.7s var(--ease-out-expo) 0.45s both; }
+@keyframes si-fade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes si-card { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+
+/* ── Kill switches ────────────────────────────────────────────────────────────────── */
+html[data-perf='on'] .si-root :is(.si-blob, .si-fold, .si-ticker-track, .si-view, .si-arrow,
+  .si-focusline, .si-in-mark *, .si-in-word, .si-in-fade, .si-in-card) { animation: none !important; transition: none !important; }
+html[data-perf='on'] .si-root .si-primary::after { transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .si-root :is(.si-blob, .si-fold, .si-ticker-track, .si-view, .si-arrow, .si-focusline,
+    .si-in-mark *, .si-in-word, .si-in-fade, .si-in-card) { animation: none !important; transition: none !important; }
+  .si-root .si-primary::after { transition: none !important; }
+}

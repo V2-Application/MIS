@@ -35,6 +35,7 @@ const aksPlanStoreLiveRoutes  = require('./routes/akash/planStoreLive');
 const misDispVsSaleRoutes     = require('./routes/akash/dispVsSale');
 const aksRxlSummaryRoutes     = require('./routes/akash/rxlSummary');
 const { initDumpScheduler }   = require('./dumpScheduler');
+const { startMlEngine }       = require('./mlEngineLauncher');
 const { ensurePstProxyAccount } = require('./db/pstProxyAccount');
 const { router: authRoutes } = require('./routes/auth');
 const adminRoutes        = require('./routes/admin');
@@ -46,9 +47,23 @@ const docsRoutes         = require('./routes/docs');
 const app  = express();
 const PORT = process.env.PORT || 3001;
 
+/* The browser reaches this service through a proxy on THIS machine (Vite, and cloudflared in
+   front of it), so the TCP peer is always 127.0.0.1. Trusting X-Forwarded-For / -Proto from
+   loopback only makes req.ip the real client (rate limits, audit rows) and req.secure honest,
+   while a remote caller still cannot spoof either header. (VAPT, 30-Nov-2026) */
+app.set('trust proxy', 'loopback');
+
 // ── Security headers (VAPT) ───────────────────────────────────
+/* CSP on the API's own responses (30-Nov-2026; it was off). This service answers JSON and file
+   downloads only - the SPA is served by the frontend - so nothing here needs to run script or load
+   anything: 'none' everywhere, never framed, and `sandbox` so an HTML document served inline
+   (routes/docs.js ?inline=1) runs in an opaque origin instead of ours. */
 app.use(helmet({
-  contentSecurityPolicy:      false,  // SPA served from Vite / static host manages its own CSP
+  contentSecurityPolicy: {
+    useDefaults: false,
+    directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"], baseUri: ["'none'"],
+                  formAction: ["'none'"], sandbox: [] },
+  },
   crossOriginEmbedderPolicy:  false,
 }));
 
@@ -58,7 +73,7 @@ app.use(helmet({
    accepted https://dfs.v2retail.net while the reset link did not recognise it, so people who signed
    in there were mailed a link to a host that deployment does not serve. Sharing the rule is what
    makes that class of mismatch impossible rather than merely fixed once. */
-const ALLOWED = (process.env.ALLOWED_ORIGINS || 'http://localhost:5174,http://localhost:3100')
+const ALLOWED = (process.env.ALLOWED_ORIGINS || 'http://localhost:5174')
   .split(',').map(o => o.trim()).filter(Boolean);
 app.use(cors({
   origin:       (origin, cb) => (!origin || isOwnOrigin(origin) || ALLOWED.includes(origin) ? cb(null, true) : cb(new Error('CORS blocked'))),
@@ -69,8 +84,11 @@ app.use(cors({
 
 app.use(morgan('dev'));
 app.use(cookieParser());
-app.use(express.json({ limit: '1gb' }));
-app.use(express.urlencoded({ extended: true, limit: '1gb' }));
+/* 50 MB, down from 1 GB (VAPT: a 1 GB JSON body is parsed whole into memory, so a handful of
+   requests could exhaust the heap). File uploads are multipart and go through multer with their
+   own limits, so they are not affected by this. */
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // ── Rate limiting ─────────────────────────────────────────────
 // AKASH SIR MODULE — same limits as the modules each prefix mirrors.
@@ -89,13 +107,61 @@ const perUserKey = (req) => {
     : ipKeyGenerator(req.ip || '');
 };
 
+/* These limiters were never applied before (rateLimit was imported and perUserKey defined, but no
+   app.use used them). VAPT, 30-Nov-2026.
+   - Sign-in: keyed on the USERNAME tried, not the IP, so it still bites when every request arrives
+     from the same proxy address, and one person's typos never throttle a colleague.
+   - Forgot / reset password: per client IP AND per identifier - stops mail-bombing one inbox and
+     sweeping many accounts.
+   - Everything else under /api: a generous per-user ceiling. The grid pages fire a burst of value
+     lists and page loads; 1000/min is far above that and only stops runaway scripts. */
+const tooMany = (msg) => (req, res) => res.status(429).json({ error: msg });
+const identOf = (req) => String((req.body && (req.body.username || req.body.identifier || req.body.email)) || '')
+  .trim().toLowerCase().slice(0, 100);
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60_000, limit: 20, standardHeaders: 'draft-7', legacyHeaders: false,
+  keyGenerator: (req) => `login:${identOf(req) || ipKeyGenerator(req.ip || '')}`,
+  handler: tooMany('Too many sign-in attempts for this account. Wait 15 minutes and try again.'),
+});
+const resetIpLimiter = rateLimit({
+  windowMs: 15 * 60_000, limit: 20, standardHeaders: 'draft-7', legacyHeaders: false,
+  keyGenerator: (req) => `rip:${ipKeyGenerator(req.ip || '')}`,
+  handler: tooMany('Too many password-reset requests. Wait 15 minutes and try again.'),
+});
+const resetIdentLimiter = rateLimit({
+  windowMs: 15 * 60_000, limit: 5, standardHeaders: 'draft-7', legacyHeaders: false,
+  keyGenerator: (req) => `rid:${identOf(req) || ipKeyGenerator(req.ip || '')}`,
+  handler: tooMany('Too many password-reset requests for this account. Wait 15 minutes and try again.'),
+});
+const apiLimiter = rateLimit({
+  windowMs: 60_000, limit: 1000, standardHeaders: 'draft-7', legacyHeaders: false,
+  keyGenerator: perUserKey,
+  handler: tooMany('Too many requests - slow down and try again in a minute.'),
+});
+app.post('/api/auth/login', loginLimiter);
+app.post(['/api/auth/forgot-password', '/api/auth/reset-password'], resetIpLimiter, resetIdentLimiter);
+app.use('/api', apiLimiter);
+
 // ── Health (public) ───────────────────────────────────────────
 app.get('/health', (req, res) => res.json({ status: 'ok', service: 'mis-service' }));
 
 // ── Routes ────────────────────────────────────────────────────
 app.use('/api/auth',    authRoutes);
 app.use('/api/admin',   adminRoutes);
-app.use('/api/upload',  uploadRoutes);
+/* /api/upload: SIGN-IN REQUIRED, and only the two routes the MIS app calls (VAPT, 30-Nov-2026).
+   routes/upload.js is Sale Plan's 145-route uploader and has no requireAuth anywhere: before this,
+   anyone who could reach the service could TRUNCATE ST_MASTER (DELETE /store-master), drop tables
+   (DELETE /new-table/:name) or upload 200 MB files without logging in. The MIS Store Master page
+   uses /api/aks-upload, not this router. Every other path answers 404, like /api/saleplan below. */
+{
+  const { requireAuth } = require('./middleware/auth');
+  const MIS_UPLOAD_ROUTES = new Set(['GET /stats', 'POST /preview']);
+  app.use('/api/upload', requireAuth, (req, res, next) => (
+    MIS_UPLOAD_ROUTES.has(`${req.method} ${req.path}`)
+      ? next()
+      : res.status(404).json({ error: `/api/upload${req.path} is not served by the MIS app.` })
+  ), uploadRoutes);
+}
 // CEO Command Center (db-scripts/529) - under /api/saleplan so the gateway's existing proxy carries
 // it; ahead of the saleplan routers so the more specific prefix answers first.
 app.use('/api/saleplan/ceo', ceoRoutes);
@@ -204,6 +270,9 @@ app.use((err, req, res, next) => {
 
 const server = app.listen(PORT, () => {
   console.log(`MIS Service running on port ${PORT}`);
+  // The Python ml-engine the MIS reports run on: started (hidden) here so the app is just
+  // frontend + this service. Reused if already up; see mlEngineLauncher.js.
+  startMlEngine().catch(err => console.error('[ml-engine] launcher failed:', err.message));
   // Load persisted dump schedules and start their cron tasks (best-effort — a DB hiccup here must
   // not crash the service; schedules reload on the next restart).
   initDumpScheduler().catch(err => console.error('[dump-sched] init failed:', err.message));

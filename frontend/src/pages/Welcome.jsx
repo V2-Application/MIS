@@ -1,11 +1,16 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Search, ArrowRight, Clock, Lock, CornerDownLeft, Compass, X, Star } from 'lucide-react';
+import { Search, Lock, CornerDownLeft, Compass, LayoutGrid, Sparkles, ArrowRight } from 'lucide-react';
 import PlannerBot from '../components/home/PlannerBot';
-import HeroScenery from '../components/home/HeroScenery';
+import HeroSilk from '../components/home/HeroSilk';
 import FestivalLayer from '../components/home/FestivalLayer';
 import TodayBar from '../components/home/TodayBar';
 import Confetti from '../components/home/Confetti';
+import StoreClock from '../components/home/StoreClock';
+import CollectionCard, { PageRow, FOCUS } from '../components/home/CollectionCard';
+import { Favourites, RecentlyViewed, SectionHead } from '../components/home/Shortlist';
+import V2Mark from '../components/brand/V2Mark';
+import GlassModal from '../components/hud/GlassModal';
 import PinStar from '../components/PinStar';
 import { useAuth } from '../contexts/useAuth';
 import { useJobs } from '../contexts/useJobs';
@@ -14,15 +19,19 @@ import { gateOk, kids, pagesUnder, accessiblePages, searchPages } from '../lib/n
 import { readRecent } from '../lib/recentPages';
 import { usePins } from '../lib/pins';
 import { currentFestival } from '../lib/festivals';
+import { useMotionPrefs } from '../lib/motionPrefs';
+import * as sfx from '../lib/sfx';
+import '../components/home/storefloor.css';
 
-/* Home — the landing page for every role.
+/* Home — the landing page for every role, styled like a fashion storefront home page.
  *
- * Nothing here is hand-listed: workspaces, search, pins and recents are all
- * derived from the nav tree filtered by the user's permissions, so a planner, a
- * viewer and an admin each see exactly their own map of the portal, and a page
- * added to the menu shows up here automatically. */
+ * Nothing here is hand-listed: departments (modules), search, favourites (pins) and recently viewed
+ * (recents) are all derived from the nav tree filtered by the user's permissions, so a
+ * planner, a viewer and an admin each see exactly their own map of the portal, and a page
+ * added to the menu shows up here automatically. The look continues the sign-in
+ * page's V2 Retail brand look; styles live in components/home/storefloor.css. */
 
-/** Workspace tiles: one per top-level section. A big section (Snowflake) is
+/** Department tiles: one per top-level section. A big section (Snowflake) is
  *  opened up one level — each sub-folder becomes its own tile, and any loose
  *  pages directly under the section share one tile — so it isn't one giant card. */
 const SPLIT_ABOVE = 20;
@@ -49,91 +58,11 @@ function buildWorkspaces(has) {
   return ws;
 }
 
-function timeAgo(ts) {
-  const mins = Math.floor((Date.now() - ts) / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  return `${Math.floor(hrs / 24)}d ago`;
-}
-
-const TINTS = [
-  'bg-indigo-50 text-indigo-600', 'bg-emerald-50 text-emerald-600', 'bg-amber-50 text-amber-600',
-  'bg-sky-50 text-sky-600',       'bg-rose-50 text-rose-600',       'bg-violet-50 text-violet-600',
-  'bg-teal-50 text-teal-600',     'bg-orange-50 text-orange-600',
-];
-
-/** Live size of an element (ResizeObserver). */
-function useSize(ref) {
-  const [size, setSize] = useState({ w: 0, h: 0 });
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return undefined;
-    const ro = new ResizeObserver(([e]) => {
-      const { width, height } = e.contentRect;
-      setSize(s => (Math.round(s.w) === Math.round(width) && Math.round(s.h) === Math.round(height)) ? s : { w: width, h: height });
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [ref]);
-  return size;
-}
-
-/* ── Compact, fit-to-screen layout ────────────────────────────────
-   Cards are only as tall as their content. The page still never scrolls on a
-   desktop/laptop: the column count comes from the width available, and the
-   number of links each card lists is capped by the height left under the
-   hero — the rest sit behind "+N more". */
-const GAP = 8;           // gap-2
-const MIN_CARD_W = 180;
-const PREF_CARD_W = 220;
-const LINK_H = 18;       // one page link at 8pt
-const CARD_CHROME = 46;  // card header + list padding + borders
-const MAX_LINKS = 8;     // compact: never list more than this per card
-const MIN_CARD_H = CARD_CHROME + 3 * LINK_H;
-const FIT_MIN_W = 640;   // below this (phones) the page simply stacks and scrolls
-const RECENT_MIN_W = 200; // narrowest a pinned/recent card may get
-const ROW_SAFETY = 6;    // px kept free per row so the last row never touches the edge
-
-function gridShape(n, w, h) {
-  const maxCols  = Math.max(1, Math.floor((w + GAP) / (MIN_CARD_W + GAP)));
-  const prefCols = Math.max(1, Math.floor((w + GAP) / (PREF_CARD_W + GAP)));
-  const maxRows  = Math.max(1, Math.floor((h + GAP) / (MIN_CARD_H + GAP)));
-  const cols = Math.max(1, Math.min(maxCols, n, Math.max(Math.ceil(n / maxRows), prefCols)));
-  const rows = Math.max(1, Math.ceil(n / cols));
-  const perRow = (h - (rows - 1) * GAP) / rows - ROW_SAFETY;
-  const cap = Math.max(1, Math.min(MAX_LINKS, Math.floor((perRow - CARD_CHROME) / LINK_H)));
-  return { cols, cap };
-}
-
-/** 3D tilt toward the cursor, with a moving glare (.home-tilt in index.css).
- *  Writes straight to the element's style — no React re-render per mouse move. */
-function tiltHandlers(max = 6) {
-  return {
-    onMouseMove: e => {
-      const el = e.currentTarget;
-      const r = el.getBoundingClientRect();
-      const px = (e.clientX - r.left) / r.width;
-      const py = (e.clientY - r.top) / r.height;
-      el.style.setProperty('--rx', `${(0.5 - py) * max}deg`);
-      el.style.setProperty('--ry', `${(px - 0.5) * max}deg`);
-      el.style.setProperty('--gx', `${px * 100}%`);
-      el.style.setProperty('--gy', `${py * 100}%`);
-    },
-    onMouseLeave: e => {
-      const el = e.currentTarget;
-      el.style.setProperty('--rx', '0deg');
-      el.style.setProperty('--ry', '0deg');
-    },
-  };
-}
-
-/** Counts a number up from 0 on first render. */
-function useCountUp(target, ms = 900) {
-  const [v, setV] = useState(0);
+/** Counts a number up from 0 on first render (instant when motion is off). */
+function useCountUp(target, motionOK, ms = 900) {
+  const [v, setV] = useState(motionOK ? 0 : target);
   useEffect(() => {
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) { setV(target); return undefined; }
+    if (!motionOK) { setV(target); return undefined; }
     let raf = 0;
     const t0 = performance.now();
     const tick = t => {
@@ -143,53 +72,16 @@ function useCountUp(target, ms = 900) {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [target, ms]);
+  }, [target, ms, motionOK]);
   return v;
 }
 
-/** One page row inside a card / the "+N more" panel, with its ☆ pin toggle. */
-function PageRow({ p, eyebrow, height, onPinned, className = '' }) {
+/** A small figure under the banner clock: number over a Jost caps label. */
+function Figure({ label, value }) {
   return (
-    <div className={`group/row flex items-center rounded hover:bg-gray-50 ${className}`} style={height ? { height } : undefined}>
-      <Link to={p.to} className="flex-1 min-w-0 flex items-center px-1.5 text-gray-600 hover:text-gray-900 hover:pl-2.5 transition-all duration-150">
-        <span className="truncate">
-          {p.label}
-          {p.trail.length > (eyebrow ? 2 : 1) && <span className="text-gray-400"> · {p.trail[p.trail.length - 1]}</span>}
-        </span>
-      </Link>
-      <PinStar path={p.to} size={10} onPinned={onPinned} className="mr-0.5" />
-    </div>
-  );
-}
-
-function WorkspaceCard({ w, idx, cap, onMore, onPinned }) {
-  const Icon = w.icon || Compass;
-  const overflow = w.pages.length > cap;
-  const shown = overflow ? w.pages.slice(0, Math.max(0, cap - 1)) : w.pages;
-  return (
-    <div style={{ '--d': `${200 + Math.min(idx, 12) * 40}ms` }} {...tiltHandlers()}
-      className="home-rise home-tilt flex flex-col bg-white rounded-xl border border-gray-200 hover:border-indigo-200 hover:shadow-lg overflow-hidden">
-      <Link to={w.pages[0].to} className="group flex items-center gap-2 px-2.5 py-1.5 shrink-0">
-        <div className={`home-icon home-icon-pop w-6 h-6 rounded-md flex items-center justify-center shrink-0 ${TINTS[idx % TINTS.length]}`}>
-          <Icon size={12} />
-        </div>
-        <div className="min-w-0 flex-1 leading-tight">
-          <p className="font-bold text-gray-900 truncate">
-            {w.eyebrow && <span className="font-semibold text-gray-400">{w.eyebrow} › </span>}{w.label}
-          </p>
-          <p className="text-gray-400">{w.pages.length} page{w.pages.length > 1 ? 's' : ''}</p>
-        </div>
-        <ArrowRight size={12} className="text-gray-300 group-hover:text-indigo-500 group-hover:translate-x-0.5 transition shrink-0" />
-      </Link>
-      <div className="border-t border-gray-100 px-1 py-0.5">
-        {shown.map(p => <PageRow key={p.to} p={p} eyebrow={w.eyebrow} height={LINK_H} onPinned={onPinned} />)}
-        {overflow && (
-          <button type="button" onClick={() => onMore(w)} style={{ height: LINK_H }}
-            className="w-full flex items-center px-1.5 rounded font-semibold text-indigo-600 hover:bg-indigo-50 transition-colors">
-            +{w.pages.length - shown.length} more
-          </button>
-        )}
-      </div>
+    <div className="hm-fig flex-1 px-3 first:pl-0">
+      <p className="hm-num font-display text-2xl font-light leading-none text-content">{value}</p>
+      <p className="mt-1 font-hud text-[10px] font-medium uppercase tracking-[0.2em] text-content-muted">{label}</p>
     </div>
   );
 }
@@ -199,11 +91,13 @@ export default function Welcome() {
   const navigate = useNavigate();
   const { pins } = usePins();
   const { jobs } = useJobs();
+  const { motionOK } = useMotionPrefs();
+  const { soundOn } = sfx.useSound();
 
   const workspaces = useMemo(() => buildWorkspaces(hasPermission), [hasPermission]);
   const allPages = useMemo(() => accessiblePages(hasPermission), [hasPermission]);
 
-  // Pinned first (★), then recent ones not already pinned — one row.
+  // Pinned (favourites), then recent ones not already pinned (recently viewed).
   const quick = useMemo(() => {
     const pinned = pins.filter(p => allPages.has(p)).map(p => ({ ...allPages.get(p), pinned: true }));
     const recent = readRecent().filter(r => allPages.has(r.path) && !pins.includes(r.path)).slice(0, 8)
@@ -223,6 +117,9 @@ export default function Welcome() {
 
   // "+N more" panel
   const [more, setMore] = useState(null);
+  const lastMore = useRef(null);            // keeps the list on screen while the dialog closes
+  if (more) lastMore.current = more;
+  const moreList = more || lastMore.current;
 
   useEffect(() => {
     const onKey = e => {
@@ -242,25 +139,11 @@ export default function Welcome() {
     else if (e.key === 'Escape') setQ('');
   };
 
-  // ── Fit-to-screen grid ────────────────────────────────────────
-  const gridRef = useRef(null);
-  const gridSize = useSize(gridRef);
-  const fit = gridSize.w >= FIT_MIN_W;
-  const shape = gridShape(workspaces.length, gridSize.w, gridSize.h);
-  const cap = fit ? shape.cap : 5;
-  const gridStyle = fit
-    ? { gridTemplateColumns: `repeat(${shape.cols}, minmax(0, 1fr))`, alignContent: 'start', alignItems: 'start' }
-    : { gridTemplateColumns: 'minmax(0, 1fr)' };
+  // Soft tick when a department is opened — only if the viewer has sound on.
+  const onLaunch = () => { if (soundOn) { sfx.unlock(); sfx.uiClick(); } };
 
-  // Pinned/recent row: exactly as many cards as the width holds — one row, never wrapped.
-  const quickRef = useRef(null);
-  const quickW = useSize(quickRef).w;
-  const quickCols = quickW
-    ? Math.max(1, Math.min(quick.all.length, Math.floor((quickW + GAP) / (RECENT_MIN_W + GAP))))
-    : Math.min(quick.all.length, 4);
-
-  const modCount = useCountUp(workspaces.length);
-  const pageCount = useCountUp(allPages.size, 1200);
+  const modCount = useCountUp(workspaces.length, motionOK);
+  const pageCount = useCountUp(allPages.size, motionOK, 1200);
 
   // Bot mood follows the search box.
   const botMood = !q.trim() ? 'idle' : results.length ? 'found' : 'none';
@@ -298,180 +181,175 @@ export default function Welcome() {
     }
   }, [jobs]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const onHeroMove = e => {
-    const r = e.currentTarget.getBoundingClientRect();
-    e.currentTarget.style.setProperty('--mx', `${e.clientX - r.left}px`);
-    e.currentTarget.style.setProperty('--my', `${e.clientY - r.top}px`);
-  };
-
   const now = new Date();
   const hour = now.getHours();
-  const night = hour >= 18 || hour < 6;
   const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
   const name = user?.full_name?.split(' ')[0] || user?.username || 'there';
-  const dateStr = now.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-  const gradient = fest?.gradient || 'from-indigo-600 via-violet-600 to-indigo-700';
+  const showResults = focused && q.trim();
+
 
   return (
-    <div className="home-calibri w-full max-w-[2000px] mx-auto flex flex-col gap-2 md:flex-1 md:min-h-0 md:overflow-hidden">
+    <div className={`hm-root w-full max-w-[2000px] mx-auto flex flex-col gap-6 pb-6 ${motionOK ? 'hm-motion' : ''}`}>
 
-      {/* ── Hero — one compact strip ── */}
-      {/* Not overflow-hidden itself: the search dropdown must spill out over the
-          content below. Only the decorative layer is clipped to the rounded box. */}
-      <section onMouseMove={onHeroMove}
-        className={`home-rise home-hero relative z-30 shrink-0 rounded-xl bg-gradient-to-br ${gradient} text-white shadow-md`}>
-        <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl">
-          <div className="home-glow1 absolute -top-24 -right-16 w-72 h-72 rounded-full bg-white/10 blur-2xl" />
-          <div className="home-glow2 absolute -bottom-32 left-1/3 w-80 h-80 rounded-full bg-violet-400/20 blur-3xl" />
-          <div className="absolute inset-0 opacity-[0.07]"
-               style={{ backgroundImage: 'radial-gradient(circle, #fff 1px, transparent 1px)', backgroundSize: '18px 18px' }} />
-          <HeroScenery night={night} />
-          <FestivalLayer fest={fest} />
-          {/* spotlight that follows the cursor (--mx/--my set by onHeroMove) */}
-          <div className="home-spot absolute inset-0" />
+      {/* ── Campaign banner ── */}
+      {/* Not overflow-hidden itself: the search dropdown must spill out over the content
+          below. Only the decorative layer is clipped to the rounded box. */}
+      <section className="hm-hero hm-rise relative z-30 shrink-0" aria-labelledby="hm-greeting">
+        <div className="hm-hero-decor">
+          <HeroSilk />
+          {fest && (
+            <>
+              <div className={`absolute inset-x-0 top-0 h-1 bg-gradient-to-r ${fest.gradient}`} />
+              <div className="absolute inset-x-0 top-0 h-20 opacity-60"><FestivalLayer fest={fest} /></div>
+            </>
+          )}
         </div>
 
-        <div className="relative px-4 py-1.5 flex flex-col md:flex-row md:items-center gap-3">
-          <div className="min-w-0 md:flex-1 flex items-center gap-3">
-            <PlannerBot greeting={greeting} hello={fest?.greet} mood={botMood} onBurst={burst} announce={announce} />
-            <div className="min-w-0 leading-tight">
-              <h1 className="home-title font-bold tracking-tight truncate">{greeting}, {name} <span className="home-wave" aria-hidden>👋</span></h1>
-              <p className="text-indigo-100 truncate">
-                {fest && <b className="text-white">{fest.greet} · </b>}{dateStr} · What would you like to plan today?
+        <div className="relative grid gap-6 px-5 py-6 md:px-8 md:py-8 lg:grid-cols-[minmax(0,1fr)_280px] lg:items-end xl:gap-10">
+          <div className="min-w-0">
+            <p className="hm-rise flex flex-wrap items-center gap-2 font-hud text-[11px] font-medium uppercase tracking-[0.32em] text-content-secondary" style={{ '--d': '80ms' }}>
+              <V2Mark size={16} title="" />
+              <span className="text-brand">V2 MIS</span>
+              <span aria-hidden="true" className="text-neon-cyan">·</span>
+              <span>{fest ? fest.greet : 'Value & Variety'}</span>
+            </p>
+
+            <div className="hm-rise mt-4 flex items-center gap-4" style={{ '--d': '140ms' }}>
+              <div className="hm-bot shrink-0 p-1.5">
+                <PlannerBot greeting={greeting} hello={fest?.greet} mood={botMood} onBurst={burst} announce={announce} />
+              </div>
+              <div className="min-w-0">
+                <h1 id="hm-greeting" className="hm-hello text-[1.75rem] leading-[1.1] text-content sm:text-4xl md:text-5xl">
+                  {greeting}, <span className="fx-editorial">{name}</span>
+                </h1>
+                <p className="mt-2 text-sm text-content-secondary md:text-[15px]">Pick a department, or search for any page you can open.</p>
+              </div>
+            </div>
+
+            {/* Search */}
+            <div className="hm-rise relative mt-6 max-w-2xl" style={{ '--d': '200ms' }}>
+              <label htmlFor="hm-search" className="sr-only">What are you looking for today?</label>
+              <div className="hm-search relative flex h-14 items-center rounded-full">
+                <Search size={19} strokeWidth={1.75} aria-hidden="true" className="pointer-events-none absolute left-5 text-content-secondary" />
+                <input
+                  id="hm-search"
+                  ref={inputRef}
+                  value={q}
+                  onChange={e => setQ(e.target.value)}
+                  onKeyDown={onSearchKey}
+                  onFocus={() => setFocused(true)}
+                  onBlur={() => setFocused(false)}
+                  placeholder="Search reports, stores, pages…"
+                  autoComplete="off"
+                  aria-controls="hm-search-results"
+                  aria-expanded={!!showResults}
+                  className="h-full w-full rounded-full bg-transparent pl-12 pr-14 text-base text-content placeholder:text-content-muted focus:outline-none sm:pr-44"
+                />
+                <span className="pointer-events-none absolute right-2 flex items-center gap-2" title="Press / here, or Ctrl+K on any page">
+                  <span className="hidden items-center gap-1 font-hud text-xs text-content-muted sm:flex">
+                    <kbd className="rounded-sm border border-line-strong px-1.5 font-mono">/</kbd>
+                    <span>or</span>
+                    <kbd className="rounded-sm border border-line-strong px-1.5 font-mono">Ctrl K</kbd>
+                  </span>
+                  <span className="hm-search-go" aria-hidden="true"><ArrowRight size={17} /></span>
+                </span>
+              </div>
+              <p className="mt-2 pl-5 font-hud text-[11px] uppercase tracking-[0.18em] text-content-muted">
+                {allPages.size} pages you can open
               </p>
+
+              {showResults && (
+                <div id="hm-search-results" onMouseDown={e => e.preventDefault()}
+                  className="hm-results absolute z-40 top-[3.75rem] w-full max-h-[60vh] overflow-y-auto py-1.5 animate-pop-in">
+                  {results.length === 0 ? (
+                    <p className="px-4 py-3 text-sm text-content-muted">No page matches “{q}”.</p>
+                  ) : results.map((p, i) => {
+                    const Icon = p.icon || Compass;
+                    return (
+                      <div key={p.to} onMouseEnter={() => setActive(i)}
+                        className={`group/row flex items-center gap-2.5 border-l-2 px-4 py-2 transition-colors duration-100 ${i === active ? 'border-brand bg-brand-soft/70' : 'border-transparent'}`}>
+                        <Link to={p.to} className={`flex min-w-0 flex-1 items-center gap-3 rounded-sm ${FOCUS}`}>
+                          <Icon size={15} aria-hidden="true" className="shrink-0 text-brand" />
+                          <div className="min-w-0 flex-1 leading-tight">
+                            <p className="truncate text-sm font-semibold text-content">{p.label}</p>
+                            {p.trail.length > 0 && <p className="truncate font-hud text-[10px] uppercase tracking-[0.16em] text-content-muted">{p.trail.join(' › ')}</p>}
+                          </div>
+                        </Link>
+                        <PinStar path={p.to} size={12} onPinned={pinBurst} />
+                        {i === active && <CornerDownLeft size={12} aria-hidden="true" className="shrink-0 text-content-muted" />}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Search */}
-          <div className="relative w-full md:max-w-md md:flex-1">
-            <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-            <input
-              ref={inputRef}
-              value={q}
-              onChange={e => setQ(e.target.value)}
-              onKeyDown={onSearchKey}
-              onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
-              placeholder={`Jump to any of your ${allPages.size} pages…`}
-              className="w-full h-8 pl-9 pr-24 rounded-lg bg-white text-gray-800 placeholder-gray-400 shadow-md outline-none ring-0 focus:ring-4 focus:ring-white/30 focus:shadow-xl transition-shadow duration-200"
-            />
-            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1 text-gray-400" title="Press / here, or Ctrl+K on any page">
-              <kbd className="font-mono border border-gray-200 rounded px-1.5">/</kbd>
-              <span>or</span>
-              <kbd className="font-mono border border-gray-200 rounded px-1.5">Ctrl K</kbd>
-            </span>
-
-            {focused && q.trim() && (
-              <div onMouseDown={e => e.preventDefault()} className="home-pop absolute z-40 top-full mt-1.5 w-full max-h-[60vh] overflow-y-auto bg-white rounded-lg shadow-2xl ring-1 ring-black/5 border border-gray-200 py-1">
-                {results.length === 0 ? (
-                  <p className="px-3 py-2.5 text-gray-400">No page matches “{q}”.</p>
-                ) : results.map((p, i) => {
-                  const Icon = p.icon || Compass;
-                  return (
-                    <div key={p.to} onMouseEnter={() => setActive(i)}
-                      className={`group/row flex items-center gap-2.5 px-3 py-1.5 transition-colors duration-100 ${i === active ? 'bg-indigo-50' : ''}`}>
-                      <Link to={p.to} className="flex-1 min-w-0 flex items-center gap-2.5">
-                        <Icon size={13} className="text-indigo-500 shrink-0" />
-                        <div className="min-w-0 flex-1 leading-tight">
-                          <p className="font-semibold text-gray-800 truncate">{p.label}</p>
-                          {p.trail.length > 0 && <p className="text-gray-400 truncate">{p.trail.join(' › ')}</p>}
-                        </div>
-                      </Link>
-                      <PinStar path={p.to} size={11} onPinned={pinBurst} />
-                      {i === active && <CornerDownLeft size={11} className="text-gray-400 shrink-0" />}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+          {/* Clock + counters */}
+          <div className="hm-rise flex flex-col gap-4" style={{ '--d': '260ms' }}>
+            <StoreClock />
+            <hr className="hm-rule" />
+            <div className="flex">
+              <Figure label="Departments" value={modCount} />
+              <Figure label="Pages" value={pageCount} />
+              <Figure label="Pinned" value={quick.pinned.length} />
+            </div>
           </div>
         </div>
       </section>
 
-      {/* ── Today: week · month-end · jobs · last upload ── */}
-      <TodayBar />
+      {/* ── Today at a glance: week · data feed · month-end · events · jobs · last upload ── */}
+      <section className="hm-rise" style={{ '--d': '120ms' }} aria-labelledby="hm-today">
+        <SectionHead id="hm-today" icon={Sparkles} title="Today at a glance" />
+        <TodayBar />
+      </section>
 
       {workspaces.length === 0 ? (
         /* ── No permissions at all ── */
-        <div className="home-rise bg-white rounded-xl border border-gray-200 py-10 flex flex-col items-center justify-center text-center gap-1.5">
-          <div className="w-9 h-9 bg-red-50 rounded-full flex items-center justify-center">
-            <Lock size={15} className="text-red-400" />
+        <div className="hm-panel hm-rise flex flex-col items-center justify-center gap-2 py-10 text-center">
+          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-danger/10">
+            <Lock size={16} aria-hidden="true" className="text-danger" />
           </div>
-          <h2 className="font-bold text-gray-800">No modules assigned yet</h2>
-          <p className="text-gray-400 max-w-sm">Your account is active but has no page permissions. Ask your administrator to assign a role.</p>
+          <h2 className="hud-title">No modules assigned yet</h2>
+          <p className="max-w-sm text-sm text-content-muted">Your account is active but has no page permissions. Ask your administrator to assign a role.</p>
         </div>
       ) : (
         <>
-          {/* ── My pages (pinned ★) + continue where you left off — one row ── */}
-          {quick.all.length > 0 && (
-            <section className="home-rise shrink-0" style={{ '--d': '80ms' }}>
-              <h2 className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-gray-500 mb-1">
-                {quick.pinned.length > 0
-                  ? <><Star size={11} className="text-amber-400" fill="currentColor" /> My pages <span className="text-gray-300">·</span> <Clock size={11} /> Recent</>
-                  : <><Clock size={11} /> Continue where you left off <span className="normal-case tracking-normal font-normal text-gray-400">· hover a page and click ☆ to pin it here</span></>}
-              </h2>
-              <div ref={quickRef} className="grid gap-2 py-0.5" style={{ gridTemplateColumns: `repeat(${quickCols}, minmax(0, 1fr))` }}>
-                {quick.all.slice(0, quickCols).map((p, i) => {
-                  const Icon = p.icon || Compass;
-                  return (
-                    <div key={p.to} style={{ '--d': `${120 + i * 50}ms` }} {...tiltHandlers(8)}
-                      className={`home-rise home-tilt group group/row flex items-center gap-2 rounded-lg border px-2.5 py-1.5 hover:shadow-md ${p.pinned ? 'bg-amber-50/60 border-amber-200 hover:border-amber-300' : 'bg-white border-gray-200 hover:border-indigo-300'}`}>
-                      <Link to={p.to} className="flex-1 min-w-0 flex items-center gap-2">
-                        <div className={`home-icon home-icon-pop w-6 h-6 rounded-md flex items-center justify-center shrink-0 ${p.pinned ? 'bg-amber-100 text-amber-600' : 'bg-indigo-50 text-indigo-600'}`}>
-                          <Icon size={12} />
-                        </div>
-                        <div className="min-w-0 flex-1 leading-tight">
-                          <p className="font-semibold text-gray-800 truncate">{p.label}</p>
-                          <p className="text-gray-400 truncate">{p.trail[p.trail.length - 1] || 'Portal'}{p.at ? ` · ${timeAgo(p.at)}` : ' · pinned'}</p>
-                        </div>
-                      </Link>
-                      <PinStar path={p.to} size={11} onPinned={pinBurst} />
-                    </div>
-                  );
-                })}
-              </div>
+          {/* ── Shortlist (favourites) ── */}
+          <Favourites pages={quick.pinned} onPinned={pinBurst} />
+
+          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
+            {/* ── Departments ── */}
+            <section aria-labelledby="hm-departments" className="min-w-0">
+              <SectionHead id="hm-departments" icon={LayoutGrid} title="Departments" aside="shop by collection"
+                meta={`${workspaces.length} module${workspaces.length === 1 ? '' : 's'} · ${allPages.size} pages`} />
+              <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-3">
+                {workspaces.map((w, idx) => (
+                  <CollectionCard key={w.key} w={w} idx={idx} onMore={setMore} onPinned={pinBurst} onLaunch={onLaunch} />
+                ))}
+              </ul>
             </section>
-          )}
 
-          {/* ── Workspaces — sized to the remaining height ── */}
-          <section className="home-rise relative flex flex-col md:flex-1 md:min-h-0" style={{ '--d': '160ms' }}>
-            <div className="flex items-baseline justify-between mb-1 shrink-0">
-              <h2 className="font-semibold uppercase tracking-wider text-gray-500">Your workspaces</h2>
-              <span className="text-gray-400"><b className="text-indigo-500">{modCount}</b> modules · <b className="text-indigo-500">{pageCount}</b> pages</span>
+            {/* ── Recently viewed ── */}
+            <div className="min-w-0 lg:sticky lg:top-4">
+              <RecentlyViewed pages={quick.recent} onPinned={pinBurst} />
             </div>
-            <div ref={gridRef} className="grid gap-2 md:flex-1 md:min-h-0" style={gridStyle}>
-              {workspaces.map((w, idx) => (
-                <WorkspaceCard key={w.key} w={w} idx={idx} cap={cap} onMore={setMore} onPinned={pinBurst} />
-              ))}
-            </div>
-
-            {/* "+N more" — the module's full page list, laid over the grid */}
-            {more && (
-              <div className="absolute inset-0 z-20 flex" onClick={() => setMore(null)}>
-                <div onClick={e => e.stopPropagation()}
-                     className="home-pop flex-1 flex flex-col min-h-0 bg-white rounded-xl border border-gray-200 shadow-2xl overflow-hidden">
-                  <div className="flex items-center gap-2 px-3 py-1.5 border-b border-gray-100 shrink-0">
-                    {more.eyebrow && <span className="font-semibold text-gray-400">{more.eyebrow} ›</span>}
-                    <span className="font-bold text-gray-900">{more.label}</span>
-                    <span className="text-gray-400">{more.pages.length} pages · ☆ to pin</span>
-                    <button type="button" onClick={() => setMore(null)} title="Close (Esc)"
-                      className="ml-auto w-6 h-6 rounded-md flex items-center justify-center text-gray-400 hover:bg-gray-100 hover:text-gray-700 transition-colors">
-                      <X size={13} />
-                    </button>
-                  </div>
-                  <div className="flex-1 min-h-0 overflow-y-auto p-2" style={{ columnWidth: 200, columnGap: 12 }}>
-                    {more.pages.map((p, j) => (
-                      <div key={p.to} className="home-rise break-inside-avoid" style={{ '--d': `${Math.min(j, 40) * 12}ms` }}>
-                        <PageRow p={p} eyebrow={more.eyebrow} height={20} onPinned={pinBurst} className="hover:bg-indigo-50" />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-          </section>
+          </div>
         </>
       )}
+
+      {/* "+N more" — the department's full page list */}
+      <GlassModal open={!!more} onClose={() => setMore(null)} size="xl"
+        title={moreList ? `${moreList.eyebrow ? `${moreList.eyebrow} › ` : ''}${moreList.label}` : ''}
+        description={moreList ? `${moreList.pages.length} pages · ☆ to pin` : ''}>
+        {moreList && (
+          <ul className="max-h-[60vh] overflow-y-auto" style={{ columnWidth: 220, columnGap: 16 }}>
+            {moreList.pages.map(p => (
+              <PageRow key={p.to} p={p} eyebrow={moreList.eyebrow} onPinned={pinBurst} className="break-inside-avoid" />
+            ))}
+          </ul>
+        )}
+      </GlassModal>
       <Confetti ref={confettiRef} />
     </div>
   );

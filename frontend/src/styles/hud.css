@@ -1,0 +1,242 @@
+/* ══════════════════════════════════════════════════════════════════════════════════════
+   V2 RETAIL FASHION LOOK — global type + reusable effect classes (30-Nov-2026)
+   Tokens live in hud-theme.css. Components in src/components/hud/ use these classes.
+   The class NAMES (.hud-*) are kept from the earlier Command HUD so nothing breaks; their
+   look is now the V2 Retail brand: ivory canvas, white cards on hairlines, soft diffused
+   shadows, V2 red for action, a thin gold accent, Jost caps titles + Playfair italic accents.
+
+   RULES
+   - Readability first: grids and reports get typography + hover only, never motion.
+   - Every animation class here stops under Performance mode (html[data-perf="on"]) and
+     under prefers-reduced-motion. Nothing in this file is required for the app to work.
+   - Selectors that touch existing pages use :where() (zero specificity), so any page that
+     styles itself still wins.
+   ══════════════════════════════════════════════════════════════════════════════════════ */
+
+/* ── Base type ────────────────────────────────────────────────────────────────────── */
+body {
+  font-family: var(--font-ui);
+}
+:where(h1, h2, h3) {
+  font-family: var(--font-hud);
+  letter-spacing: 0.02em;
+}
+:where(h1, h2) { font-weight: 600; }
+.font-display { font-family: var(--font-display); letter-spacing: 0.06em; }
+.font-hud     { font-family: var(--font-hud); }
+.font-serif   { font-family: var(--font-serif); }
+/* Editorial accent: an italic serif word inside a sans headline ("Value & <em>Variety</em>"). */
+.fx-editorial { font-family: var(--font-serif); font-style: italic; font-weight: 400; letter-spacing: 0; text-transform: none; }
+.hud-num, .tabular-nums { font-variant-numeric: tabular-nums lining-nums; }
+
+/* ── Canvas: plain ivory in Day, a faint warm wash in Evening ─────────────────────── */
+.hud-grid-bg,
+:where(.app-main) {
+  background-image: none;
+}
+.dark :where(.app-main) {
+  background-image:
+    radial-gradient(1200px 600px at 100% -10%, rgb(var(--c-brand) / 0.04), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, rgb(var(--c-cyan) / 0.035), transparent 60%);
+}
+/* Silk backdrop for hero bands (Command Center header, Design System hero). */
+.fx-silk { background-image: var(--grad-silk); }
+
+/* Scanlines: retired. Kept as a harmless no-op so existing markup still renders. */
+.hud-scanlines { position: relative; }
+
+/* ── Panels ───────────────────────────────────────────────────────────────────────── */
+.hud-panel {
+  position: relative;
+  background: rgb(var(--c-bg-card));
+  border: 1px solid rgb(var(--c-border));
+  border-radius: var(--r-lg);
+  box-shadow: 0 1px 2px rgb(22 22 22 / 0.04);
+  transition: box-shadow var(--dur-base) var(--ease-premium), border-color var(--dur-base) var(--ease-premium);
+}
+.dark .hud-panel {
+  border-color: rgb(var(--c-border));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
+}
+
+/* Glass: frosted white (Day) / frosted charcoal (Evening). Blur drops in Performance mode. */
+.hud-glass {
+  background: rgb(var(--c-bg-card) / var(--glass-alpha));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(120%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(120%);
+  border: 1px solid rgb(var(--c-border));
+  box-shadow: var(--glow-2);
+}
+
+/* Angular cut corners: retired with --hud-cut = 0; the class keeps the panel's radius. */
+.hud-cut { clip-path: none; }
+
+/* Corner brackets: now two short GOLD HAIRLINES (top-left, bottom-right), like the stitched
+   corner of a garment label. No clipping, no glow. */
+.hud-brackets { position: relative; }
+.hud-brackets::before,
+.hud-brackets::after {
+  content: ''; position: absolute; width: 14px; height: 14px; pointer-events: none;
+  border-color: rgb(var(--c-cyan) / 0.6);
+  border-style: solid;
+  transition: width var(--dur-base) var(--ease-premium), height var(--dur-base) var(--ease-premium);
+}
+.hud-brackets::before { top: 5px; left: 5px; border-width: 1px 0 0 1px; }
+.hud-brackets::after  { bottom: 5px; right: 5px; border-width: 0 1px 1px 0; }
+.hud-brackets:hover::before, .hud-brackets:hover::after { width: 20px; height: 20px; }
+
+/* Section divider: a hairline that starts in V2 red and fades through gold. */
+.hud-divider {
+  height: 1px; border: 0;
+  background: linear-gradient(90deg, rgb(var(--c-brand) / 0.7) 0, rgb(var(--c-cyan) / 0.45) 64px, rgb(var(--c-border)) 160px, rgb(var(--c-border)) 100%);
+}
+
+/* ── Elevation (formerly "glow") + accent text ────────────────────────────────────── */
+.hud-glow-1 { box-shadow: var(--glow-1); }
+.hud-glow-2 { box-shadow: var(--glow-2); }
+.hud-glow-3 { box-shadow: var(--glow-3); }
+.hud-glow-cyan   { box-shadow: var(--glow-cyan); }
+.hud-glow-violet { box-shadow: var(--glow-violet); }
+.hud-neon-text { color: rgb(var(--c-cyan)); }
+/* Gradient text → solid V2 red: crisp and on-brand. */
+.hud-grad-text { color: rgb(var(--c-brand)); }
+
+/* Section / panel titles: Jost caps, wide tracking. */
+.hud-title {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 0.78rem;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: rgb(var(--c-text-primary));
+}
+.hud-label {
+  font-family: var(--font-hud);
+  font-weight: 500;
+  font-size: 0.72rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgb(var(--c-text-secondary));
+}
+
+/* Gold INK for small text: the --c-cyan gold (#9C7538) is 4.2:1 on white - fine for icons and
+   hairlines, short of AA for 11-13px labels. Day uses a deeper antique gold (#7A5A24, 6.3:1 on
+   white); Evening keeps the light gold token (7.9:1 on the charcoal card). */
+.text-gold-ink,
+.hud-label.text-gold-ink { color: #7A5A24; }
+.dark .text-gold-ink,
+.dark .hud-label.text-gold-ink { color: rgb(var(--c-cyan)); }
+
+/* Day scope: re-declares the Day colour tokens on one subtree (Design System's side-by-side
+   preview), so a Day sample renders correctly even while the page is in Evening. */
+.fx-day {
+  --c-bg-base: 247 245 242; --c-bg-subtle: 251 250 248; --c-bg-card: 255 255 255; --c-bg-hover: 243 239 234;
+  --c-brand: 227 30 37; --c-brand-hover: 196 22 29; --c-brand-soft: 253 236 236;
+  --c-accent: 156 117 56; --c-cyan: 156 117 56; --c-violet: 201 92 110;
+  --c-success: 22 128 87; --c-warning: 180 109 10; --c-danger: 200 28 36;
+  --c-text-primary: 22 22 22; --c-text-body: 46 44 42; --c-text-secondary: 88 84 80; --c-text-muted: 112 106 100;
+  --c-border: 231 226 220; --c-border-strong: 211 204 196;
+  --glow-1: 0 1px 2px rgb(22 22 22 / 0.05), 0 6px 18px -8px rgb(22 22 22 / 0.14);
+  --glow-2: 0 2px 4px rgb(22 22 22 / 0.05), 0 14px 32px -12px rgb(22 22 22 / 0.20);
+  --heat-k: 1;
+  color-scheme: light;
+}
+.dark .fx-day .text-gold-ink, .dark .fx-day .hud-label.text-gold-ink { color: #7A5A24; }
+
+/* Heat-map tint strength: Evening tones the tints down so ivory type keeps >= 4.5:1. */
+:root { --heat-k: 1; }
+.dark { --heat-k: 0.75; }
+
+/* Refined pill (used by Command Center chips; Badge has its own classes). */
+.fx-pill {
+  display: inline-flex; align-items: center; gap: 0.25rem;
+  border-radius: var(--r-pill);
+  border: 1px solid rgb(var(--c-border));
+  background: rgb(var(--c-bg-card));
+  padding: 0.125rem 0.5rem;
+  font-family: var(--font-hud); font-weight: 500;
+  font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase;
+  color: rgb(var(--c-text-secondary));
+}
+
+/* ── Loading: skeleton shimmer + soft sweep ───────────────────────────────────────── */
+@keyframes hud-shimmer { 100% { transform: translateX(100%); } }
+@keyframes hud-scan    { 0% { transform: translateY(-100%); } 100% { transform: translateY(400%); } }
+@keyframes hud-pulse   { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+@keyframes hud-spin    { to { transform: rotate(360deg); } }
+@keyframes hud-flash   { 0% { background-color: rgb(var(--c-cyan) / 0.22); } 100% { background-color: transparent; } }
+@keyframes v2-bag-fill { 0% { transform: translateY(100%); } 55%, 100% { transform: translateY(0); } }
+
+.hud-skeleton {
+  position: relative; overflow: hidden;
+  background: rgb(var(--c-border) / 0.6);
+  border-radius: var(--r-sm);
+}
+.hud-skeleton::after {
+  content: ''; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.55), transparent);
+  animation: hud-shimmer 1.4s var(--ease-in-out) infinite;
+}
+.dark .hud-skeleton::after {
+  background: linear-gradient(90deg, transparent, rgb(var(--c-cyan) / 0.10), transparent);
+}
+/* Soft sweep for loaders: a pale silk band instead of a neon scan. */
+.hud-scanbar { position: relative; overflow: hidden; }
+.hud-scanbar::before {
+  content: ''; position: absolute; left: 0; right: 0; height: 25%; pointer-events: none;
+  background: linear-gradient(180deg, transparent, rgb(var(--c-cyan) / 0.07), transparent);
+  animation: hud-scan 2.2s var(--ease-in-out) infinite;
+}
+.hud-pulse { animation: hud-pulse 1.8s var(--ease-in-out) infinite; }
+.hud-spin  { animation: hud-spin 1s linear infinite; }
+/* The V2 bag loader fill (HudLoader). */
+.v2-bag-fill { animation: v2-bag-fill 1.6s var(--ease-premium) infinite alternate; }
+
+/* The ONLY motion allowed on report grids: a one-off highlight when a cell value changes. */
+.hud-flash { animation: hud-flash 900ms var(--ease-out-expo) 1; }
+
+/* ── Data grid skin (existing tables, typography + hover only) ─────────────────────── */
+:where(.app-main) :where(thead th) {
+  font-family: var(--font-hud);
+  letter-spacing: 0.06em;
+}
+.dark :where(.app-main) :where(tbody tr:hover > td) {
+  background-color: rgb(var(--c-brand) / 0.07);
+}
+.hud-grid { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12px; }
+.hud-grid thead th {
+  position: sticky; top: 0; z-index: 1;
+  background: rgb(var(--c-bg-subtle));
+  color: rgb(var(--c-text-secondary));
+  font-family: var(--font-hud); font-weight: 600; font-size: 11px;
+  letter-spacing: 0.1em; text-transform: uppercase; text-align: left;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgb(var(--c-cyan) / 0.45);
+}
+.hud-grid tbody td {
+  padding: 5px 10px;
+  border-bottom: 1px solid rgb(var(--c-border) / 0.7);
+  color: rgb(var(--c-text-body));
+  font-variant-numeric: tabular-nums;
+}
+.hud-grid tbody tr:nth-child(even) td { background: rgb(var(--c-bg-subtle) / 0.6); }
+.hud-grid tbody tr:hover td { background: rgb(var(--c-brand) / 0.05); }
+.hud-grid td.num, .hud-grid th.num { text-align: right; }
+
+/* ── Kill switches ─────────────────────────────────────────────────────────────────── */
+html[data-perf='on'] .hud-skeleton::after,
+html[data-perf='on'] .hud-scanbar::before,
+html[data-perf='on'] .hud-pulse,
+html[data-perf='on'] .hud-spin,
+html[data-perf='on'] .v2-bag-fill,
+html[data-perf='on'] .hud-flash { animation: none !important; }
+html[data-perf='on'] .hud-glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
+html[data-perf='on'] .hud-panel,
+html[data-perf='on'] .hud-brackets::before,
+html[data-perf='on'] .hud-brackets::after { transition: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-skeleton::after, .hud-scanbar::before,
+  .hud-pulse, .hud-spin, .v2-bag-fill, .hud-flash { animation: none !important; }
+  .hud-panel, .hud-brackets::before, .hud-brackets::after { transition: none; }
+}

@@ -1,7 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { AlertTriangle, CheckCircle2, Filter, RotateCcw, X, XCircle } from 'lucide-react';
+import {
+  Activity, AlertTriangle, BellRing, CheckCircle2, ClipboardList, Filter, Gauge, RotateCcw, Table2, X, XCircle,
+} from 'lucide-react';
+import NeonButton from '../components/hud/NeonButton';
+import Badge from '../components/hud/Badge';
+import { SkeletonCard } from '../components/hud/Skeleton';
+import { useMotionPrefs } from '../lib/motionPrefs';
 import {
   getCcPulse, getCcOptions, getCcKpis, getCcYesterday, getCcTieout, getCcDrill, getCcStore, rebuildCc,
   getCcInsights, getCcActions, createCcAction, updateCcAction,
@@ -31,6 +37,12 @@ import CcPresentation from '../components/commandCenter/CcPresentation';
 import CcDeepStrip from '../components/commandCenter/CcDeepStrip';
 import CcArticleCard from '../components/commandCenter/CcArticleCard';
 
+// Stores & regions panels (map + leaderboard) load on demand so the first paint stays light.
+// A crash in either of those panels must not take the page down - each has its own boundary.
+import ErrorBoundary from '../components/ErrorBoundary';
+const MissionRegionMap = lazy(() => import('../components/commandCenter/mission/MissionRegionMap'));
+const MissionLeaderboard = lazy(() => import('../components/commandCenter/mission/MissionLeaderboard'));
+
 /* ─────────────────────────────────────────────────────────────────────────────
    MIS → COMMAND CENTER  (/sf-mis-command-center, permission sfwg_mis_ceo)
 
@@ -50,18 +62,21 @@ const errText = (e) => e?.response?.data?.error || e?.response?.data?.detail || 
 
 function Segmented({ label, options, value, onChange }) {
   return (
-    <div className="flex items-center gap-2">
-      <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{label}</span>
-      <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5" role="radiogroup" aria-label={label}>
-        {options.map((o) => (
-          <button key={o.key} type="button" role="radio" aria-checked={value === o.key} title={o.hint || undefined}
-                  onClick={() => onChange(o.key)}
-                  className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition ${value === o.key
-                    ? 'bg-white dark:bg-slate-600 text-slate-900 dark:text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'}`}>
-            {o.label}
-          </button>
-        ))}
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <span className="hud-label !text-[10.5px]">{label}</span>
+      <div className="inline-flex max-w-full flex-wrap gap-0.5 rounded-full border border-line bg-subtle p-0.5" role="radiogroup" aria-label={label}>
+        {options.map((o) => {
+          const on = value === o.key;
+          return (
+            <button key={o.key} type="button" role="radio" aria-checked={on} title={o.hint || undefined}
+                    onClick={() => onChange(o.key)}
+                    className={`rounded-full px-3 py-1 font-hud text-[12px] font-medium uppercase tracking-[0.12em] transition-[background-color,color,box-shadow] duration-fast focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 ${on
+                      ? 'bg-[#E31E25] text-white shadow-glow-1'
+                      : 'text-content-secondary hover:bg-raised hover:text-content'}`}>
+              {o.label}
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -69,10 +84,11 @@ function Segmented({ label, options, value, onChange }) {
 
 function Pick({ label, value, onChange, items, allLabel }) {
   return (
-    <label className="flex min-w-0 items-center gap-1.5">
-      <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{label}</span>
+    <label className="flex min-w-0 max-w-full items-center gap-1.5">
+      <span className="hud-label shrink-0 !text-[10.5px]">{label}</span>
       <select value={value || ''} onChange={(e) => onChange(e.target.value || null)}
-              className="max-w-[170px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[12px] text-slate-800 dark:text-slate-100">
+              className={`h-7 min-w-0 max-w-[170px] rounded-md border bg-card px-1.5 text-[12px] text-content focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 ${value
+                ? 'border-brand/70 bg-brand-soft/60 [box-shadow:inset_0_-1px_0_rgb(var(--c-brand))]' : 'border-line-strong'}`}>
         <option value="">{allLabel}</option>
         {items.map((i) => <option key={i.key} value={i.key}>{i.label}</option>)}
       </select>
@@ -80,28 +96,43 @@ function Pick({ label, value, onChange, items, allLabel }) {
   );
 }
 
+function RowTag({ children }) {
+  return <span className="hud-label w-16 shrink-0 !text-[10.5px] text-gold-ink">{children}</span>;
+}
+
+function SectionHead({ icon: Icon, title, children }) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {Icon && <Icon size={14} className="shrink-0 text-gold-ink" aria-hidden="true" />}
+      <h2 className="hud-title !text-[0.72rem]">{title}</h2>
+      <span aria-hidden="true" className="hud-divider h-px min-w-[2rem] flex-1 opacity-80" />
+      {children}
+    </div>
+  );
+}
+
 function TieoutPanel({ result, onClose }) {
   if (!result) return null;
   return (
-    <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 shadow-sm">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-[14px] font-semibold text-slate-800 dark:text-slate-100">
-          {result.pass ? <CheckCircle2 size={16} className="text-[#0ca30c]" /> : <XCircle size={16} className="text-[#d03b3b]" />}
+    <div className={`hud-panel p-4 ${result.pass ? 'border-success/40' : 'border-danger/40'}`}>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 font-hud text-[14px] font-semibold uppercase tracking-[0.12em] text-content">
+          {result.pass ? <CheckCircle2 size={16} className="text-success" /> : <XCircle size={16} className="text-danger" />}
           Number check {result.pass ? 'passed' : 'FAILED'} · snapshot vs raw facts · {result.window}
         </div>
-        <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-700" aria-label="Close"><X size={16} /></button>
+        <button type="button" onClick={onClose} className="text-content-muted hover:text-content" aria-label="Close"><X size={16} /></button>
       </div>
       <div className="mt-2 overflow-x-auto">
-        <table className="w-full text-[12px]">
-          <thead><tr className="text-left text-slate-500"><th className="py-1 pr-4">Check</th><th className="pr-4 text-right">Raw facts</th><th className="pr-4 text-right">Snapshot</th><th className="pr-4 text-right">Diff</th><th>Result</th></tr></thead>
+        <table className="hud-grid">
+          <thead><tr><th>Check</th><th className="num">Raw facts</th><th className="num">Snapshot</th><th className="num">Diff</th><th>Result</th></tr></thead>
           <tbody className="tabular-nums">
             {result.checks.map((c) => (
-              <tr key={c.check} className="border-t border-slate-100 dark:border-slate-800 text-slate-700 dark:text-slate-200">
-                <td className="py-1 pr-4">{c.check}</td>
-                <td className="pr-4 text-right">{/stock|SALE_V|GM_V|DISC_V/.test(c.check) ? inr(c.raw, { digits: 2 }) : count(c.raw)}</td>
-                <td className="pr-4 text-right">{/stock|SALE_V|GM_V|DISC_V/.test(c.check) ? inr(c.snapshot, { digits: 2 }) : count(c.snapshot)}</td>
-                <td className="pr-4 text-right">{c.diff === null ? '—' : `₹${count(c.diff, 2)}`}</td>
-                <td>{c.pass === null ? <span className="text-slate-400" title={c.note}>info</span> : c.pass ? 'pass' : <b className="text-[#d03b3b]">fail</b>}</td>
+              <tr key={c.check}>
+                <td>{c.check}</td>
+                <td className="num">{/stock|SALE_V|GM_V|DISC_V/.test(c.check) ? inr(c.raw, { digits: 2 }) : count(c.raw)}</td>
+                <td className="num">{/stock|SALE_V|GM_V|DISC_V/.test(c.check) ? inr(c.snapshot, { digits: 2 }) : count(c.snapshot)}</td>
+                <td className="num">{c.diff === null ? '—' : `₹${count(c.diff, 2)}`}</td>
+                <td>{c.pass === null ? <span className="text-content-muted" title={c.note}>info</span> : c.pass ? <span className="text-success">pass</span> : <b className="text-danger">fail</b>}</td>
               </tr>
             ))}
           </tbody>
@@ -163,6 +194,8 @@ function SfCommandCenter() {
   const reqId = useRef(0);
   const canManage = pageCan('manage');
   const canExport = pageCan('export');
+  const { motionOK } = useMotionPrefs();
+  const askRef = useRef(null);   // header "Ask" just presses the Ask panel's own launcher button
 
   const asOf = sp.get('asof') || pulse?.latest || null;
 
@@ -432,23 +465,38 @@ function SfCommandCenter() {
     ...(trails.attrs || []).map((t) => t.label)].filter(Boolean).join(' · ');
   const whyTile = tiles.find((t) => t.key === why);
 
+  // Stores & regions panels: hidden once the scope is a single store (nothing left to map or rank) and below
+  // category level (deep scope), where the category snapshot they read does not reach.
+  const showMap = !store && !deepScope;
+  const showBoard = !store && !deepScope;
+  const openAsk = () => {
+    const el = askRef.current;
+    if (el && !el.querySelector('[role="dialog"]')) el.querySelector('button')?.click();
+  };
+  const missionFallback = <SkeletonCard lines={6} className="min-h-[320px]" label="Loading stores & regions…" />;
+
   return (
-    <div className="min-h-full bg-slate-50 dark:bg-slate-950 p-3 md:p-5 space-y-4">
+    <div className="relative min-h-full min-w-0 space-y-4 overflow-x-hidden p-3 md:p-5">
       <CcPulseBar pulse={pulse} asOf={asOf} onAsOf={(d) => setParams({ asof: d === pulse?.latest ? null : d })}
                    canManage={canManage} onRebuild={onRebuild} rebuilding={rebuilding}
                    onVerify={onVerify} verifying={verifying}
                    onPresent={() => setPresenting(true)} canExport={canExport} packing={busyExport === 'pack'}
-                   onBoardPack={() => download('pack', () => exportCcBoardpack({ asof: asOf, ...node, win, cmp, cohort: coh }), `Board_Pack_${asOf}.xlsx`)} />
+                   onBoardPack={() => download('pack', () => exportCcBoardpack({ asof: asOf, ...node, win, cmp, cohort: coh }), `Board_Pack_${asOf}.xlsx`)}
+                   onAsk={openAsk} />
 
-      <div className="sticky top-0 z-10 -mx-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/90 dark:bg-slate-900/90 px-3 py-2 shadow-sm backdrop-blur">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div className="hud-glass z-20 rounded-xl px-3 py-2.5 shadow-glow-1 md:sticky md:top-0 md:px-4">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           <Segmented label="Window" options={CC_WINDOWS} value={win} onChange={(v) => setParams({ win: v === 'MTD' ? null : v })} />
           <Segmented label="Compare" options={CC_COMPARES} value={cmp} onChange={(v) => setParams({ cmp: v === 'LYSP' ? null : v })} />
           <Segmented label="Stores" options={CC_COHORTS} value={coh} onChange={(v) => setParams({ coh: v === 'ALL' ? null : v })} />
+          <Badge tone="cyan" className="ml-auto max-w-full normal-case tracking-normal" title="Current scope">
+            <span className="font-hud uppercase tracking-[0.12em] opacity-80">Showing</span>
+            <span className="truncate">{scope}</span>
+          </Badge>
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-slate-100 dark:border-slate-800 pt-2">
-          <Filter size={14} className="text-slate-400" aria-hidden="true" />
-          <span className="w-14 text-[11px] font-bold uppercase tracking-wide text-slate-400">Store</span>
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line/70 pt-2">
+          <Filter size={14} className="text-gold-ink" aria-hidden="true" />
+          <RowTag>Store</RowTag>
           <Pick label="Zone" value={zone} allLabel="All zones" items={options?.zones || []}
                 onChange={(v) => setParams({ zone: v, reg: null, area: null, store: null, state: null })} />
           <Pick label="Region" value={reg} allLabel="All regions" items={regions}
@@ -467,7 +515,8 @@ function SfCommandCenter() {
           <Pick label="Old / New" value={attrs.oldnew} allLabel="All" items={fopts?.oldNew || []} onChange={(v) => setParams({ oldnew: v })} />
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span className="ml-[18px] w-14 text-[11px] font-bold uppercase tracking-wide text-slate-400">Product</span>
+          <span className="w-[14px] shrink-0" aria-hidden="true" />
+          <RowTag>Product</RowTag>
           <Pick label="Segment" value={seg} allLabel="All segments" items={options?.segs || []}
                 onChange={(v) => setParams({ seg: v, div: null, sub: null, mj: null, ...DEEPER })} />
           <Pick label="Division" value={div} allLabel="All divisions" items={divs}
@@ -476,48 +525,50 @@ function SfCommandCenter() {
                 onChange={(v) => { const x = subs.find((r) => r.key === v); setParams(x ? { sub: v, div: x.div, seg: x.seg, mj: null, ...DEEPER } : { sub: null, mj: null, ...DEEPER }); }} />
           <Pick label="Category" value={mj} allLabel={`All categories (${mjs.length})`} items={mjs}
                 onChange={(v) => { const x = mjs.find((r) => r.key === v); setParams(x ? { mj: v, sub: x.sub, div: x.div, seg: x.seg, ...DEEPER } : { mj: null, ...DEEPER }); }} />
-          <form onSubmit={(e) => { e.preventDefault(); goCode(); }} className="flex items-center gap-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Style / article</span>
+          <form onSubmit={(e) => { e.preventDefault(); goCode(); }} className="flex min-w-0 items-center gap-1.5">
+            <span className="hud-label shrink-0 !text-[10.5px]">Style / article</span>
             <input value={code} onChange={(e) => setCode(e.target.value)} onBlur={() => { if (code !== (art || gen || '')) goCode(); }}
                    placeholder="code, Enter" inputMode="numeric"
-                   className="w-32 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[12px] text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100" />
+                   className={`hud-num h-7 w-32 min-w-0 rounded-md border bg-card px-2 text-[12px] text-content placeholder:text-content-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 ${art || gen
+                     ? 'border-brand/70 bg-brand-soft/60 [box-shadow:inset_0_-1px_0_rgb(var(--c-brand))]' : 'border-line-strong'}`} />
           </form>
           <Pick label="MRP" value={attrs.mrp_band} allLabel="All" items={fopts?.attrs?.mrp_band || []} onChange={(v) => setParams({ mrp_band: v })} />
           <Pick label="Season" value={attrs.season} allLabel="All" items={fopts?.attrs?.season || []} onChange={(v) => setParams({ season: v })} />
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span className="ml-[18px] w-14 text-[11px] font-bold uppercase tracking-wide text-slate-400">Grid</span>
+          <span className="w-[14px] shrink-0" aria-hidden="true" />
+          <RowTag>Grid</RowTag>
           {[['size', 'SZ'], ['range_seg', 'SEG'], ['vendor', 'VND'], ['yarn', 'YRN'], ['fabric', 'WVE'], ['fit', 'FIT'], ['color', 'CLR']].map(([k, l]) => (
             <Pick key={k} label={l} value={attrs[k]} allLabel="All" items={fopts?.attrs?.[k] || []} onChange={(v) => setParams({ [k]: v })} />
           ))}
           {filtered && (
-            <button type="button" onClick={() => setParams(Object.fromEntries(Object.keys(node).map((k) => [k, null])))}
-                    className="inline-flex items-center gap-1 text-[12px] text-blue-600 dark:text-blue-400 hover:underline">
-              <RotateCcw size={12} /> Clear filters
-            </button>
+            <NeonButton variant="ghost" size="sm" leftIcon={RotateCcw} className="ml-auto !h-7 text-gold-ink"
+                        onClick={() => setParams(Object.fromEntries(Object.keys(node).map((k) => [k, null])))}>
+              Clear filters
+            </NeonButton>
           )}
-          <span className="ml-auto text-[12px] text-slate-500 dark:text-slate-400">Showing: <b className="text-slate-700 dark:text-slate-200">{scope}</b></span>
         </div>
         {filtered && (
-          <div className="mt-2 border-t border-slate-100 dark:border-slate-800 pt-2">
+          <div className="mt-2 border-t border-line/70 pt-2">
             <CcBreadcrumbs trails={trails} onGo={setParams} />
           </div>
         )}
         {(views.length > 0 || canManage) && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2 dark:border-slate-800">
-            <span className="mr-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">My reports</span>
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-line/70 pt-2">
+            <span className="hud-label mr-1 !text-[10.5px]">My reports</span>
             {views.map((v) => (
               <button key={v.id} type="button" onClick={() => setParams({ rep: repId === v.id ? null : v.id })}
-                      title={v.shared ? `Shared${v.owner ? ` by ${v.owner}` : ''}` : 'Private'}
-                      className={`rounded-full px-2.5 py-0.5 text-[12px] ring-1 ${repId === v.id
-                        ? 'bg-blue-600 text-white ring-blue-600' : 'bg-white text-slate-700 ring-slate-200 hover:ring-blue-300 dark:bg-slate-900 dark:text-slate-200 dark:ring-slate-700'}`}>
-                {v.name}{v.shared ? ' (shared)' : ''}
+                      title={v.shared ? `Shared${v.owner ? ` by ${v.owner}` : ''}` : 'Private'} aria-pressed={repId === v.id}
+                      className="rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/50">
+                <Badge tone="brand" variant={repId === v.id ? 'solid' : 'outline'} className="cursor-pointer normal-case tracking-normal transition-colors hover:border-brand">
+                  {v.name}{v.shared ? ' (shared)' : ''}
+                </Badge>
               </button>
             ))}
             {canManage && (
               <button type="button" onClick={() => setBuilder({ open: true, editing: null })}
-                      className="rounded-full px-2.5 py-0.5 text-[12px] font-semibold text-blue-600 ring-1 ring-blue-300 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950">
-                + New report
+                      className="rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/50">
+                <Badge tone="cyan" variant="outline" className="cursor-pointer transition-colors hover:bg-raised">+ New report</Badge>
               </button>
             )}
           </div>
@@ -525,8 +576,8 @@ function SfCommandCenter() {
       </div>
 
       {error && (
-        <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-700 p-3 text-[13px] text-amber-900 dark:text-amber-200">
-          <AlertTriangle size={16} className="mt-0.5 shrink-0" /> {error}
+        <div role="alert" className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-[13px] text-content">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0 text-warning" /> {error}
         </div>
       )}
 
@@ -547,17 +598,55 @@ function SfCommandCenter() {
 
       {!deepScope && <CcYesterdayStrip data={yday} loading={loading && !yday} />}
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
-        <div className="min-w-0 space-y-4">
-          {deepScope && <CcDeepStrip data={drill?.deep ? drill : null} loading={drillLoading} scopeLabel={scope} />}
-          <div className={`grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-4 ${deepScope ? 'hidden' : ''}`}>
-            {loading && !tiles.length
-              ? Array.from({ length: 8 }, (_, i) => <CcKpiTileSkeleton key={i} />)
-              : tiles.map((t, i) => <CcKpiTile key={t.key} tile={t} hero={i < 2} onWhy={() => setWhy(t.key)} />)}
+      <section className="space-y-3" aria-label="Key numbers">
+        <SectionHead icon={Gauge} title="Key numbers">
+          <span className="hud-num text-[11px] text-content-muted">{win} · vs {cmp}{coh !== 'ALL' ? ` · ${coh}` : ''}</span>
+        </SectionHead>
+        {deepScope && <CcDeepStrip data={drill?.deep ? drill : null} loading={drillLoading} scopeLabel={scope} />}
+        <div className={`grid grid-cols-2 gap-3 lg:grid-cols-4 min-[1800px]:grid-cols-8 ${deepScope ? 'hidden' : ''}`}>
+          {loading && !tiles.length
+            ? Array.from({ length: 8 }, (_, i) => <CcKpiTileSkeleton key={i} />)
+            : tiles.map((t, i) => (
+              <div key={t.key} className={`min-w-0 [&>*]:h-full ${motionOK ? 'animate-pop-in' : ''}`}
+                   style={motionOK ? { animationDelay: `${i * 55}ms` } : undefined}>
+                <CcKpiTile tile={t} hero={i < 2} onWhy={() => setWhy(t.key)} />
+              </div>
+            ))}
+        </div>
+        {kpis?.sparkNote && <div className="text-[12px] text-content-muted">{kpis.sparkNote}.</div>}
+      </section>
+
+      {(showMap || showBoard) && (
+        <section className="space-y-3" aria-label="Stores & regions">
+          <SectionHead icon={Activity} title="Stores & regions" />
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            {showMap && (
+              <div className={`min-w-0 ${showBoard ? 'lg:col-span-8' : 'lg:col-span-12'}`}>
+                <ErrorBoundary label="region map" resetKey={JSON.stringify(node)}>
+                <Suspense fallback={missionFallback}>
+                  <MissionRegionMap asOf={asOf} win={win} cmp={cmp} cohort={coh} filters={node}
+                                    onPick={(row) => { if (row?.drill) goDrill(row.drill, row.label); }} />
+                </Suspense>
+                </ErrorBoundary>
+              </div>
+            )}
+            {showBoard && (
+              <div className={`min-w-0 ${showMap ? 'lg:col-span-4' : 'lg:col-span-12'}`}>
+                <ErrorBoundary label="leaderboard" resetKey={JSON.stringify(node)}>
+                <Suspense fallback={missionFallback}>
+                  <MissionLeaderboard asOf={asOf} win={win} cmp={cmp} cohort={coh} filters={node}
+                                      onPickStore={(row) => { if (row?.drill) goDrill(row.drill, row.label); }} />
+                </Suspense>
+                </ErrorBoundary>
+              </div>
+            )}
           </div>
+        </section>
+      )}
 
-          {kpis?.sparkNote && <div className="text-[12px] text-slate-500 dark:text-slate-400">{kpis.sparkNote}.</div>}
-
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        <section className="min-w-0 space-y-3 xl:col-span-8" aria-label="Breakdown">
+          <SectionHead icon={Table2} title="Breakdown" />
           <CcDrillTable data={drill} by={by} onBy={(b) => setParams({ by: b === 'geo' ? null : b, slice: null, dq: null })}
                         onDrill={goDrill} loading={drillLoading} canExport={canExport} exporting={busyExport === 'drill'}
                         slice={slice} onSlice={(v) => setParams({ slice: v, dq: null, dsort: null, ddesc: null })}
@@ -569,16 +658,24 @@ function SfCommandCenter() {
                             params: { asof: asOf, ...node, level: drill?.childLevel, win, cmp, cohort: coh, sort: dsort, desc: ddesc, q: dq || null } }
                           : { kind: 'drill', title: `By ${drill?.childLevel || 'level'} - ${scope}`,
                             params: { asof: asOf, ...node, by, win, cmp, cohort: coh } }), `Breakdown_${scope}_${asOf}.xlsx`)} />
-        </div>
-        <div className="xl:sticky xl:top-28 xl:max-h-[calc(100vh-8rem)] xl:overflow-y-auto xl:pr-1">
-          <CcInsightRail data={insights} loading={insLoading} onDrill={goDrill} onAssign={setAssigning} canManage={canManage} />
-        </div>
+        </section>
+        <section className="min-w-0 space-y-3 xl:col-span-4" aria-label="Alerts feed">
+          <SectionHead icon={BellRing} title="Alerts feed">
+            {!!insights?.insights?.length && <Badge tone="warning" size="sm" dot className="hud-num">{insights.insights.length}</Badge>}
+          </SectionHead>
+          <div className="xl:sticky xl:top-28 xl:max-h-[calc(100vh-8rem)] xl:overflow-y-auto xl:pr-1">
+            <CcInsightRail data={insights} loading={insLoading} onDrill={goDrill} onAssign={setAssigning} canManage={canManage} />
+          </div>
+        </section>
       </div>
 
-      <CcActionTracker data={actions} status={actStatus} onStatus={setActStatus} canManage={canManage}
-                       onUpdate={moveAction} loading={!actions} canExport={canExport} exporting={busyExport === 'act'}
-                       onExport={() => download('act', () => exportCcTable({ kind: 'actions', params: { status: actStatus } }), `Action_Tracker_${asOf}.xlsx`)}
-                       onDrill={(s) => setParams({ ...Object.fromEntries(Object.keys(node).map((k) => [k, s[k] || null])) })} />
+      <section className="min-w-0 space-y-3" aria-label="Action tracker">
+        <SectionHead icon={ClipboardList} title="Action tracker" />
+        <CcActionTracker data={actions} status={actStatus} onStatus={setActStatus} canManage={canManage}
+                         onUpdate={moveAction} loading={!actions} canExport={canExport} exporting={busyExport === 'act'}
+                         onExport={() => download('act', () => exportCcTable({ kind: 'actions', params: { status: actStatus } }), `Action_Tracker_${asOf}.xlsx`)}
+                         onDrill={(s) => setParams({ ...Object.fromEntries(Object.keys(node).map((k) => [k, s[k] || null])) })} />
+      </section>
 
       <CcAssignModal insight={assigning} roles={insights?.roles} scopeLabel={assigning ? scopeLabelOf(assigning.scope) : ''}
                      onSave={saveAction} onClose={() => setAssigning(null)} />
@@ -593,15 +690,17 @@ function SfCommandCenter() {
       <CcWhyDrawer tile={why} label={whyTile?.label} scope={scope} onClose={() => setWhy(null)} onDrill={goDrill}
                    params={{ asof: asOf, ...node, win, cmp, cohort: coh }} />
 
-      <CcAskPanel context={{ asof: asOf, win, cmp, cohort: coh, filters: node }}
-                  onApplyView={(v) => setParams({
-                    ...Object.fromEntries(Object.keys(node).map((k) => [k, v[k] || null])),
-                    win: v.win && v.win !== 'MTD' ? v.win : null,
-                    cmp: v.cmp && v.cmp !== 'LYSP' ? v.cmp : null,
-                    coh: v.cohort && v.cohort !== 'ALL' ? v.cohort : null,
-                  })} />
+      <div ref={askRef}>
+        <CcAskPanel context={{ asof: asOf, win, cmp, cohort: coh, filters: node }}
+                    onApplyView={(v) => setParams({
+                      ...Object.fromEntries(Object.keys(node).map((k) => [k, v[k] || null])),
+                      win: v.win && v.win !== 'MTD' ? v.win : null,
+                      cmp: v.cmp && v.cmp !== 'LYSP' ? v.cmp : null,
+                      coh: v.cohort && v.cohort !== 'ALL' ? v.cohort : null,
+                    })} />
+      </div>
 
-      <div className="text-[11px] leading-5 text-slate-500 dark:text-slate-400">
+      <div className="border-t border-line/70 pt-3 text-[11px] leading-5 text-content-muted">
         Universe: {count(pulse?.stores?.universe)} active stores in the MIS store master
         ({count(pulse?.stores?.tradingMtd)} traded MTD, {count(pulse?.stores?.lflMtd)} like-for-like).
         LYSP = last year festival-aligned, per store. LFL = opened 12+ months before the window and selling in both periods.

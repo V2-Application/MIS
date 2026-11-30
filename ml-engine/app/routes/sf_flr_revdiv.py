@@ -50,7 +50,7 @@ def _san(vals):
 
 
 def _q(v):
-    return "'" + str(v).replace("'", "''") + "'"
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 # REV-DIV rule — identical to sf_gandola._report_spec (bare column names, no A. alias).

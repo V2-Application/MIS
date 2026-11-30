@@ -84,7 +84,7 @@ def _sid(v):
 
 
 def _q(v):
-    return "'" + str(v).replace("'", "''") + "'"
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 def _san(vals):
@@ -187,7 +187,7 @@ def _wk_clause(weeks, alias="A."):
 
 def _saved_latest_src(fy, weeks, src_where=""):
     """LATEST snapshot row per (FY_YEAR,FY_WEEK,ST_CD,MAJ_CAT) from SAVED (Snowflake QUALIFY)."""
-    fyq = str(fy).replace("'", "''")
+    fyq = str(fy).replace("\\", "\\\\").replace("'", "''")
     wl = ",".join(str(int(w)) for w in weeks) if weeks else "NULL"
     inner = f" AND ({src_where})" if src_where else ""
     return (f"(SELECT * FROM {SAVED} WHERE FY_YEAR='{fyq}' AND FY_WEEK IN ({wl}){inner} "
@@ -430,9 +430,9 @@ def _report_spec(conn, fy, weeks, rdcs=None, filters=None, src_table=None, sessi
     if session_id:
         sid = _sid(session_id)
         wk_clause = f" AND A.FY_WEEK IN ({','.join(str(int(w)) for w in weeks)})" if weeks else ""
-        where = f"WHERE A.SESSION_ID='{sid}'{wk_clause} AND A.FY_YEAR='{fy}'{rdc_filter}"
+        where = f"WHERE A.SESSION_ID='{sid}'{wk_clause} AND A.FY_YEAR={_q(fy)}{rdc_filter}"
     else:
-        where = f"WHERE A.FY_WEEK IN ({','.join(str(int(w)) for w in weeks)}) AND A.FY_YEAR='{fy}'{rdc_filter}"
+        where = f"WHERE A.FY_WEEK IN ({','.join(str(int(w)) for w in weeks)}) AND A.FY_YEAR={_q(fy)}{rdc_filter}"
     return {"columns": columns, "rdc_cd": rdc_cd, "from": frm, "where": where,
             "order_tail": "A.FY_WEEK, A.ST_CD, A.MAJ_CAT"}
 
@@ -1275,7 +1275,7 @@ def _level_where(conn, level, key, alias="A."):
         if src == "M":
             return f" AND {alias}ST_CD NOT IN (SELECT ST_CD FROM {M_TBL} WHERE {col} IS NOT NULL)"
         return f" AND {alias}MAJ_CAT NOT IN (SELECT MAJ_CAT FROM {PM_TBL} WHERE {col} IS NOT NULL)"
-    v = str(key).strip().replace("'", "''")
+    v = str(key).strip().replace("\\", "\\\\").replace("'", "''")
     if src == "A":
         return f" AND TRIM({alias}{col})='{v}'"
     if src == "M":

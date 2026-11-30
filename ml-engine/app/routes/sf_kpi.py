@@ -101,7 +101,7 @@ _FILT_COLS = {"ST_CD", "MAJ_CAT", "KPI", "B_FY_YEAR", "B_FY_WEEK", "B_DATE", "B_
 
 # ── small helpers ─────────────────────────────────────────────────────────────
 def _q(v):
-    return "'" + str(v).replace("'", "''") + "'"
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 def _parse_date(s, label):

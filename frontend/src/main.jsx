@@ -3,6 +3,22 @@ import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import App from './App.jsx';
 import './index.css';
+/* V2 Retail fashion theme (built on the Command HUD system). Self-hosted, pinned fonts: no font CDN, so the CSP stays
+   'self'. Latin subsets and only the weights the design system uses. Remove these imports to
+   return to the previous look. */
+import '@fontsource-variable/inter/wght.css';
+// V2 Retail fashion type: Jost (geometric, like the V2 wordmark) + Playfair Display (editorial).
+import '@fontsource/jost/latin-300.css';
+import '@fontsource/jost/latin-400.css';
+import '@fontsource/jost/latin-500.css';
+import '@fontsource/jost/latin-600.css';
+import '@fontsource/jost/latin-700.css';
+import '@fontsource/playfair-display/latin-400-italic.css';
+import '@fontsource/playfair-display/latin-600.css';
+import './styles/hud-theme.css';
+import './styles/hud.css';
+import './styles/hud-skin.css';   // HUD skin over the existing pages' own Tailwind classes
+import './lib/motionPrefs';   // applies <html data-perf> before first paint
 
 /* StrictMode is OFF by default, for the same reason HMR is (see vite.config.js).
 

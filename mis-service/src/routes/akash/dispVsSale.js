@@ -37,6 +37,7 @@ const express = require('express');
 const router  = express.Router();
 
 const sf = require('../../db/snowflake');
+const { sendJsonWithStreamedArray } = require('../../utils/jsonStream');
 const { requireAuth }       = require('../../middleware/auth');
 const { requirePermission } = require('../../middleware/rbac');
 
@@ -101,10 +102,13 @@ WITH A AS (
   WHERE MONTH_ID IN (SELECT MONTH_ID FROM M)
   GROUP BY 1, 2, 3
 ), O AS (
-  /* MODEL FIX (ST-MDL) = SP Masters ST-MAJ CAT Store Model upload, D-Monthly where none - user, 23-Nov-2026 */
-  SELECT MONTH_ID, TRIM(ST_CD) AS ST_CD, TRIM(MAJ_CAT) AS MAJ_CAT, MAX(ST_MODEL) AS MODEL_FIX
-  FROM V2RETAIL.AKS_SILVER.SLV_SP_ST_MODEL
-  WHERE ST_MODEL IS NOT NULL AND MONTH_ID IN (SELECT MONTH_ID FROM M)
+  /* MODEL FIX (ST-MDL) = Master Data > Store BGT Fix ST_MODEL_FIX, no fallback - user, 30-Nov-2026,
+     db-scripts/594 (was the SP Masters Store Model upload, D-Monthly where none). Same as VW_MIS_DISP_VS_SALE. */
+  SELECT TO_NUMBER(TO_CHAR(TO_DATE(MONTH_YEAR, 'MON-YYYY'), 'YYYYMM')) AS MONTH_ID,
+         TRIM(ST_CD) AS ST_CD, TRIM(MAJ_CAT) AS MAJ_CAT, MAX(ST_MODEL_FIX) AS MODEL_FIX
+  FROM V2RETAIL.AKS_SILVER.SLV_STORE_BGT_FIX
+  WHERE ST_MODEL_FIX IS NOT NULL
+    AND TO_NUMBER(TO_CHAR(TO_DATE(MONTH_YEAR, 'MON-YYYY'), 'YYYYMM')) IN (SELECT MONTH_ID FROM M)
   GROUP BY 1, 2, 3
 ), I AS (
   SELECT TRIM(ST_CD) AS ST_CD, SUM(INSTALLED_FIX) AS ST_INSTALLED_FIX
@@ -125,7 +129,7 @@ WITH A AS (
          COALESCE(A.ST_NM, T.ST_NM, MAX(COALESCE(A.ST_NM, T.ST_NM)) OVER (PARTITION BY K.ST_CD), SN.ST_NM) AS ST_NM,
          COALESCE(A.SEG, D.SEG) AS SEG, COALESCE(A.DIV, D.DIV) AS DIV, COALESCE(A.SUB_DIV, D.SUB_DIV) AS SUB_DIV,
          K.MAJ_CAT, COALESCE(A.SSN, T.SSN) AS SSN,
-         I.ST_INSTALLED_FIX, COALESCE(O.MODEL_FIX, D.MODEL_FIX) AS MODEL_FIX, P.CURR_FIX, D.LYSP_FIX,
+         I.ST_INSTALLED_FIX, O.MODEL_FIX, P.CURR_FIX, D.LYSP_FIX,
          D.CURR_DISP_Q, D.MODEL_DISP_Q, D.LYSP_DISP_Q,
          A.FINAL_DENSITY,
          IFF(A.FINAL_DENSITY IS NULL, NULL, COALESCE(A.AUTO_FIX, 0)) AS AUTO_FIX,
@@ -273,13 +277,26 @@ router.get('/rows', requirePermission(PERM), asyncHandler(async (req, res) => {
   const ids = LEVELS[level].filter(c => c !== 'MONTH_YEAR' && !/_NM$/.test(c));
   const sort = cols.includes(q.sort) ? `${qid(q.sort)} ${dir} NULLS LAST` : ids.join(', ');
   const src = `(${levelSql(ref, level)})`;
-  const [rows, cnt] = await Promise.all([
-    sf.query(`SELECT ${cols.map(c => `${shown(c)} AS ${qid(c)}`).join(', ')} FROM ${src} ${w}
-              ORDER BY ${sort} LIMIT ${limit} OFFSET ${(page - 1) * limit}`, {}, { timeout: 600 }),
-    sf.queryOne(`SELECT COUNT(*) AS N FROM ${src} ${w}`, {}, { timeout: 600 }),
-  ]);
+  const rowsSql = `SELECT ${cols.map(c => `${shown(c)} AS ${qid(c)}`).join(', ')} FROM ${src} ${w}
+              ORDER BY ${sort} LIMIT ${limit} OFFSET ${(page - 1) * limit}`;
+  const countSql = `SELECT COUNT(*) AS N FROM ${src} ${w}`;
   const naCols = ['ST_INSTALLED_FIX', ...FIX_COLS, ...FIX_GAPS, ...DISP_COLS, ...DISP_GAPS, 'AUTO_FIX', 'AUTO_DISP_Q', 'DISP_GAP_Q', ...Object.keys(PCT), 'SALE_GAP_Q', 'SALE_GAP_V', 'FINAL_DENSITY'];
-  res.json({ data: rows, total: Number(cnt?.N || 0), page, limit, columns: cols, naCols, totals: null });
+  const envelope = (rows, cnt) => ({ data: rows, total: Number(cnt?.N || 0), page, limit, columns: cols, naCols, totals: null });
+  if (all) {
+    /* all=true (up to 2,000,000 rows): the same JSON, written row by row (utils/jsonStream.js)
+       instead of one in-memory array + string. The COUNT still runs alongside. */
+    const cntP = sf.queryOne(countSql, {}, { timeout: 600 });
+    cntP.catch(() => {});   // awaited below; this only stops an early rejection being "unhandled"
+    return sendJsonWithStreamedArray(res, {
+      envelope: async () => envelope(null, await cntP),
+      rows: onRow => sf.stream(rowsSql, {}, onRow, { timeout: 600 }),
+    });
+  }
+  const [rows, cnt] = await Promise.all([
+    sf.query(rowsSql, {}, { timeout: 600 }),
+    sf.queryOne(countSql, {}, { timeout: 600 }),
+  ]);
+  res.json(envelope(rows, cnt));
 }));
 
 router.get('/distinct', requirePermission(PERM), asyncHandler(async (req, res) => {

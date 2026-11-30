@@ -1,9 +1,33 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Menu, Sun, Moon, Bell, Loader2, CheckCircle2, XCircle, Ban, Trash2 } from 'lucide-react';
-import { useTheme } from '../contexts/useTheme';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { useLocation } from 'react-router-dom';
+import { Menu, Bell, Loader2, CheckCircle2, XCircle, Ban, Trash2 } from 'lucide-react';
 import { useAuth } from '../contexts/useAuth';
+import { accessiblePages } from '../lib/navPages';
 import { useJobs } from '../contexts/useJobs';
-import v2Logo from '../assets/v2-logo.png';
+import V2Mark from './brand/V2Mark';
+import ThemeToggle from './hud/ThemeToggle';
+import PerfToggle from './hud/PerfToggle';
+import ShellSoundToggle from './shell/ShellSoundToggle';
+import './shell/shell.css';
+
+// Keyboard focus ring shared by the header's icon buttons.
+const FOCUS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-cyan';
+
+// Display only: the open page's name + its menu trail, read from the same nav tree the sidebar
+// renders. Longest matching path wins, so /sf-mis/<slug> shows under its parent page.
+function usePageTitle() {
+  const { pathname } = useLocation();
+  const { hasPermission } = useAuth();
+  const pages = useMemo(() => accessiblePages(hasPermission || (() => false)), [hasPermission]);
+  return useMemo(() => {
+    if (pathname === '/') return { label: 'Home', trail: [] };
+    let best = null;
+    for (const p of pages.values()) {
+      if ((pathname === p.to || pathname.startsWith(`${p.to}/`)) && (!best || p.to.length > best.to.length)) best = p;
+    }
+    return best || { label: 'V2 MIS', trail: [] };
+  }, [pages, pathname]);
+}
 
 // Header notification bell — shows all background jobs (Month Plan / Space Plan / TRF-IN),
 // with a running-count badge, plus Cancel (running) and Delete (finished) per job.
@@ -20,16 +44,16 @@ function JobsBell() {
   return (
     <div className='relative' ref={ref}>
       <button onClick={() => setOpen(v => !v)} title='Background jobs' aria-label='Background jobs'
-        className='relative p-1.5 rounded-md text-content-secondary hover:bg-raised hover:text-content transition'>
-        <Bell size={16} />
+        className={`ck-ibtn ${open ? '!bg-raised !text-content' : ''}`}>
+        <Bell size={16} strokeWidth={1.75} />
         {runningCount > 0 && (
-          <span className='absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-red-500 text-white text-[9px] font-bold flex items-center justify-center'>{runningCount}</span>
+          <span className='absolute top-0 right-0 min-w-[15px] h-[15px] px-1 rounded-full bg-brand text-white text-[9px] font-semibold ring-2 ring-card flex items-center justify-center'>{runningCount}</span>
         )}
       </button>
       {open && (
-        <div className='absolute right-0 top-full mt-2 w-[min(92vw,380px)] bg-card border border-line rounded-xl shadow-xl z-50 overflow-hidden animate-pop-in'>
+        <div className='absolute right-0 top-full mt-2 w-[min(92vw,380px)] bg-card border border-line rounded-lg shadow-glow-2 z-50 overflow-hidden animate-pop-in'>
           <div className='px-4 py-2.5 border-b border-line flex items-center justify-between'>
-            <span className='text-xs font-bold text-content'>Background Jobs</span>
+            <span className='font-display text-[10.5px] font-medium uppercase tracking-[0.22em] text-content'>Background jobs</span>
             {runningCount > 0 && <span className='text-[10px] text-brand font-semibold flex items-center gap-1'><Loader2 size={11} className='animate-spin' />{runningCount} running</span>}
           </div>
           <div className='max-h-[60vh] overflow-y-auto divide-y divide-line'>
@@ -56,10 +80,10 @@ function JobsBell() {
                   <div className='shrink-0'>
                     {running ? (
                       <button onClick={() => cancelJob(j.kind, j.id)} title='Cancel job'
-                        className='p-1 rounded text-content-muted hover:text-danger hover:bg-danger/10 transition-colors'><Ban size={13} /></button>
+                        className={`p-1 rounded text-content-muted hover:text-danger hover:bg-danger/10 transition-colors ${FOCUS}`}><Ban size={13} /></button>
                     ) : (
                       <button onClick={() => deleteJob(j.kind, j.id)} title='Delete job'
-                        className='p-1 rounded text-content-muted hover:text-danger hover:bg-danger/10 transition-colors'><Trash2 size={12} /></button>
+                        className={`p-1 rounded text-content-muted hover:text-danger hover:bg-danger/10 transition-colors ${FOCUS}`}><Trash2 size={12} /></button>
                     )}
                   </div>
                 </div>
@@ -72,70 +96,51 @@ function JobsBell() {
   );
 }
 
-// Animated dark/light switch — used in both desktop and mobile headers.
-function ThemeToggle() {
-  const { theme, toggleTheme } = useTheme();
-  const isDark = theme === 'dark';
-  return (
-    <button
-      onClick={toggleTheme}
-      title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-      aria-label='Toggle theme'
-      className='relative inline-flex h-7 w-[52px] items-center rounded-full border transition-colors duration-300
-                 border-line bg-raised'
-    >
-      {/* track icons */}
-      <Sun  size={12} className='absolute left-1.5 text-amber-500 transition-opacity duration-300 dark:opacity-40' />
-      <Moon size={12} className='absolute right-1.5 text-slate-300 opacity-40 transition-opacity duration-300 dark:opacity-100 dark:text-blue-300' />
-      {/* sliding knob */}
-      <span
-        className={`inline-flex h-5 w-5 transform items-center justify-center rounded-full bg-white shadow-md transition-transform duration-300
-                    ${isDark ? 'translate-x-[27px]' : 'translate-x-[3px]'}`}
-      >
-        {isDark
-          ? <Moon size={11} className='text-slate-700' />
-          : <Sun  size={11} className='text-amber-500' />}
-      </span>
-    </button>
-  );
-}
-
 export default function Header({ onMenuClick }) {
   const { user } = useAuth();
+  const page = usePageTitle();
 
   return (
-    <header className='sticky top-0 z-10 flex h-12 items-center gap-3 border-b px-3 transition-colors
-                       border-line bg-card dark:bg-subtle'>
+    <header className='ck-header sticky top-0 z-10 flex h-12 min-w-0 items-center gap-2 sm:gap-3 px-3 md:px-5 transition-colors'>
       {/* Mobile hamburger */}
       {onMenuClick && (
         <button
           onClick={onMenuClick}
           aria-label='Open navigation menu'
           title='Menu'
-          className='md:hidden p-1.5 rounded-md text-content-secondary hover:bg-raised hover:text-content transition'
+          className='ck-ibtn md:hidden -ml-1'
         >
-          <Menu size={16} />
+          <Menu size={17} strokeWidth={1.75} />
         </button>
       )}
 
       {/* Logo — shown on mobile (sidebar is hidden there) */}
-      <img src={v2Logo} alt='V2 Retail' className='h-6 w-auto object-contain md:hidden' />
+      <V2Mark size={24} title='V2 Retail' className='shrink-0 md:hidden' />
 
-      {/* Title — desktop only */}
-      <div className='hidden md:flex flex-col leading-tight'>
-        <span className='text-[13px] font-semibold text-content'>MIS Portal</span>
+      {/* Page title + menu trail (Jost caps). Trail hides on small screens. */}
+      <div className='flex min-w-0 flex-1 items-baseline gap-2 leading-none'>
+        {page.trail.length > 0 && (
+          <span className='ck-crumb hidden lg:inline truncate max-w-[40%]'>{page.trail.join(' / ')} /</span>
+        )}
+        <span className='ck-title truncate' title={[...page.trail, page.label].join(' › ')}>{page.label}</span>
       </div>
 
       {/* Right cluster */}
-      <div className='ml-auto flex items-center gap-3'>
+      <div className='flex shrink-0 items-center gap-1 sm:gap-1.5'>
         {user && (
-          <span className='hidden sm:block text-[11px] font-medium text-content-secondary'>
+          <span className='ck-user hidden xl:block truncate max-w-[200px] mr-1.5'>
             {user.full_name || user.username}
           </span>
         )}
         <JobsBell />
+        <ShellSoundToggle />
+        <PerfToggle />
+        <span className='ck-hdr-sep hidden sm:block mx-1' aria-hidden='true' />
         <ThemeToggle />
       </div>
+
+      {/* Slim V2 red accent under the bar (shell.css). */}
+      <div aria-hidden='true' className='ck-hdr-rule' />
     </header>
   );
 }

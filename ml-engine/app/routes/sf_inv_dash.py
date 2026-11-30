@@ -110,7 +110,7 @@ def _fam_sql(col):
 
 
 def _q_lit(s):
-    return "'" + s.replace("'", "''") + "'"
+    return "'" + s.replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 _build_lock = threading.Lock()

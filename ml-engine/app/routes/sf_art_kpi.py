@@ -160,7 +160,7 @@ def _conn():
 
 def _q(v):
     """Single-quoted SQL literal with quote doubling — the only string escaping in this module."""
-    return "'" + str(v).replace("'", "''") + "'"
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 def _fmt_str(v):

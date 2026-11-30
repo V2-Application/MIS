@@ -1,12 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo, useContext, createContext, useCallback } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
-import v2Logo from '../assets/v2-logo.png';
 import {
   LayoutDashboard, Store, Package,
   BarChart3, History, BookOpen, DatabaseZap, RefreshCw,
   CalendarDays, CalendarClock, CalendarRange, Building2, TableProperties, Calculator, Server,
-  ChevronDown, ChevronLeft, ChevronRight, TrendingUp, Layers, Settings, Settings2, Warehouse, Layout,
-  ShieldCheck, Users, LogOut, User, X, KeyRound, Eye, EyeOff,
+  ChevronDown, TrendingUp, Layers, Settings, Settings2, Warehouse, Layout,
+  ShieldCheck, Users, X, KeyRound, Eye, EyeOff,
   UploadCloud, FileSpreadsheet, Database, ArrowRightLeft, Gauge, Plus, ListChecks, FileText, Zap,
   GitCompareArrows, Boxes, Play, Table2, DollarSign, LayoutGrid, LineChart, Activity, ClipboardList,
   ShoppingCart, PackageOpen, Bookmark,
@@ -24,7 +23,14 @@ import { GROUPS } from '../config/navTree';
 import { usePins } from '../lib/pins';
 import { accessiblePages } from '../lib/navPages';
 import PinStar from './PinStar';
-import { Star } from 'lucide-react';
+import { Star, Search, Power } from 'lucide-react';
+import { createPortal } from 'react-dom';
+// App shell (30-Nov-2026): presentation only - styles, rail header, tooltips, nav sounds.
+import './shell/shell.css';
+import RailHeader from './shell/RailHeader';
+import Tooltip from './hud/Tooltip';
+import { navClick } from './shell/shellSound';
+import { openCommandPalette } from './CommandPalette';
 
 // ── Recursive visibility check ───────────────────────────────
 // Returns true only if this item (or any descendant) is accessible
@@ -284,7 +290,7 @@ function useDraggableOrder(scopeKey, items, keyFn) {
         commitReorder(from, to);
       },
       style: {
-        borderTop: dragOverIdx === idx ? '2px solid rgba(59,130,246,0.7)' : '2px solid transparent',
+        borderTop: dragOverIdx === idx ? '2px solid rgb(var(--c-brand) / 0.6)' : '2px solid transparent',
         touchAction: 'none',
       },
     };
@@ -325,15 +331,21 @@ function useGroupActive(group) {
 // of a 224px sidebar to guide rails before its label began. Same hierarchy,
 // a third of the gutter — the twisty column carries the nesting cue instead.
 const INDENT  = 10;  // px per depth level
-const ROW_PAD = 4;   // px before depth 0
+const ROW_PAD = 6;   // px before depth 0 (room for the active accent stripe)
 const TWISTY  = 13;  // chevron column; leaves pay it so their icons line up
 const rowPad  = depth => ({ paddingLeft: ROW_PAD + depth * INDENT });
 const leafPad = depth => ({ paddingLeft: ROW_PAD + depth * INDENT + TWISTY });
 
+// Row classes (components/shell/shell.css): fashion-menu rows - plain icon + Inter label,
+// soft ivory hover, red text + slim red bar + red tint when selected.
+const rowCls  = (isActive, trail = false) => `ck-row ${isActive ? 'is-active' : trail ? 'is-trail' : ''}`;
+const ichipCls = (isActive, trail = false) => `ck-ichip ${isActive ? 'is-active' : trail ? 'is-trail' : ''}`;
+const LABEL = 'ck-label truncate';
+
 function Twisty({ open }) {
   return (
     <ChevronDown size={TWISTY}
-      className={`shrink-0 text-slate-400 dark:text-slate-600 transition-transform duration-150 ${open ? '' : '-rotate-90'}`} />
+      className={`ck-twisty ${open ? '' : '-rotate-90'}`} />
   );
 }
 
@@ -341,14 +353,10 @@ function Twisty({ open }) {
 function SubNavLink({ to, label, icon: Icon, end = false, depth = 0 }) {
   return (
     <NavLink to={to} end={end} title={label} style={leafPad(depth)}
-      className={({ isActive }) =>
-        isActive
-          ? 'flex items-center gap-1.5 pr-2 py-[3px] text-[12px] font-medium transition-colors duration-100 bg-blue-50 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
-          : 'flex items-center gap-1.5 pr-2 py-[3px] text-[12px] font-medium transition-colors duration-100 text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-slate-500 dark:hover:text-slate-300 dark:hover:bg-white/[0.04]'
-      }
+      className={({ isActive }) => rowCls(isActive)}
     >
-      <Icon size={12} className='shrink-0' />
-      <span className='truncate'>{label}</span>
+      <span className='ck-chip ck-chip--sm'><Icon size={13} strokeWidth={1.75} /></span>
+      <span className={LABEL}>{label}</span>
     </NavLink>
   );
 }
@@ -368,24 +376,24 @@ function SubGroupNavItem({ label, icon: Icon, subChildren, hasPermission, collap
   if (collapsed) {
     const first = visible[0];
     return first ? (
-      <NavLink to={first.to} title={label}
-        className={() => `flex items-center justify-center h-8 rounded-lg transition-all duration-150 ${isActive ? 'text-slate-800 bg-slate-100 dark:text-slate-200 dark:bg-white/[0.06]' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:hover:text-slate-300 dark:hover:bg-white/[0.04]'}`}
-      >
-        <Icon size={13} />
-      </NavLink>
+      <Tooltip content={label} placement='right'>
+        <NavLink to={first.to} aria-label={label}
+          className={() => ichipCls(false, isActive)}
+        >
+          <Icon size={16} strokeWidth={1.75} />
+        </NavLink>
+      </Tooltip>
     ) : null;
   }
 
   return (
     <div>
-      <button onClick={() => setOpen(v => !v)} title={label} style={rowPad(depth)}
-        className={isActive
-          ? 'w-full flex items-center gap-1.5 pr-2 py-[3px] text-[12px] font-semibold transition-colors duration-100 text-slate-800 dark:text-slate-200'
-          : 'w-full flex items-center gap-1.5 pr-2 py-[3px] text-[12px] font-semibold transition-colors duration-100 text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:hover:text-slate-300 dark:hover:bg-white/[0.04]'}
+      <button onClick={() => setOpen(v => !v)} title={label} style={rowPad(depth)} aria-expanded={open}
+        className={rowCls(false, isActive)}
       >
         <Twisty open={open} />
-        <Icon size={12} className='shrink-0' />
-        <span className='flex-1 text-left truncate'>{label}</span>
+        <span className='ck-chip ck-chip--sm'><Icon size={13} strokeWidth={1.75} /></span>
+        <span className={`flex-1 text-left ${LABEL}`}>{label}</span>
       </button>
       {open && (
         <div>
@@ -426,22 +434,22 @@ function ParentNavItem({ label, icon: Icon, children, hasPermission, collapsed =
 
   if (collapsed) {
     return (
-      <div className={`flex items-center justify-center h-8 rounded-lg ${isChildActive ? 'bg-slate-100 text-slate-800 dark:bg-white/[0.06] dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'}`} title={label}>
-        <Icon size={15} />
-      </div>
+      <Tooltip content={label} placement='right'>
+        <div className={ichipCls(false, isChildActive)} aria-label={label}>
+          <Icon size={16} strokeWidth={1.75} />
+        </div>
+      </Tooltip>
     );
   }
 
   return (
     <div>
-      <button onClick={() => setOpen(v => !v)} title={label} style={rowPad(depth)}
-        className={isChildActive
-          ? 'w-full flex items-center gap-1.5 pr-2 py-[3px] text-[12.5px] font-semibold transition-colors duration-100 text-slate-800 dark:text-slate-100'
-          : 'w-full flex items-center gap-1.5 pr-2 py-[3px] text-[12.5px] font-semibold transition-colors duration-100 text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-white/[0.04]'}
+      <button onClick={() => setOpen(v => !v)} title={label} style={rowPad(depth)} aria-expanded={open}
+        className={rowCls(false, isChildActive)}
       >
         <Twisty open={open} />
-        <Icon size={13} className='shrink-0' />
-        <span className='flex-1 text-left truncate'>{label}</span>
+        <span className='ck-chip'><Icon size={15} strokeWidth={1.75} /></span>
+        <span className={`flex-1 text-left ${LABEL}`}>{label}</span>
       </button>
       {open && (
         <div>
@@ -470,27 +478,21 @@ function NavItem({ to, label, icon: Icon, end, children, perm, hasPermission, co
   if (children) return <ParentNavItem label={label} icon={Icon} children={children} hasPermission={hasPermission} collapsed={collapsed} parentScope={parentScope} depth={depth} />;
   if (collapsed) {
     return (
-      <NavLink to={to} end={end} title={label}
-        className={({ isActive }) =>
-          isActive
-            ? 'flex items-center justify-center h-8 rounded-lg transition-all duration-150 bg-blue-600 text-white shadow-sm shadow-blue-900/50'
-            : 'flex items-center justify-center h-8 rounded-lg transition-all duration-150 text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-white/[0.05]'
-        }
-      >
-        <Icon size={15} />
-      </NavLink>
+      <Tooltip content={label} placement='right'>
+        <NavLink to={to} end={end} aria-label={label}
+          className={({ isActive }) => ichipCls(isActive)}
+        >
+          <Icon size={16} strokeWidth={1.75} />
+        </NavLink>
+      </Tooltip>
     );
   }
   return (
     <NavLink to={to} end={end} title={label} style={leafPad(depth)}
-      className={({ isActive }) =>
-        isActive
-          ? 'flex items-center gap-1.5 pr-2 py-[3px] text-[12.5px] font-medium transition-colors duration-100 bg-blue-600 text-white'
-          : 'flex items-center gap-1.5 pr-2 py-[3px] text-[12.5px] font-medium transition-colors duration-100 text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-white/[0.05]'
-      }
+      className={({ isActive }) => rowCls(isActive)}
     >
-      <Icon size={13} className='shrink-0' />
-      <span className='truncate'>{label}</span>
+      <span className='ck-chip'><Icon size={15} strokeWidth={1.75} /></span>
+      <span className={LABEL}>{label}</span>
     </NavLink>
   );
 }
@@ -508,12 +510,11 @@ function SectionGroup({ group, hasPermission, collapsed = false }) {
   if (group.perm && !hasPermission(group.perm)) return null;
   const hasVisible = orderedItems.some(item => isItemVisible(item, hasPermission));
   if (!hasVisible) return null;
-  const GIcon = group.icon;
 
   if (collapsed) {
     return (
-      <div className='space-y-0.5'>
-        <div className='flex justify-center py-0.5'><div className='w-5 h-px bg-slate-200 dark:bg-slate-800' /></div>
+      <div className='space-y-1'>
+        <div className='ck-tick' aria-hidden='true' />
         {orderedItems.map((item, i) => {
           if (!isItemVisible(item, hasPermission)) return null;
           return <NavItem key={item.to || item.label || i} {...item} hasPermission={hasPermission} collapsed={true} parentScope={group.label} />;
@@ -524,14 +525,9 @@ function SectionGroup({ group, hasPermission, collapsed = false }) {
 
   return (
     <div>
-      <button onClick={() => setOpen(v => !v)} className='w-full flex items-center gap-2 px-1.5 py-1 mb-0.5 group'>
-        <div className='flex items-center gap-1.5 flex-1 min-w-0'>
-          <GIcon size={11} className={isActive ? 'shrink-0 text-blue-600 dark:text-blue-400 group-hover:text-slate-600 dark:group-hover:text-slate-500 transition-colors' : 'shrink-0 text-slate-400 dark:text-slate-600 group-hover:text-slate-600 dark:group-hover:text-slate-500 transition-colors'} />
-          <span className={isActive ? 'text-[10px] font-bold uppercase tracking-[0.14em] truncate transition-colors text-slate-500 dark:text-slate-400' : 'text-[10px] font-bold uppercase tracking-[0.14em] truncate transition-colors text-slate-500 dark:text-slate-600 group-hover:text-slate-700 dark:group-hover:text-slate-500'}>
-            {group.label}
-          </span>
-        </div>
-        <ChevronDown size={10} className={open ? 'shrink-0 transition-transform duration-200 text-slate-400 dark:text-slate-700 group-hover:text-slate-600 dark:group-hover:text-slate-500' : 'shrink-0 transition-transform duration-200 text-slate-400 dark:text-slate-700 group-hover:text-slate-600 dark:group-hover:text-slate-500 -rotate-90'} />
+      <button onClick={() => setOpen(v => !v)} aria-expanded={open} className={`ck-group ${isActive ? 'is-live' : ''}`}>
+        <span className='ck-group-label'>{group.label}</span>
+        <ChevronDown size={12} aria-hidden='true' className={`ck-group-chev ${open ? '' : '-rotate-90'}`} />
       </button>
       {open && (
         <div>
@@ -592,72 +588,76 @@ function ChangePasswordModal({ onClose }) {
     }
   };
 
-  return (
-    <div className='sidebar-modal fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4'>
-      <div className='w-full max-w-xs bg-white dark:bg-[#0f1117] border border-slate-200 dark:border-white/[0.10] rounded-xl shadow-2xl overflow-hidden'>
-        <div className='flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-white/[0.07]'>
+  // Portalled to <body> so no ancestor (transform / filter) can become the containing block of
+  // this fixed overlay and squeeze it into the column's width.
+  return createPortal(
+    <div className='sidebar-modal fixed inset-0 z-[80] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4'>
+      <div className='w-full max-w-xs bg-card border border-line rounded-lg shadow-glow-3 overflow-hidden'>
+        <div aria-hidden='true' className='h-[3px] bg-brand' />
+        <div className='flex items-center justify-between px-4 py-3 border-b border-line'>
           <div className='flex items-center gap-2'>
-            <KeyRound size={13} className='text-blue-600 dark:text-blue-400' />
-            <span className='text-xs font-semibold text-slate-900 dark:text-white'>Change Password</span>
+            <KeyRound size={13} className='text-neon-cyan' />
+            <span className='font-display text-[11px] font-medium uppercase tracking-[0.22em] text-content'>Change password</span>
           </div>
-          <button onClick={onClose} className='p-1 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 rounded transition'>
+          <button onClick={onClose} className='p-1 text-content-muted hover:text-content hover:bg-raised rounded transition'>
             <X size={13} />
           </button>
         </div>
         <form onSubmit={handleSubmit} className='p-4 space-y-3'>
           {error && (
-            <div className='px-3 py-2 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-[11px]'>
+            <div className='px-3 py-2 bg-brand-soft border border-brand/20 rounded-md text-brand text-[11px]'>
               {error}
             </div>
           )}
           <div>
-            <label className='block text-[10.5px] font-medium text-slate-600 dark:text-slate-400 mb-1'>Current Password</label>
+            <label className='block font-display text-[10px] font-medium uppercase tracking-[0.18em] text-content-secondary mb-1.5'>Current Password</label>
             <div className='relative'>
               <input type={showCur ? 'text' : 'password'} required
-                className='w-full bg-slate-50 dark:bg-white/[0.06] border border-slate-300 dark:border-white/[0.10] rounded-lg pl-3 pr-8 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-600 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/30 transition'
+                className='w-full bg-base border border-line rounded-md pl-3 pr-8 py-2 text-xs text-content placeholder:text-content-muted focus:outline-none focus:border-neon-cyan focus:ring-2 focus:ring-neon-cyan/20 transition'
                 placeholder='Current password'
                 value={current} onChange={e => setCurrent(e.target.value)} />
               <button type='button' tabIndex={-1}
-                className='absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition'
+                className='absolute right-2.5 top-1/2 -translate-y-1/2 text-content-muted hover:text-content transition'
                 onClick={() => setShowCur(v => !v)}>
                 {showCur ? <EyeOff size={12} /> : <Eye size={12} />}
               </button>
             </div>
           </div>
           <div>
-            <label className='block text-[10.5px] font-medium text-slate-600 dark:text-slate-400 mb-1'>New Password</label>
+            <label className='block font-display text-[10px] font-medium uppercase tracking-[0.18em] text-content-secondary mb-1.5'>New Password</label>
             <div className='relative'>
               <input type={showNew ? 'text' : 'password'} required minLength={8}
-                className='w-full bg-slate-50 dark:bg-white/[0.06] border border-slate-300 dark:border-white/[0.10] rounded-lg pl-3 pr-8 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-600 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/30 transition'
+                className='w-full bg-base border border-line rounded-md pl-3 pr-8 py-2 text-xs text-content placeholder:text-content-muted focus:outline-none focus:border-neon-cyan focus:ring-2 focus:ring-neon-cyan/20 transition'
                 placeholder='Min 8 chars, 1 uppercase, 1 number'
                 value={next} onChange={e => setNext(e.target.value)} />
               <button type='button' tabIndex={-1}
-                className='absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition'
+                className='absolute right-2.5 top-1/2 -translate-y-1/2 text-content-muted hover:text-content transition'
                 onClick={() => setShowNew(v => !v)}>
                 {showNew ? <EyeOff size={12} /> : <Eye size={12} />}
               </button>
             </div>
           </div>
           <div>
-            <label className='block text-[10.5px] font-medium text-slate-600 dark:text-slate-400 mb-1'>Confirm Password</label>
+            <label className='block font-display text-[10px] font-medium uppercase tracking-[0.18em] text-content-secondary mb-1.5'>Confirm Password</label>
             <input type='password' required
-              className='w-full bg-slate-50 dark:bg-white/[0.06] border border-slate-300 dark:border-white/[0.10] rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-600 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/30 transition'
+              className='w-full bg-base border border-line rounded-md px-3 py-2 text-xs text-content placeholder:text-content-muted focus:outline-none focus:border-neon-cyan focus:ring-2 focus:ring-neon-cyan/20 transition'
               placeholder='Repeat new password'
               value={confirm} onChange={e => setConfirm(e.target.value)} />
           </div>
           <div className='flex gap-2 pt-1'>
             <button type='button' onClick={onClose}
-              className='flex-1 py-1.5 rounded-lg text-[11px] font-medium border border-slate-300 dark:border-white/[0.10] text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-white/[0.04] transition'>
+              className='flex-1 py-2 rounded-md font-display text-[10.5px] font-medium uppercase tracking-[0.18em] border border-line text-content-secondary hover:text-content hover:bg-raised transition'>
               Cancel
             </button>
             <button type='submit' disabled={saving}
-              className='flex-1 py-1.5 rounded-lg text-[11px] font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white transition'>
+              className='flex-1 py-2 rounded-md font-display text-[10.5px] font-medium uppercase tracking-[0.18em] bg-brand hover:bg-brand-hover disabled:opacity-60 text-white transition'>
               {saving ? 'Saving…' : 'Update'}
             </button>
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -675,15 +675,17 @@ function PinnedSection({ hasPermission, collapsed }) {
 
   if (collapsed) {
     return (
-      <div className='space-y-1 pt-1 border-t border-line'>
+      <div className='space-y-1'>
+        <div className='ck-tick' aria-hidden='true' />
         {items.map(p => {
           const Icon = p.icon || Star;
           return (
-            <NavLink key={p.to} to={p.to} title={`★ ${p.label}`}
-              className={({ isActive }) => `flex items-center justify-center h-8 rounded-lg transition-all duration-150 ${isActive
-                ? 'bg-amber-500 text-white' : 'text-amber-500 hover:bg-amber-50 dark:hover:bg-white/[0.05]'}`}>
-              <Icon size={15} />
-            </NavLink>
+            <Tooltip key={p.to} content={`★ ${p.label}`} placement='right'>
+              <NavLink to={p.to} aria-label={`Favourite: ${p.label}`}
+                className={({ isActive }) => `ck-ichip ck-ichip--fav ${isActive ? 'is-active' : ''}`}>
+                <Icon size={16} strokeWidth={1.75} />
+              </NavLink>
+            </Tooltip>
           );
         })}
       </div>
@@ -691,23 +693,20 @@ function PinnedSection({ hasPermission, collapsed }) {
   }
   return (
     <div>
-      <button type='button' onClick={() => setOpen(o => !o)}
-        className='w-full flex items-center gap-1.5 px-4 py-1 text-[11px] tracking-[0.12em] uppercase text-amber-600 dark:text-amber-400 hover:bg-slate-100 dark:hover:bg-white/[0.05]'>
-        <Star size={12} className='fill-amber-400 text-amber-500 shrink-0' />
-        <span className='flex-1 text-left'>My pages</span>
-        <span className='text-[10px] text-content-secondary normal-case tracking-normal'>{items.length}</span>
-        <ChevronRight size={12} className={`shrink-0 transition-transform ${open ? 'rotate-90' : ''}`} />
+      <button type='button' onClick={() => setOpen(o => !o)} aria-expanded={open} className='ck-group ck-fav-head'>
+        <Star size={11} className='shrink-0 fill-current' aria-hidden='true' />
+        <span className='ck-group-label'>Favourites</span>
+        <span className='ck-count' title={`${items.length} pinned`}>{items.length}</span>
+        <ChevronDown size={12} aria-hidden='true' className={`ck-group-chev ${open ? '' : '-rotate-90'}`} />
       </button>
       {open && items.map(p => {
         const Icon = p.icon || Star;
         return (
           <div key={p.to} className='group/row relative'>
-            <NavLink to={p.to} title={[...p.trail, p.label].join(' › ')} style={leafPad(1)}
-              className={({ isActive }) => `flex items-center gap-1.5 pr-7 py-[3px] text-[12.5px] font-medium transition-colors duration-100 ${isActive
-                ? 'bg-blue-600 text-white'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-white/[0.05]'}`}>
-              <Icon size={13} className='shrink-0' />
-              <span className='truncate'>{p.label}</span>
+            <NavLink to={p.to} title={[...p.trail, p.label].join(' › ')} style={{ ...leafPad(0), paddingRight: 28 }}
+              className={({ isActive }) => rowCls(isActive)}>
+              <span className='ck-chip'><Icon size={15} strokeWidth={1.75} /></span>
+              <span className={LABEL}>{p.label}</span>
             </NavLink>
             <PinStar path={p.to} size={11} className='absolute right-2 top-1/2 -translate-y-1/2' />
           </div>
@@ -715,6 +714,13 @@ function PinnedSection({ hasPermission, collapsed }) {
       })}
     </div>
   );
+}
+
+// Two-letter badge for the team-member card ("Nikhil Vig" -> "NV", "admin" -> "AD").
+function initials(name = '') {
+  const parts = String(name).trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '?';
+  return (parts.length > 1 ? parts[0][0] + parts[parts.length - 1][0] : parts[0].slice(0, 2)).toUpperCase();
 }
 
 export default function Sidebar({ onClose, collapsed = false, onToggle, width }) {
@@ -760,35 +766,35 @@ export default function Sidebar({ onClose, collapsed = false, onToggle, width })
 
   return (
     <SidebarOrderContext.Provider value={{ orderMap, onReorder: handleReorder, collapsed }}>
-      <aside style={width ? { width } : undefined} className={`sidebar-calibri ${!width ? (collapsed ? 'w-14' : 'w-56') : ''} h-full bg-card dark:bg-subtle flex flex-col shadow-lg border-r border-line overflow-hidden transition-[width,background-color,border-color] duration-200`}>
-        {/* Logo panel — the sidebar sits outside .app-main, so the dark remap in
-            index.css cannot reach it. It has to carry design tokens directly. */}
-        <div className={`bg-card dark:bg-subtle ${collapsed ? 'px-2 pt-2 pb-2' : 'px-3 pt-3 pb-2.5'} border-b border-line shrink-0 flex items-center ${collapsed ? 'justify-center' : 'justify-between'}`}>
+      <aside style={width ? { width } : undefined} className={`ck-rail ${!width ? (collapsed ? 'w-14' : 'w-56') : ''} h-full flex flex-col overflow-hidden transition-[width] duration-200`}>
+        {/* Navigation column (components/shell/shell.css). It sits outside .app-main, so the
+            dark remap in index.css cannot reach it: it paints with the theme tokens directly. */}
+        <RailHeader collapsed={collapsed} onClose={onClose} onToggle={onToggle} />
+
+        {/* Search field: opens the existing Ctrl+K page search (CommandPalette). */}
+        <div className={`shrink-0 ${collapsed ? 'px-1.5 pb-1' : 'px-3 pb-1'}`}>
           {collapsed ? (
-            <img src={v2Logo} alt='V2' className='h-7 w-auto object-contain' />
+            <Tooltip content='Search pages (Ctrl+K)' placement='right'>
+              <button type='button' onClick={openCommandPalette} aria-label='Search pages' className='ck-cmd ck-cmd--icon'>
+                <Search size={15} strokeWidth={1.75} />
+              </button>
+            </Tooltip>
           ) : (
-            <div className='flex-1 min-w-0'>
-              <img src={v2Logo} alt='V2 Retail' className='h-8 w-auto object-contain' />
-              <p className='text-[9px] text-content-muted leading-tight mt-1 font-medium tracking-wide'>MIS Portal</p>
-            </div>
+            <button type='button' onClick={openCommandPalette} aria-label='Search pages (Ctrl+K)' className='ck-cmd'>
+              <Search size={13} strokeWidth={1.75} aria-hidden='true' className='shrink-0' />
+              <span className='flex-1 truncate text-left'>Search pages</span>
+              <kbd>Ctrl K</kbd>
+            </button>
           )}
-          <div className={`flex items-center ${collapsed ? '' : 'gap-1'}`}>
-            {onClose && !collapsed && (
-              <button onClick={onClose} className='md:hidden p-1 text-content-muted hover:text-content rounded transition'>
-                <X size={14} />
-              </button>
-            )}
-            {onToggle && (
-              <button onClick={onToggle} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-                className={`hidden lg:flex p-1 text-content-muted hover:text-content rounded transition ${collapsed ? 'mt-1' : 'ml-1'}`}>
-                {collapsed ? <ChevronRight size={13} /> : <ChevronLeft size={13} />}
-              </button>
-            )}
-          </div>
         </div>
 
-        <nav style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }} className={`flex-1 py-3 overflow-y-auto [&::-webkit-scrollbar]:hidden ${collapsed ? 'px-1.5 space-y-1' : 'px-0 space-y-2.5'}`}>
-          <div>
+        {/* onClick: a quiet tick when a nav link is activated, only if the viewer turned
+            interface sounds on (shell/shellSound.js). Presentation only - never blocks the link. */}
+        <nav aria-label='Main navigation'
+          onClick={e => { if (e.target.closest?.('a[href]')) navClick(); }}
+          style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+          className={`flex-1 py-2 overflow-y-auto overflow-x-hidden [&::-webkit-scrollbar]:hidden ${collapsed ? 'px-1.5 space-y-1' : 'px-0 space-y-1'}`}>
+          <div className={collapsed ? 'space-y-1' : 'space-y-px'}>
             {groups[0].items.filter(item => !item.perm || hp(item.perm)).map(item => (
               <NavItem key={item.to} {...item} hasPermission={hp} collapsed={collapsed} />
             ))}
@@ -797,43 +803,44 @@ export default function Sidebar({ onClose, collapsed = false, onToggle, width })
           <SidebarGroupList groups={groups.slice(1)} hasPermission={hp} collapsed={collapsed} />
         </nav>
 
+        {/* Profile card: who is signed in, change password, sign out. */}
         {user && !collapsed && (
-          <div className='px-3 py-3 border-t border-line space-y-1.5'>
-            <div className='flex items-center gap-2 px-1'>
-              <div className='w-7 h-7 rounded-full bg-blue-600/20 border border-blue-500/30 flex items-center justify-center shrink-0'>
-                <User size={13} className='text-blue-600 dark:text-blue-400' />
-              </div>
-              <div className='min-w-0 flex-1'>
-                <p className='text-[11px] font-medium text-content-body truncate'>{user.full_name || user.username}</p>
-                <p className='text-[9px] text-content-secondary truncate'>{user.username}</p>
+          <div className='shrink-0 px-4 pt-3 pb-2 border-t border-line'>
+            <div className='flex items-center gap-2.5'>
+              <span className='ck-avatar' aria-hidden='true'>{initials(user.full_name || user.username)}</span>
+              <div className='min-w-0 flex-1 leading-tight'>
+                <p className='ck-person truncate'>{user.full_name || user.username}</p>
+                <p className='ck-person-sub truncate'>@{user.username}</p>
               </div>
             </div>
-            <button onClick={() => setShowChangePw(true)} className='w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] text-content-secondary hover:text-content hover:bg-raised transition-all duration-150'>
-              <KeyRound size={11} className='shrink-0' />
-              <span>Change password</span>
-            </button>
-            <button onClick={logout} className='w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] text-slate-600 hover:text-red-600 hover:bg-red-50 dark:text-slate-500 dark:hover:text-red-400 dark:hover:bg-red-500/10 transition-all duration-150'>
-              <LogOut size={11} className='shrink-0' />
-              <span>Sign out</span>
-            </button>
+            <div className='mt-2 flex items-center gap-4 pl-[42px]'>
+              <button type='button' onClick={() => setShowChangePw(true)} className='ck-link' title='Change password'>
+                Password
+              </button>
+              <button type='button' onClick={logout} className='ck-link is-danger' title='Sign out'>
+                Sign out
+              </button>
+            </div>
           </div>
         )}
         {user && collapsed && (
-          <div className='px-1.5 py-2 border-t border-line flex flex-col items-center gap-1.5'>
-            <div className='w-7 h-7 rounded-full bg-blue-600/20 border border-blue-500/30 flex items-center justify-center' title={user.full_name || user.username}>
-              <User size={13} className='text-blue-600 dark:text-blue-400' />
-            </div>
-            <button onClick={logout} title='Sign out'
-              className='p-1.5 text-slate-600 hover:text-red-600 hover:bg-red-50 dark:text-slate-500 dark:hover:text-red-400 dark:hover:bg-red-500/10 rounded-lg transition'>
-              <LogOut size={12} />
-            </button>
+          <div className='shrink-0 px-1.5 py-2.5 border-t border-line flex flex-col items-center gap-1.5'>
+            <Tooltip content={user.full_name || user.username} placement='right'>
+              <span className='ck-avatar ck-avatar--sm' aria-label={user.full_name || user.username}>
+                {initials(user.full_name || user.username)}
+              </span>
+            </Tooltip>
+            <Tooltip content='Sign out' placement='right'>
+              <button type='button' onClick={logout} aria-label='Sign out' className='ck-ctl hover:!text-brand'>
+                <Power size={13} strokeWidth={1.75} />
+              </button>
+            </Tooltip>
           </div>
         )}
         {showChangePw && <ChangePasswordModal onClose={() => setShowChangePw(false)} />}
         {!collapsed && (
-          <div className='px-4 py-2 border-t border-line flex items-center justify-between'>
-            <span className='text-[9.5px] text-content-secondary font-mono'>v1.0.0</span>
-            <div className='w-1.5 h-1.5 rounded-full bg-emerald-500 shadow-sm shadow-emerald-500/50' title='Services online' />
+          <div className='shrink-0 px-4 pb-2.5'>
+            <span className='ck-foot'>V2 Retail Ltd. · v1.0.0</span>
           </div>
         )}
       </aside>

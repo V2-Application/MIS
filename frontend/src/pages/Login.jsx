@@ -1,11 +1,21 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/useAuth';
-import { Eye, EyeOff, Lock, User, Mail, CheckCircle2, ArrowLeft } from 'lucide-react';
+import { Eye, EyeOff, Lock, User, Mail, CheckCircle2, ArrowRight } from 'lucide-react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
 import { forgotPassword } from '../services/api';
-import v2Logo from '../assets/v2-logo.png';
+import * as sfx from '../lib/sfx';
+import { useMotionPrefs } from '../lib/motionPrefs';
+import ThemeToggle from '../components/hud/ThemeToggle';
+import BrandPanel from '../components/landing/BrandPanel';
+import useIntro from '../components/landing/useIntro';
+import { CardHeader, ErrorNote, Field, Spinner, INPUT, PRIMARY, LINK, ICON_BTN } from '../components/landing/SignInFrame';
+import '../components/landing/signin.css';
+
+/* Sign-in - the V2 Retail "editorial fashion landing" (30-Nov-2026): a lookbook brand panel
+   (components/landing/BrandPanel) beside a clean sign-in card. Presentation only: the state,
+   handlers, API calls, errors, redirects and toasts below are unchanged. */
 
 const authApi = axios.create({ baseURL: '/api/auth', withCredentials: true });
 
@@ -31,7 +41,10 @@ export default function Login() {
   const [fpSent,         setFpSent]         = useState(false);
   const [fpMaskedEmail,  setFpMaskedEmail]  = useState('');
 
-  const { login, refresh, user, token } = useAuth();
+  const { login: authLogin, refresh, user, token } = useAuth();
+  // Presentation only: the same login() call, plus one soft chime once it resolves (silent
+  // unless sound is on - lib/sfx).
+  const login = async (u, p) => { const r = await authLogin(u, p); sfx.chime(); return r; };
   const navigate = useNavigate();
   const location = useLocation();
   const rawFrom = location.state?.from?.pathname;
@@ -92,207 +105,195 @@ export default function Login() {
     }
   };
 
-  return (
-    <div className="relative min-h-screen bg-base flex items-center justify-center p-4 overflow-hidden">
-      {/* Ambient brand wash — pure CSS, derived from tokens so it reads correctly
-          in both themes without a second hardcoded palette. */}
-      <div aria-hidden="true" className="pointer-events-none absolute inset-0
-        bg-[radial-gradient(60rem_40rem_at_50%_-10%,rgb(var(--c-brand)/0.16),transparent_70%),radial-gradient(40rem_30rem_at_90%_110%,rgb(var(--c-accent)/0.10),transparent_70%)]" />
-      <div className="relative w-full max-w-sm">
+  // ── Presentation: opening reveal + chime (no effect on the sign-in logic) ──
+  const { motionOK } = useMotionPrefs();
+  const intro = useIntro(motionOK);
+  const userRef = useRef(null);
 
-        {/* Logo */}
-        <div className="text-center mb-6">
-          <div className="inline-flex items-center justify-center bg-white rounded-xl px-5 py-2.5 shadow-lg mb-4">
-            <img src={v2Logo} alt="V2 Retail" className="h-8 w-auto object-contain" />
-          </div>
-          <h1 className="text-2xl font-bold text-brand tracking-tight mt-1">MIS Reporting System</h1>
+  useEffect(() => sfx.armUnlock(), []);                      // sound only after a gesture
+
+  // When the opening reveal hands over, put focus in the username field - unless the
+  // viewer already clicked into a field during it.
+  useEffect(() => {
+    if (!intro.playing && intro.shown && document.activeElement === document.body) {
+      userRef.current?.focus({ preventScroll: true });
+    }
+  }, [intro.playing, intro.shown]);
+
+  const view = forgotPw ? (fpSent ? 'fp-sent' : 'fp') : mustChange ? 'change' : 'signin';
+
+  return (
+    <div className={`si-root min-h-screen bg-base lg:grid lg:grid-cols-[minmax(0,58fr)_minmax(0,42fr)] ${intro.playing ? 'si-intro' : ''}`}>
+      <div className="hidden lg:sticky lg:top-0 lg:block lg:h-screen"><BrandPanel /></div>
+      <div className="lg:hidden"><BrandPanel compact /></div>
+
+      <main className="relative flex flex-col items-center justify-center px-5 pb-10 pt-8 sm:px-10 lg:min-h-screen lg:py-16">
+        <div className="absolute right-5 top-5 sm:right-8 sm:top-7">
+          <ThemeToggle />
         </div>
 
-        <div className="bg-card border border-line rounded-xl p-6 shadow-xl">
+        <div className="si-in-card mt-10 w-full max-w-[420px] lg:mt-0">
+          <div className="si-card rounded-xl px-6 py-8 sm:px-10 sm:py-11">
+            {/* MFA-ready: an OTP step slots in as one more view in this chain (e.g. a
+                `mfaPending ? <CardHeader kicker="Step 2" title="Verify code" /> + OTP form`
+                branch between the sign-in and change-password views). CardHeader, ErrorNote,
+                Field and the INPUT / PRIMARY classes are shared, so it only needs its form body. */}
+            <div key={view} className="si-view">
 
-          {/* ── Forgot Password Panel ── */}
-          {forgotPw ? (
-            <>
-              <div className="flex items-center gap-2 mb-4">
-                <button type="button" onClick={() => { setForgotPw(false); setFpSent(false); setFpError(''); setFpUsername(''); setFpMaskedEmail(''); }}
-                  className="p-1 text-content-muted hover:text-content rounded transition">
-                  <ArrowLeft size={14} />
-                </button>
-                <h2 className="text-sm font-semibold text-content">Reset Password</h2>
-              </div>
-
-              {fpSent ? (
-                /* ── Success state ── */
-                <div className="flex flex-col items-center text-center gap-3 py-4">
-                  <div className="w-10 h-10 rounded-full bg-success/15 border border-success/30 flex items-center justify-center">
-                    <CheckCircle2 size={18} className="text-success" />
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold text-content">Check your email</p>
-                    <p className="text-[11px] text-content-secondary mt-1 leading-relaxed">
-                      A password reset link has been sent to{' '}
-                      <span className="text-content font-medium">{fpMaskedEmail || 'your registered email address'}</span>.
-                      It expires in 1 hour.
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => { setForgotPw(false); setFpSent(false); setFpUsername(''); setFpMaskedEmail(''); }}
-                    className="mt-1 w-full py-2 px-4 rounded-lg text-xs font-medium bg-brand hover:bg-brand-hover text-white transition-colors">
-                    Back to sign in
-                  </button>
-                </div>
-              ) : (
-                /* ── Form state ── */
+              {/* ── Forgot Password Panel ── */}
+              {forgotPw ? (
                 <>
-                  <p className="text-[11px] text-content-secondary mb-4 leading-relaxed">
-                    Enter your username or email. We'll send a reset link to your registered email address.
-                  </p>
-                  {fpError && (
-                    <div className="mb-3 px-3 py-2 bg-danger/10 border border-danger/25 rounded-lg text-danger text-xs">
-                      {fpError}
-                    </div>
-                  )}
-                  <form onSubmit={async (e) => {
-                    e.preventDefault();
-                    const id = fpUsername.trim();
-                    setFpError('');
-                    // Cheap checks first — a malformed address should not cost a round trip.
-                    // An UNKNOWN account is the server's call (it owns the user table) and
-                    // comes back as a 404 that lands in fpError below; no mail is sent.
-                    if (!id) return setFpError('Enter your username or email address.');
-                    if (id.includes('@') && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(id)) {
-                      return setFpError('Enter a valid email address (e.g. name@company.com).');
-                    }
-                    setFpLoading(true);
-                    try {
-                      const { data } = await forgotPassword(id);
-                      setFpMaskedEmail(data?.email || '');
-                      setFpSent(true);
-                    } catch (err) {
-                      setFpError(err.response?.data?.error || 'Failed to send reset email. Please try again.');
-                    } finally {
-                      setFpLoading(false);
-                    }
-                  }} className="space-y-3">
-                    <div>
-                      <label className="block text-[10.5px] font-medium text-content-secondary mb-1">Username or Email</label>
-                      <div className="relative">
-                        <Mail size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-content-muted" />
-                        <input type="text" required autoComplete="username"
-                          className="w-full bg-subtle border border-line rounded-lg pl-8 pr-3 py-2 text-xs text-content placeholder:text-content-muted focus:outline-none focus:border-brand focus:ring-1 focus:ring-brand/30 transition"
-                          placeholder="Enter username or email"
-                          value={fpUsername} onChange={e => setFpUsername(e.target.value)} />
+                  <CardHeader kicker="Reset password" title="Forgotten it?"
+                    onBack={() => { setForgotPw(false); setFpSent(false); setFpError(''); setFpUsername(''); setFpMaskedEmail(''); }} />
+
+                  {fpSent ? (
+                    /* ── Success state ── */
+                    <div className="flex flex-col items-center gap-4 py-2 text-center">
+                      <div className="flex h-12 w-12 items-center justify-center rounded-full border border-success/40 bg-success/10">
+                        <CheckCircle2 size={22} className="text-success" />
                       </div>
+                      <div>
+                        <p className="font-hud text-sm font-semibold uppercase tracking-[0.18em] text-content">Check your email</p>
+                        <p className="mt-2 text-sm leading-relaxed text-content-secondary">
+                          A password reset link has been sent to{' '}
+                          <span className="font-medium text-content">{fpMaskedEmail || 'your registered email address'}</span>.
+                          It expires in 1 hour.
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => { setForgotPw(false); setFpSent(false); setFpUsername(''); setFpMaskedEmail(''); }}
+                        className={`${PRIMARY} mt-3`}>
+                        Back to sign in
+                      </button>
                     </div>
-                    <button type="submit" disabled={fpLoading}
-                      className="w-full bg-brand hover:bg-brand-hover disabled:opacity-60 disabled:cursor-not-allowed text-white font-medium py-2 px-4 rounded-lg text-xs transition-colors">
-                      {fpLoading ? 'Sending…' : 'Send Reset Link'}
+                  ) : (
+                    /* ── Form state ── */
+                    <>
+                      <p className="-mt-3 mb-6 text-sm leading-relaxed text-content-secondary">
+                        Enter your username or email. We'll send a reset link to your registered email address.
+                      </p>
+                      {fpError && <ErrorNote>{fpError}</ErrorNote>}
+                      <form onSubmit={async (e) => {
+                        e.preventDefault();
+                        const id = fpUsername.trim();
+                        setFpError('');
+                        // Cheap checks first — a malformed address should not cost a round trip.
+                        // An UNKNOWN account is the server's call (it owns the user table) and
+                        // comes back as a 404 that lands in fpError below; no mail is sent.
+                        if (!id) return setFpError('Enter your username or email address.');
+                        if (id.includes('@') && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(id)) {
+                          return setFpError('Enter a valid email address (e.g. name@company.com).');
+                        }
+                        setFpLoading(true);
+                        try {
+                          const { data } = await forgotPassword(id);
+                          setFpMaskedEmail(data?.email || '');
+                          setFpSent(true);
+                        } catch (err) {
+                          setFpError(err.response?.data?.error || 'Failed to send reset email. Please try again.');
+                        } finally {
+                          setFpLoading(false);
+                        }
+                      }} className="space-y-7">
+                        <Field id="lp-fp-user" label="Username or Email" icon={Mail}>
+                          <input id="lp-fp-user" type="text" required autoComplete="username"
+                            className={INPUT}
+                            placeholder="Enter username or email"
+                            value={fpUsername} onChange={e => setFpUsername(e.target.value)} />
+                        </Field>
+                        <button type="submit" disabled={fpLoading} aria-busy={fpLoading} className={PRIMARY}>
+                          {fpLoading ? <><Spinner /> Sending…</> : <>Send Reset Link <ArrowRight size={16} className="si-arrow" aria-hidden="true" /></>}
+                        </button>
+                      </form>
+                    </>
+                  )}
+                </>
+
+              /* ── Force Change Password Panel ── */
+              ) : mustChange ? (
+                <>
+                  <CardHeader kicker="One more step" title="Set a new password">
+                    Your password must be changed before you can continue.
+                  </CardHeader>
+                  {error && <ErrorNote>{error}</ErrorNote>}
+                  <form onSubmit={handleChangePassword} className="space-y-7">
+                    <Field id="lp-new-pw" label="New Password" icon={Lock}>
+                      <input id="lp-new-pw" type={showNewPw ? 'text' : 'password'} required minLength={8}
+                        className={`${INPUT} pr-10`}
+                        placeholder="Min 8 chars, 1 uppercase, 1 number"
+                        value={newPassword} onChange={e => setNewPassword(e.target.value)} />
+                      <button type="button" className={ICON_BTN}
+                        aria-label={showNewPw ? 'Hide password' : 'Show password'} aria-pressed={showNewPw}
+                        onClick={() => setShowNewPw(v => !v)}>
+                        {showNewPw ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                    </Field>
+                    <Field id="lp-new-pw2" label="Confirm Password" icon={Lock}>
+                      <input id="lp-new-pw2" type="password" required
+                        className={INPUT}
+                        placeholder="Repeat new password"
+                        value={newPassword2} onChange={e => setNewPassword2(e.target.value)} />
+                    </Field>
+                    <button type="submit" disabled={changingPw} aria-busy={changingPw} className={PRIMARY}>
+                      {changingPw ? <><Spinner /> Saving…</> : <>Set New Password <ArrowRight size={16} className="si-arrow" aria-hidden="true" /></>}
                     </button>
                   </form>
                 </>
-              )}
-            </>
 
-          /* ── Force Change Password Panel ── */
-          ) : mustChange ? (
-            <>
-              <h2 className="text-sm font-semibold text-content mb-1">Change Your Password</h2>
-              <p className="text-[11px] text-content-secondary mb-4">Your password must be changed before you can continue.</p>
-              {error && (
-                <div className="mb-3 px-3 py-2 bg-danger/10 border border-danger/25 rounded-lg text-danger text-xs">
-                  {error}
-                </div>
+              /* ── Normal Sign In Panel ── */
+              ) : (
+                <>
+                  <CardHeader kicker="Sign in" title="Welcome back.">
+                    Your stores, your season – all in one place.
+                  </CardHeader>
+                  {error && <ErrorNote>{error}</ErrorNote>}
+                  <form id="lp-signin" onSubmit={handleLogin} className="space-y-7">
+                    <Field id="lp-user" label="Username" icon={User}>
+                      <input
+                        id="lp-user" ref={userRef}
+                        type="text" autoComplete="username" required
+                        className={INPUT}
+                        placeholder="Enter username"
+                        value={username} onChange={e => setUsername(e.target.value)} />
+                    </Field>
+                    <Field id="lp-pw" label="Password" icon={Lock}>
+                      <input
+                        id="lp-pw"
+                        type={showPw ? 'text' : 'password'} autoComplete="current-password" required
+                        className={`${INPUT} pr-10`}
+                        placeholder="Enter password"
+                        value={password} onChange={e => setPassword(e.target.value)} />
+                      <button type="button" className={ICON_BTN}
+                        aria-label={showPw ? 'Hide password' : 'Show password'} aria-pressed={showPw}
+                        onClick={() => setShowPw(v => !v)}>
+                        {showPw ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                    </Field>
+                    <div className="pt-1">
+                      <button type="submit" disabled={loading} aria-busy={loading} className={PRIMARY}>
+                        {loading
+                          ? <><Spinner /> Signing in…</>
+                          : <>Sign in <ArrowRight size={16} className="si-arrow" aria-hidden="true" /></>}
+                      </button>
+                    </div>
+                    <div className="text-center">
+                      <button type="button"
+                        onClick={() => { setForgotPw(true); setError(''); }}
+                        className={LINK}>
+                        Forgot password?
+                      </button>
+                    </div>
+                  </form>
+                </>
               )}
-              <form onSubmit={handleChangePassword} className="space-y-3">
-                <div>
-                  <label className="block text-[10.5px] font-medium text-content-secondary mb-1">New Password</label>
-                  <div className="relative">
-                    <Lock size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-content-muted" />
-                    <input type={showNewPw ? 'text' : 'password'} required minLength={8}
-                      className="w-full bg-subtle border border-line rounded-lg pl-8 pr-8 py-2 text-xs text-content placeholder:text-content-muted focus:outline-none focus:border-brand focus:ring-1 focus:ring-brand/30 transition"
-                      placeholder="Min 8 chars, 1 uppercase, 1 number"
-                      value={newPassword} onChange={e => setNewPassword(e.target.value)} />
-                    <button type="button" tabIndex={-1}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-content-muted hover:text-content transition"
-                      onClick={() => setShowNewPw(v => !v)}>
-                      {showNewPw ? <EyeOff size={13} /> : <Eye size={13} />}
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-[10.5px] font-medium text-content-secondary mb-1">Confirm Password</label>
-                  <div className="relative">
-                    <Lock size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-content-muted" />
-                    <input type="password" required
-                      className="w-full bg-subtle border border-line rounded-lg pl-8 pr-3 py-2 text-xs text-content placeholder:text-content-muted focus:outline-none focus:border-brand focus:ring-1 focus:ring-brand/30 transition"
-                      placeholder="Repeat new password"
-                      value={newPassword2} onChange={e => setNewPassword2(e.target.value)} />
-                  </div>
-                </div>
-                <button type="submit" disabled={changingPw}
-                  className="w-full mt-1 bg-brand hover:bg-brand-hover disabled:opacity-60 disabled:cursor-not-allowed text-white font-medium py-2 px-4 rounded-lg text-xs transition-colors">
-                  {changingPw ? 'Saving…' : 'Set New Password'}
-                </button>
-              </form>
-            </>
+            </div>
+          </div>
 
-          /* ── Normal Sign In Panel ── */
-          ) : (
-            <>
-              <h2 className="text-sm font-semibold text-content mb-4">Sign in</h2>
-              {error && (
-                <div className="mb-3 px-3 py-2 bg-danger/10 border border-danger/25 rounded-lg text-danger text-xs">
-                  {error}
-                </div>
-              )}
-              <form onSubmit={handleLogin} className="space-y-3">
-                <div>
-                  <label className="block text-[10.5px] font-medium text-content-secondary mb-1">Username</label>
-                  <div className="relative">
-                    <User size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-content-muted" />
-                    <input
-                      type="text" autoComplete="username" required
-                      className="w-full bg-subtle border border-line rounded-lg pl-8 pr-3 py-2 text-xs text-content placeholder:text-content-muted focus:outline-none focus:border-brand focus:ring-1 focus:ring-brand/30 transition"
-                      placeholder="Enter username"
-                      value={username} onChange={e => setUsername(e.target.value)} />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-[10.5px] font-medium text-content-secondary mb-1">Password</label>
-                  <div className="relative">
-                    <Lock size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-content-muted" />
-                    <input
-                      type={showPw ? 'text' : 'password'} autoComplete="current-password" required
-                      className="w-full bg-subtle border border-line rounded-lg pl-8 pr-8 py-2 text-xs text-content placeholder:text-content-muted focus:outline-none focus:border-brand focus:ring-1 focus:ring-brand/30 transition"
-                      placeholder="Enter password"
-                      value={password} onChange={e => setPassword(e.target.value)} />
-                    <button type="button" tabIndex={-1}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-content-muted hover:text-content transition"
-                      onClick={() => setShowPw(v => !v)}>
-                      {showPw ? <EyeOff size={13} /> : <Eye size={13} />}
-                    </button>
-                  </div>
-                </div>
-                <button type="submit" disabled={loading}
-                  className="w-full mt-1 bg-brand hover:bg-brand-hover disabled:opacity-60 disabled:cursor-not-allowed text-white font-medium py-2 px-4 rounded-lg text-xs transition-colors">
-                  {loading ? 'Signing in…' : 'Sign in'}
-                </button>
-                <div className="text-center pt-1">
-                  <button type="button"
-                    onClick={() => { setForgotPw(true); setError(''); }}
-                    className="text-[11px] text-content-secondary hover:text-brand transition-colors">
-                    Forgot password?
-                  </button>
-                </div>
-              </form>
-            </>
-          )}
+          <p className="mt-8 text-center font-hud text-[11px] font-medium uppercase tracking-[0.28em] text-content-muted">
+            V2 Retail Ltd. · Internal use only
+          </p>
         </div>
-
-        <p className="text-center text-xs text-content-muted mt-6">
-          Internal use only · MIS Team
-        </p>
-      </div>
+      </main>
     </div>
   );
 }

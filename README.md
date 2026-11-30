@@ -4,16 +4,21 @@ The MIS reporting module, split out of the Sale Plan application (`E:\AKASH\SALE
 Planning stays in Sale Plan; both apps keep **Admin** (users / roles) and the **Dump Scheduler**.
 
 ```
-frontend (5174) ──► api-gateway (3100) ──► mis-service (3101) ──► Snowflake (V2RETAIL, APP_AUTH, APP_OPS)
-                                                      └──► ml-engine (8188, localhost only)
+frontend (5174) ──► mis-service (3101) ──► Snowflake (V2RETAIL, APP_AUTH, APP_OPS)
+                          └──► ml-engine (8188, localhost only — started by mis-service)
 ```
 
-| Service      | Port | Sale Plan equivalent        |
-|--------------|------|-----------------------------|
-| frontend     | 5174 | 5173                        |
-| api-gateway  | 3100 | 3000                        |
-| mis-service  | 3101 | planning-service 3001       |
-| ml-engine    | 8188 | 8088                        |
+Two things to run: **frontend** and **mis-service**. There is no api-gateway (removed 30-Nov-2026);
+Vite proxies `/api` straight to mis-service. mis-service starts the Python ml-engine itself, hidden
+(`mis-service/src/mlEngineLauncher.js`), reuses one that is already running, and stops it on Ctrl+C.
+The engine survives nodemon restarts. Engine log: `ml-engine/logs/uvicorn.err.log`.
+Set `ML_ENGINE_AUTOSTART=0` in `mis-service/.env` to run the engine yourself instead.
+
+| Service      | Port | Sale Plan equivalent          |
+|--------------|------|-------------------------------|
+| frontend     | 5174 | 5173                          |
+| mis-service  | 3101 | planning-service 3001         |
+| ml-engine    | 8188 | 8088 (auto-started, internal) |
 
 Node 22 (not 26 — it breaks the SQL login), Python 3.12.
 
@@ -36,14 +41,31 @@ Node 22 (not 26 — it breaks the SQL login), Python 3.12.
   mis_health_check, mis_var_po_load, mis_month_stock_load, mis_cc_rebuild, bin_wise, day_trend, tna,
   var_po_pend, var_po_report, scm_report, alloc_gap, stmj_gap`. Planning owns the rest.
 
-## Start (each in its own window)
+## Start (two windows)
 
 ```powershell
-cd E:\AKASH\MIS_APPLICATION\ml-engine;   .\venv\Scripts\python -m uvicorn app.main:app --port 8188
+# Production (what users and Cloudflare should hit)
+cd E:\AKASH\MIS_APPLICATION\mis-service; npm start          # also starts ml-engine
+cd E:\AKASH\MIS_APPLICATION\frontend;    npm run serve      # vite build + vite preview on :5174
+
+# Development
 cd E:\AKASH\MIS_APPLICATION\mis-service; npm run dev
-cd E:\AKASH\MIS_APPLICATION\api-gateway; npm run dev
-cd E:\AKASH\MIS_APPLICATION\frontend;    npm run dev        # or: npm run build; npm run preview
+cd E:\AKASH\MIS_APPLICATION\frontend;    npm run dev
 ```
+
+**Never serve production with `npm run dev`.** It ships React's dev build, unminified, one request
+per source file with no caching: Lighthouse mobile 55 (LCP 25 s) against 98 for `npm run serve`,
+and the Vite dev server carries dev-only CVEs. `npm run serve` also sends the CSP / security headers.
+
+## Tests
+
+```powershell
+cd E:\AKASH\MIS_APPLICATION\mis-service; npm test                 # unit (no server, no DB)
+cd E:\AKASH\MIS_APPLICATION\mis-service; npm run test:smoke       # live, read-only; service must be running
+cd E:\AKASH\MIS_APPLICATION\ml-engine;   .\venv\Scripts\python -m unittest discover -s tests -v
+```
+
+After editing Python in `ml-engine`, restart the engine: Ctrl+C mis-service and start it again.
 
 ## MIS stays in Sale Plan too (decision 30-Nov-2026)
 

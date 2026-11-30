@@ -1,6 +1,7 @@
 import React, { useRef, useEffect } from 'react';
 import * as THREE from 'three';
 import { useTheme } from '../contexts/useTheme';
+import { useMotionPrefs } from '../lib/motionPrefs';
 
 /**
  * Ambient animated particle field rendered ONLY in dark mode.
@@ -9,10 +10,12 @@ import { useTheme } from '../contexts/useTheme';
  */
 export default function ThreeBackground() {
   const { theme } = useTheme();
+  const { perf } = useMotionPrefs();
   const mountRef = useRef(null);
 
   useEffect(() => {
     if (theme !== 'dark') return;          // only run the WebGL loop in dark mode
+    if (perf) return;                      // Performance mode: no WebGL loop at all
     // A continuous WebGL loop behind virtualised grids is a real cost, and this is
     // pure decoration — so honour a reduced-motion preference and skip it entirely
     // on touch-sized screens, where it buys nothing and drains battery.
@@ -138,7 +141,7 @@ export default function ThreeBackground() {
       renderer.dispose();
       if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
     };
-  }, [theme]);
+  }, [theme, perf]);
 
   if (theme !== 'dark') return null;
 

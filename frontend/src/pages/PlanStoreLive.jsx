@@ -15,7 +15,7 @@ import { planStoreLiveApi as A } from '../services/akashApi';
 
 /* Columns picker groups: one per live plan (19-Oct-2026) */
 const pslGroup = h => (/^SALE_BGT_/.test(h) ? 'Sale (Month Plan Live)'
-  : h === 'GANDOLA' || h === 'DISPLAY' || h === 'DISPLAY_V' ? 'Fixture Core'
+  : h === 'GANDOLA' || h === 'DISPLAY' || h === 'DISPLAY_V' || h === 'ST_MODEL_FIX' ? 'Store BGT Fix'
     : h === 'TRANSFER_QTY' ? 'Transfer In'
       : h === 'PURCHASE_QTY' ? 'Purchase'
         : /^AUTO_FIX_/.test(h) ? 'Auto fix (Auto Sale Live)'

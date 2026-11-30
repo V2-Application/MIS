@@ -13,7 +13,7 @@ const db = require('../db/authStore');
 const { T } = db;
 const { requireAuth, JWT_SECRET } = require('../middleware/auth');
 // One implementation of "is this origin us?", shared with the CORS layer in src/index.js.
-const { normalizeOrigin, isOwnOrigin } = require('../config/appOrigins');
+const { normalizeOrigin, isResetLinkOrigin } = require('../config/appOrigins');
 
 const router = express.Router();
 
@@ -135,10 +135,23 @@ async function issueTokens(user, permissions, ip, ua, roles) {
   return { accessToken, refreshToken: rtCookieValue(rawRefresh) };
 }
 
+/* Did the browser reach us over https? The refresh cookie is marked Secure when it did (VAPT,
+   30-Nov-2026) - before, only NODE_ENV=production did that, and .env never sets it, so the cookie
+   went out without Secure even through Cloudflare. Cloudflare / a TLS proxy sets X-Forwarded-Proto.
+   Plain-http LAN access keeps a non-Secure cookie: a Secure one is never sent back over http, and
+   /refresh would stop working there. */
+function isHttpsRequest(req) {
+  if (!req) return false;
+  if (req.secure) return true;
+  const xfp = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  if (xfp === 'https') return true;
+  return /^https:\/\//i.test(String(req.headers.origin || ''));
+}
+
 function setRefreshCookie(res, token) {
   res.cookie(RT_COOKIE, token, {
     httpOnly: true,
-    secure:   process.env.NODE_ENV === 'production',
+    secure:   process.env.NODE_ENV === 'production' || isHttpsRequest(res.req),   // see isHttpsRequest
     sameSite: 'lax',
     maxAge:   REFRESH_EXPIRY_MS,
     path:     '/api/auth',
@@ -187,9 +200,9 @@ function trustedResetHosts(req) {
   String(process.env.APP_URL_ALLOWED_HOSTS || '').split(',').forEach(add);
   String(process.env.ALLOWED_ORIGINS || '').split(',').forEach(add);
   add(process.env.APP_URL);
-  add(req.headers['x-forwarded-host']);
-  add(req.headers['host']);
-  add(req.hostname);
+  /* NOT the request's own Host / X-Forwarded-Host / hostname any more (VAPT, 30-Nov-2026): they
+     are whatever the caller typed, so trusting them let a forged request vouch for its own
+     attacker-controlled host. The env lists above are the deployment's statement of its hosts. */
   return set;
 }
 
@@ -227,14 +240,16 @@ function resolveAppOrigin(req) {
        not the hostname one - a public company host must be https here, because the thing being
        protected is a link that travels by email. `trusted` (this deployment's own host + the env
        lists) stays as the way to vouch for a host outside both. */
-    if (isOwnOrigin(n.origin) || trusted.has(n.hostname)) return n.origin;
+    // isResetLinkOrigin, not isOwnOrigin: a private origin must be THIS machine, not any LAN host.
+    if (isResetLinkOrigin(n.origin) || trusted.has(n.hostname)) return n.origin;
     console.warn(`[forgot-password] ignoring untrusted origin "${n.origin}" — it is not under a company domain (COMPANY_DOMAINS); add "${n.hostname}" to APP_URL_ALLOWED_HOSTS to allow it anyway`);
   }
   const fromEnv = normalizeOrigin(process.env.APP_URL);
   if (fromEnv) return fromEnv.origin;
-  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
-  const host  = req.headers['x-forwarded-host']  || req.headers['host'] || req.hostname;
-  return `${proto}://${host}`;
+  // Last resort: the Host header, but only when it passes the same test; never X-Forwarded-Host.
+  const viaHost = normalizeOrigin(`${req.protocol || 'http'}://${req.headers['host'] || ''}`);
+  if (viaHost && (isResetLinkOrigin(viaHost.origin) || trusted.has(viaHost.hostname))) return viaHost.origin;
+  return 'http://localhost:5174';
 }
 
 /** ni****@v2kart.com — enough for the owner to recognise, not enough to harvest. */
@@ -470,7 +485,7 @@ router.post('/refresh', asyncHandler(async (req, res) => {
 
   res.cookie(RT_COOKIE, cookie, {
     httpOnly: true,
-    secure:   process.env.NODE_ENV === 'production',
+    secure:   process.env.NODE_ENV === 'production' || isHttpsRequest(res.req),   // see isHttpsRequest
     sameSite: 'lax',
     maxAge:   remainingMs,
     path:     '/api/auth',
@@ -580,7 +595,8 @@ router.post('/forgot-password', asyncHandler(async (req, res) => {
   } catch (dbErr) {
     console.error('[forgot-password] account lookup failed:', dbErr);
     return res.status(503).json({
-      error: `Could not reach the account database - please try again. (${dbErr.message})`,
+      // The driver's text stays in the server log only (VAPT: no internal error detail to clients).
+      error: 'Could not reach the account database - please try again.',
     });
   }
 

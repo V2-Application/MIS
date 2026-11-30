@@ -593,9 +593,12 @@ LIVE_STATE_TBL = "V2RETAIL.AKS_OPS.PLAN_STORE_LIVE_STATE"
 # The view's own names (db-scripts/506), in its own order. Raw units - pieces and rupees.
 # AUTO_FIX_L7D / _MTD / _L30D: Auto Sale Live AUTO FIX per reference block (db-scripts/553, 17-Nov-2026,
 # asked for the V2Pulse MRST = ST-MJ Explorer, which reads the st-mj report).
-# DISPLAY_V: DISPLAY x sale budget ASP (SALE_BGT_V / SALE_BGT_Q), db-scripts/554, 18-Nov-2026.
 # SALE_V_RXL_CAP / SALE_Q_RXL_CAP: Auto Sale Live RXL-cap sale (value in Rs), db-scripts/591, 26-Nov-2026.
-LIVE_MEASURES = ["SALE_BGT_Q", "SALE_BGT_V", "GANDOLA", "DISPLAY", "DISPLAY_V", "TRANSFER_QTY", "PURCHASE_QTY",
+# GANDOLA / DISPLAY / DISPLAY_V / ST_MODEL_FIX: Master Data > Store BGT Fix (AKS_SILVER.SLV_STORE_BGT_FIX
+# BGT_FIX / BGT_DISP_Q / BGT_DISP_V / ST_MODEL_FIX) since db-scripts/594, 30-Nov-2026 - blank for the
+# months that table does not hold (was Fixture Core / Fix Override, DISPLAY_V = DISPLAY x budget ASP).
+LIVE_MEASURES = ["SALE_BGT_Q", "SALE_BGT_V", "GANDOLA", "DISPLAY", "DISPLAY_V", "ST_MODEL_FIX",
+                 "TRANSFER_QTY", "PURCHASE_QTY",
                  "AUTO_FIX_L7D", "AUTO_FIX_MTD", "AUTO_FIX_L30D", "SALE_V_RXL_CAP", "SALE_Q_RXL_CAP"]
 LIVE_AUTO = {"ALL": "All months in the view", "FWD": "Current month onwards"}
 LIVE_OWN_DIMS = {"ST_CD": "ST_CD", "MAJ_CAT": "MAJ_CAT"}
@@ -4587,7 +4590,22 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
 # catalogue - what a report can be built from
 # ══════════════════════════════════════════════════════════════════════════════
 @router.get("/catalogue")
-def mis_catalogue():
+def mis_catalogue(refresh: int = 0):
+    """Cached (app/ttl_cache.py, AKS_META_CACHE_TTL_S): every builder open asks for it, and it
+    takes no input. refresh=1 bypasses the cache and stores the fresh answer. See
+    _mis_catalogue_body."""
+    from ..ttl_cache import CACHE, META_TTL_S, make_key
+    return CACHE.get_or_compute(make_key("sf-mis-report/catalogue"), _mis_catalogue_body, META_TTL_S,
+                                refresh=bool(refresh), cacheable=_catalogue_complete)
+
+
+def _catalogue_complete(out):
+    """Not cached when a sub-read fell back to an empty list (each logs and carries on), so a
+    transient failure is retried on the next open rather than served for the whole TTL."""
+    return bool(out.get("plants")) and bool(out.get("v2rPlants")) and bool(out.get("liveMonths"))
+
+
+def _mis_catalogue_body():
     """Everything the builder needs to render its pickers.
 
     Dimensions are grouped by where they come from, because a flat list of 160 names is unusable:
@@ -4879,6 +4897,9 @@ def mis_publish_live():
         return {"views": out}
     finally:
         conn.close()
+        # A saved definition changed: drop cached /values and /catalogue answers built on it.
+        from ..ttl_cache import CACHE as _CACHE
+        _CACHE.invalidate("sf-mis-report/")
 
 
 @router.post("/reports")
@@ -4942,6 +4963,9 @@ def mis_save(req: SaveReq):
         return {"reportId": rid, "slug": slug, "name": name, "definition": defn, **view}
     finally:
         conn.close()
+        # A saved definition changed: drop cached /values and /catalogue answers built on it.
+        from ..ttl_cache import CACHE as _CACHE
+        _CACHE.invalidate("sf-mis-report/")
 
 
 @router.delete("/reports/{report_id}")
@@ -4970,6 +4994,9 @@ def mis_delete(report_id: str, user: Optional[str] = None):
         return {"deleted": report_id, **view}
     finally:
         conn.close()
+        # A saved definition changed: drop cached /values and /catalogue answers built on it.
+        from ..ttl_cache import CACHE as _CACHE
+        _CACHE.invalidate("sf-mis-report/")
 
 
 @router.get("/defs")
@@ -5311,9 +5338,21 @@ def _mis_value_counts(cur, guard, req, defn, cols_in, scope, sel, order):
 @router.post("/values")
 async def mis_values(req: RunReq, request: Request):
     """See _mis_values_body. Async only so the disconnect can be watched while the body
-    blocks in a worker thread - see app/sf_cancel.py for why that matters."""
-    return await sf_cancel.guarded(
+    blocks in a worker thread - see app/sf_cancel.py for why that matters.
+
+    Cached on the WHOLE request body (app/ttl_cache.py, AKS_VALUES_CACHE_TTL_S); ?refresh=1
+    bypasses. Only a dict answer is stored - an error raises, a disconnect returns a 499 Response."""
+    from ..ttl_cache import CACHE, VALUES_TTL_S, is_refresh, make_key
+    key = make_key("sf-mis-report/values", req)
+    if not is_refresh(request.query_params.get("refresh")):
+        hit, val = CACHE.get(key)
+        if hit:
+            return val
+    out = await sf_cancel.guarded(
         request, lambda g: _mis_values_body(req, g), _cancel_conn, label="mis/values")
+    if isinstance(out, dict):
+        CACHE.set(key, out, VALUES_TTL_S)
+    return out
 
 
 # The value list of one dimension read straight off its MASTER - the store master or the product

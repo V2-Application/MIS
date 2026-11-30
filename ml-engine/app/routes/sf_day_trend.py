@@ -1292,6 +1292,9 @@ def month_stock_load(req: MonthLoadReq):
                          "other": n_ot, "secs": secs})
     finally:
         conn.close()
+        # The cached /params and /values answers describe what was loaded: drop them too.
+        from ..ttl_cache import CACHE
+        CACHE.invalidate("sf-day-trend/")
     _MONTH_COV["at"] = 0.0
     return {"status": "OK", "months": done}
 
@@ -1321,6 +1324,20 @@ def _month_coverage(cur):
 
 @router.get("/params")
 def trend_params(refresh: int = 0):
+    """Cached (app/ttl_cache.py, AKS_META_CACHE_TTL_S): the page asks for this on every open.
+    refresh=1 bypasses the cache and stores the fresh answer. See _trend_params_body."""
+    from ..ttl_cache import CACHE, META_TTL_S, make_key
+    return CACHE.get_or_compute(make_key("sf-day-trend/params"), _trend_params_body, META_TTL_S,
+                                refresh=bool(refresh), cacheable=_params_complete)
+
+
+def _params_complete(out):
+    """Not cached when a sub-read fell back to an empty list (it logs and carries on), so a
+    transient failure is retried on the next open rather than served for the whole TTL."""
+    return bool(out.get("stockDays")) and bool(out.get("v2rPlants")) and bool(out.get("monthCoverage"))
+
+
+def _trend_params_body():
     """What is loaded, and how thin each day is.
 
     THE PER-DAY STORE COUNT IS THE POINT, not decoration. A day column can be blank because the
@@ -1518,7 +1535,15 @@ def _combos(a, b, cols, filters, dim_conds=None, month=False, grain=None):
 
 
 @router.post("/values")
-def trend_values(req: ValuesReq):
+def trend_values(req: ValuesReq, refresh: int = 0):
+    """Cached on the WHOLE request body (app/ttl_cache.py, AKS_VALUES_CACHE_TTL_S); refresh=1
+    bypasses. See _trend_values_body."""
+    from ..ttl_cache import CACHE, VALUES_TTL_S, make_key
+    return CACHE.get_or_compute(make_key("sf-day-trend/values", req), lambda: _trend_values_body(req),
+                                VALUES_TTL_S, refresh=bool(refresh))
+
+
+def _trend_values_body(req: ValuesReq):
     """The values a filter panel offers for one dimension, within the range and the OTHER filters.
 
     NARROWED BY THE FILTERS ALREADY SET, minus this dimension's own - which is what makes the
