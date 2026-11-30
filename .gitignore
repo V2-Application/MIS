@@ -1,0 +1,14 @@
+node_modules/
+venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+logs/
+*.log
+dist/
+uploads/
+_staging/
+_pruned/
+.vite/

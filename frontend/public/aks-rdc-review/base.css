@@ -1,0 +1,37 @@
+/* RDC Category Review — the design tokens and base styles the page expects from
+   its runtime. The page's own "Desk theme" block sets the colours (--color-*,
+   --rc-*) for light and dark; this file supplies spacing, type and the loading
+   skeleton. */
+:root {
+  --font-anthropic-sans: 'Inter var', Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-anthropic-serif: Georgia, 'Times New Roman', serif;
+  --cds-gap-xs: 4px; --cds-gap-sm: 8px; --cds-gap-md: 12px; --cds-gap-lg: 16px;
+  --cds-pad-xs: 4px; --cds-pad-sm: 8px; --cds-pad-md: 12px; --cds-pad-lg: 16px;
+  --cds-radius: 6px;
+  --cds-font-size-caption: 12px; --cds-font-size-body: 14px; --cds-font-size-heading: 16px; --cds-font-size-title: 22px;
+  --cds-font-weight-medium: 500;
+  --cds-chart-grid: var(--color-border-line, #d9e0e8);
+  --cds-dur-slow: 300ms;
+  --cds-shadow-popover: 0 8px 24px rgba(15, 23, 42, .16);
+  color-scheme: light;
+}
+:root[data-theme="dark"] { color-scheme: dark; --cds-shadow-popover: 0 8px 24px rgba(0, 0, 0, .5); }
+html, body { margin: 0; }
+body { padding: 12px 16px 24px; background: var(--color-bg, #f3f5f8); color: var(--color-fg, #142031); font-family: var(--font-anthropic-sans); font-size: var(--cds-font-size-body); -webkit-font-smoothing: antialiased; }
+*, *::before, *::after { box-sizing: border-box; }
+button, input, select { font: inherit; }
+[hidden] { display: none !important; }
+
+/* loading placeholder: the page puts it on any value still waiting for its dataset */
+.dash-skeleton { color: transparent !important; border-radius: 4px; min-width: 3ch; display: inline-block;
+  background: linear-gradient(90deg, var(--rc-sunk, #eaeef3) 25%, var(--color-panel, #fff) 50%, var(--rc-sunk, #eaeef3) 75%);
+  background-size: 200% 100%; animation: dash-shimmer 1.2s linear infinite; }
+td.dash-skeleton, tr .dash-skeleton { display: table-cell; }
+@keyframes dash-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .dash-skeleton { animation: none; } }
+
+/* Refresh dashboard: portal.js wires it to the server-side refresh and shows progress in the panel */
+.rc-prog { height: 6px; border-radius: 3px; background: var(--rc-sunk, #eaeef3); overflow: hidden; max-width: 36rem; }
+.rc-prog > span { display: block; height: 100%; background: var(--rc-accent, #24508f); transition: width var(--cds-dur-slow) ease; }
+.rc-log summary { cursor: pointer; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.rc-log pre { max-height: 14rem; overflow: auto; font-size: 11px; background: var(--rc-sunk, #eaeef3); padding: 8px; border-radius: 4px; white-space: pre-wrap; }

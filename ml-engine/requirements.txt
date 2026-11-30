@@ -1,0 +1,16 @@
+fastapi
+uvicorn[standard]
+pyodbc
+pandas
+numpy
+python-dotenv
+pika
+openpyxl
+xlsxwriter
+snowflake-connector-python
+pyarrow
+pyxlsb
+# Snowflake key-pair auth (app/sf_auth.py). Already pulled in transitively by
+# snowflake-connector-python, but pinned explicitly so a resolver change cannot
+# drop it and take every scheduled job down at login.
+cryptography
