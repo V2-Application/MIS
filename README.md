@@ -45,22 +45,20 @@ cd E:\AKASH\MIS_APPLICATION\api-gateway; npm run dev
 cd E:\AKASH\MIS_APPLICATION\frontend;    npm run dev        # or: npm run build; npm run preview
 ```
 
-## Cutover checklist (MIS goes live, Sale Plan stops serving MIS)
+## MIS stays in Sale Plan too (decision 30-Nov-2026)
 
-1. Verify every MIS page in this app (http://localhost:5174) with a real MIS user.
-2. Point the new public hostname (e.g. `mis.v2retail.net`) at port 5174 in the Cloudflare tunnel; add it to
-   `ALLOWED_ORIGINS` / `APP_URL` in `mis-service/.env`.
-3. Sale Plan: copy `config/appModule.js` into `planning-service/src/config/`, wire it into its Dump
-   Scheduler the same way as here, set `APP_MODULE=planning`, and remove the MIS menu / routes / gateway
-   prefixes.
-4. Here: `DUMP_SCHEDULER_ENABLED=1` in `mis-service/.env`.
-5. Restart both apps' services.
+MIS is served by BOTH apps: this one and the MIS menu in Sale Plan. Sale Plan keeps firing every Dump
+Scheduler cron, MIS kinds included, so here:
 
-Until step 4 the MIS crons keep firing from Sale Plan; this app can still **Run now** any MIS schedule.
+* **`DUMP_SCHEDULER_ENABLED=0` stays permanently** in `mis-service/.env`. Turning it on would run every MIS
+  schedule twice (once per app). With it off this app still lists the MIS schedules and **Run now** works.
+* Both apps read and write the same Snowflake tables, so a report saved or a schedule edited in one shows
+  in the other.
 
-## Known leftovers (cleanup phase)
+## Notes
 
-* `mis-service/src/routes/saleplan.js` still contains the planning endpoints; `index.js` only lets the MIS
-  path families through (`MIS_SALEPLAN_PREFIXES`). Dead code to cut out next.
-* `ml-engine` is a full copy (all routers). It only listens on localhost; trim `app/main.py` next.
-* Frontend files no longer reachable were moved to `_pruned/` (git-ignored) — delete once verified.
+* `mis-service/src/routes/saleplan.js` still contains the planning endpoints (it is a copy of Sale Plan's);
+  `index.js` only lets the MIS path families through (`MIS_SALEPLAN_PREFIXES`).
+* `ml-engine` is a full copy of Sale Plan's (all routers). It only listens on localhost.
+* A fix to an MIS page or endpoint must be made in BOTH code bases.
+* Frontend files no longer reachable were moved to `_pruned/` (git-ignored); safe to delete.
