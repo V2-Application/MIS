@@ -196,15 +196,15 @@ function useGroupsWithMis(hasPermission) {
   const mis = useMemo(() => [...mis0, ...inv, ...dt, ...tna, ...po, ...pend], [mis0, inv, dt, tna, po, pend]);
   return useMemo(() => {
     if (!mis.length) return GROUPS;
-    return GROUPS.map(g => ({
-      ...g,
-      items: (g.items || []).map(it =>
-        // A folder of their own at the end of MIS, not loose links after the sub-groups.
-        it.label === 'MIS' && it.children
-          ? { ...it, children: [...it.children,
-                                { label: 'Saved Reports', icon: Bookmark, defaultOpen: false, children: mis }] }
-          : it),
-    }));
+    // A folder of their own after the MIS sections, just above Dump Scheduler (the MIS pages sit at
+    // the top level of the menu since 02-Dec-2026, so there is no 'MIS' folder to put it in).
+    const saved = { label: 'Saved Reports', icon: Bookmark, defaultOpen: false, children: mis };
+    return GROUPS.map(g => {
+      const items = g.items || [];
+      const at = items.findIndex(it => it.to === '/sf-dump-scheduler');
+      if (at < 0) return g;
+      return { ...g, items: [...items.slice(0, at), saved, ...items.slice(at)] };
+    });
   }, [mis]);
 }
 

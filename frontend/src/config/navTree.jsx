@@ -54,17 +54,10 @@ export const GROUPS = [
       // there was no way to hand somebody the TNA Report without also handing them the Allocation
       // run, the report builder and the two masters. Each page now names its own module and keeps
       // its own actions; `sfwg_mis_var_kpi` stays the Variant Article Data page's own code.
-      { label: 'MIS', icon: BarChart3, defaultOpen: false, anyPerm: [
-        'sfwg_mis_var_kpi:view', 'sfwg_mis_sale_trend:view', 'sfwg_mis_stock_trend:view',
-        'sfwg_mis_reports:view', 'sfwg_mis_monitor:view', 'sfwg_mis_bin:view',
-        'sfwg_mis_alloc:view', 'sfwg_mis_lineage:view', 'sfwg_mis_store_master:view',
-        'sfwg_mis_prod_master:view', 'sfwg_mis_day_trend:view', 'sfwg_mis_tna:view',
-        'sfwg_mis_scm:view', 'aks_plan360:view', 'sfwg_mis_vert_inv_art:view', 'sfwg_mis_inv_reports:view',
-        'sfwg_mis_day_trend_reports:view', 'sfwg_mis_tna_reports:view', 'sfwg_mis_disp_sale:view',
-        'sfwg_mis_var_po:view', 'sfwg_mis_var_po_reports:view',
-        'sfwg_mis_var_po_pend:view', 'sfwg_mis_var_po_pend_reports:view',
-        'sfwg_mis_ceo:view',
-      ], children: [
+      // MIS pages at the TOP level of the menu (02-Dec-2026): the whole app is MIS, so the 'MIS' folder
+      // that used to wrap them was one click of nothing. Each page keeps its own permission; the
+      // folder's old anyPerm gate was only the union of those.
+      ...[
         // Command Center (db-scripts/529): the leadership surface over the whole module, first in
         // the group. Its own permission - holding the analyst pages does not grant it.
         { to: '/sf-mis-command-center', label: 'Command Center', icon: Crown, perm: 'sfwg_mis_ceo:view' },
@@ -185,7 +178,7 @@ export const GROUPS = [
           { to: '/sf-mis-lineage', label: 'Dependencies', icon: Database, perm: 'sfwg_mis_lineage:view' },
           { to: '/sf-mis-monitor', label: 'Monitor', icon: Activity, perm: 'sfwg_mis_monitor:view' },
         ] },
-      ] },
+      ],
       { to: '/sf-dump-scheduler',      label: 'Dump Scheduler',      icon: CalendarClock,
         perm: 'dump_sched:view' },
     ],

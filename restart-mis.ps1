@@ -47,6 +47,12 @@ Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" |
     Where-Object { $_.CommandLine -like "*MIS_APPLICATION*" -and $_.CommandLine -match 'npm|vite|node|uvicorn' } |
     ForEach-Object { & taskkill.exe /PID $_.ProcessId /T /F | Out-Null }
 Start-Sleep -Seconds 3
+# A killed process can hold its port for a few seconds; starting the app before :3101 is free makes
+# it exit at once ("address already in use") and the check below then reports FAIL.
+foreach ($i in 1..30) {
+    if (-not (Get-NetTCPConnection -State Listen -LocalPort 3101 -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Seconds 1
+}
 
 if (-not $NoBuild) {
     Write-Host "`n[2/3] Building frontend..." -ForegroundColor Cyan

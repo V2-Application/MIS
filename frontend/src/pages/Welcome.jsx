@@ -1,14 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Search, Lock, CornerDownLeft, Compass, LayoutGrid, Sparkles, ArrowRight } from 'lucide-react';
-import PlannerBot from '../components/home/PlannerBot';
-import HeroSilk from '../components/home/HeroSilk';
-import FestivalLayer from '../components/home/FestivalLayer';
+import { Search, Lock, CornerDownLeft, Compass, Sparkles, ArrowRight, Star, History,
+         TrendingUp, TrendingDown, Crown, LayoutGrid } from 'lucide-react';
 import TodayBar from '../components/home/TodayBar';
-import Confetti from '../components/home/Confetti';
-import StoreClock from '../components/home/StoreClock';
-import CollectionCard, { PageRow, FOCUS } from '../components/home/CollectionCard';
-import { Favourites, RecentlyViewed, SectionHead } from '../components/home/Shortlist';
+import { FOCUS } from '../components/home/CollectionCard';
 import V2Mark from '../components/brand/V2Mark';
 import GlassModal from '../components/hud/GlassModal';
 import PinStar from '../components/PinStar';
@@ -17,71 +12,194 @@ import { GROUPS } from '../config/navTree';
 import { gateOk, kids, pagesUnder, accessiblePages, searchPages } from '../lib/navPages';
 import { readRecent } from '../lib/recentPages';
 import { usePins } from '../lib/pins';
-import { currentFestival } from '../lib/festivals';
-import { useMotionPrefs } from '../lib/motionPrefs';
-import * as sfx from '../lib/sfx';
+import { getCcPulse, getCcYesterday } from '../services/commandCenterApi';
 import '../components/home/storefloor.css';
 
-/* Home — the landing page for every role, styled like a fashion storefront home page.
- *
- * Nothing here is hand-listed: departments (modules), search, favourites (pins) and recently viewed
- * (recents) are all derived from the nav tree filtered by the user's permissions, so a
- * planner, a viewer and an admin each see exactly their own map of the portal, and a page
- * added to the menu shows up here automatically. The look continues the sign-in
- * page's V2 Retail brand look; styles live in components/home/storefloor.css. */
+/* Home — COMPACT (02-Dec-2026). One screen of useful information instead of a campaign banner:
+ *   1. a one-line header: greeting, date / week, page search
+ *   2. Today at a glance (week, data feed freshness, month-end, events) - TodayBar
+ *   3. Business pulse - yesterday's sale vs LY / last week, GM%, stores, month projection, best and
+ *      worst regions - from the Command Center snapshot, ONLY for holders of sfwg_mis_ceo:view
+ *   4. every menu section as a dense card of page links, with pinned + recently viewed beside them
+ * Everything is derived from the nav tree filtered by the user's permissions, so nobody sees a
+ * page or a number they cannot open. */
 
-/** Department tiles: one per top-level section. A big section (Snowflake) is
- *  opened up one level — each sub-folder becomes its own tile, and any loose
- *  pages directly under the section share one tile — so it isn't one giant card. */
-const SPLIT_ABOVE = 20;
-function buildWorkspaces(has) {
-  const ws = [];
-  for (const g of GROUPS) {
-    if (!g.label || !gateOk(g, has)) continue;
-    const items = kids(g);
-    const all = pagesUnder(items, has, [g.label]);
-    if (!all.length) continue;
-    const folders = items.filter(i => kids(i).length && !i.to);
-    if (all.length > SPLIT_ABOVE && folders.length > 1) {
-      const loose = pagesUnder(items.filter(i => !folders.includes(i)), has, [g.label]);
-      if (loose.length) ws.push({ key: g.label, eyebrow: null, label: g.label, icon: g.icon, pages: loose });
-      for (const sub of folders) {
-        if (!gateOk(sub, has)) continue;
-        const pages = pagesUnder(kids(sub), has, [g.label, sub.label]);
-        if (pages.length) ws.push({ key: `${g.label}/${sub.label}`, eyebrow: g.label, label: sub.label, icon: sub.icon || g.icon, pages });
-      }
-    } else {
-      ws.push({ key: g.label, eyebrow: null, label: g.label, icon: g.icon, pages: all });
+const CARD_ROWS = 8;                 // links shown per section card before "+N more"
+
+/** One card per menu folder that holds pages. A folder with sub-folders is opened up one level
+ *  (each sub-folder its own card; its loose pages share a card under the folder's own name). The
+ *  unnamed top-level groups are walked through, so MIS - which sits inside one - is not lost. */
+function buildSections(has) {
+  const out = [];
+  const visit = (node, trail) => {
+    if (!gateOk(node, has)) return;
+    const items = kids(node);
+    if (!items.length) return;
+    if (!node.label) {                                                      // unnamed top-level group
+      // Its loose pages (Command Center, Dump Scheduler ...) share one card; its folders get their own.
+      const loose = pagesUnder(items.filter(i => i.to), has, trail);
+      if (loose.length) out.push({ key: 'general', title: 'MIS', icon: node.icon || LayoutGrid, pages: loose });
+      items.filter(i => !i.to).forEach(i => visit(i, trail));
+      return;
     }
-  }
-  return ws;
+    const here = [...trail, node.label];
+    const folders = items.filter(i => kids(i).length && !i.to && gateOk(i, has));
+    const loose = pagesUnder(items.filter(i => !folders.includes(i)), has, here);
+    if (folders.length) {
+      if (loose.length) out.push({ key: here.join('/'), title: node.label, eyebrow: trail.at(-1), icon: node.icon, pages: loose });
+      folders.forEach(f => {
+        const pages = pagesUnder(kids(f), has, [...here, f.label]);
+        if (pages.length) out.push({ key: [...here, f.label].join('/'), title: f.label, eyebrow: node.label, icon: f.icon || node.icon, pages });
+      });
+    } else {
+      const pages = pagesUnder(items, has, here);
+      if (pages.length) out.push({ key: here.join('/'), title: node.label, eyebrow: trail.at(-1), icon: node.icon, pages });
+    }
+  };
+  GROUPS.forEach(g => visit(g, []));
+  return out;
 }
 
-/** Counts a number up from 0 on first render (instant when motion is off). */
-function useCountUp(target, motionOK, ms = 900) {
-  const [v, setV] = useState(motionOK ? 0 : target);
-  useEffect(() => {
-    if (!motionOK) { setV(target); return undefined; }
-    let raf = 0;
-    const t0 = performance.now();
-    const tick = t => {
-      const k = Math.min(1, (t - t0) / ms);
-      setV(Math.round(target * (1 - Math.pow(1 - k, 3))));
-      if (k < 1) raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [target, ms, motionOK]);
-  return v;
+// ── number formatting (Indian units) ─────────────────────────────────────────
+const crore = v => (v == null || Number.isNaN(v) ? '–' : `₹${(v / 1e7).toLocaleString('en-IN', { maximumFractionDigits: v >= 1e9 ? 0 : 2 })} Cr`);
+const pct = (v, signed = true) => (v == null || Number.isNaN(v) ? '–'
+  : `${signed && v > 0 ? '+' : ''}${(v * 100).toLocaleString('en-IN', { maximumFractionDigits: 1, minimumFractionDigits: 1 })}%`);
+const fmtDay = iso => (iso ? new Date(`${iso}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '');
+
+function timeAgo(ts) {
+  const mins = Math.floor((Date.now() - ts) / 60000);
+  if (mins < 1) return 'now';
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  return hrs < 24 ? `${hrs}h` : `${Math.floor(hrs / 24)}d`;
 }
 
-/** A small figure under the banner clock: number over a Jost caps label. */
-function Figure({ label, value }) {
+function Delta({ v, label }) {
+  if (v == null || Number.isNaN(v)) return <span className="text-content-muted">{label} –</span>;
+  const up = v >= 0;
+  const Icon = up ? TrendingUp : TrendingDown;
   return (
-    <div className="hm-fig flex-1 px-3 first:pl-0">
-      <p className="hm-num font-display text-2xl font-light leading-none text-content">{value}</p>
-      <p className="mt-1 font-hud text-[10px] font-medium uppercase tracking-[0.2em] text-content-muted">{label}</p>
+    <span className={`inline-flex items-center gap-1 ${up ? 'text-success' : 'text-danger'}`}>
+      <Icon size={12} aria-hidden="true" />{pct(v)} <span className="text-content-muted">{label}</span>
+    </span>
+  );
+}
+
+function Tile({ label, value, children, title }) {
+  return (
+    <div className="min-w-0 rounded-lg border border-line bg-card px-3 py-2" title={title}>
+      <p className="truncate font-hud text-[10px] font-medium uppercase tracking-[0.16em] text-content-muted">{label}</p>
+      <p className="hm-num mt-0.5 truncate text-lg font-semibold leading-tight text-content">{value}</p>
+      {children && <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] leading-tight">{children}</div>}
     </div>
+  );
+}
+
+/** Yesterday's business from the nightly Command Center snapshot. Renders nothing on failure. */
+function BusinessPulse() {
+  const [d, setD] = useState(null);
+  const [state, setState] = useState('loading');
+  useEffect(() => {
+    let live = true;
+    getCcPulse()
+      .then(p => getCcYesterday({ asof: p?.latest }))
+      .then(r => { if (live) { setD(r); setState('ok'); } })
+      .catch(() => { if (live) setState('error'); });
+    return () => { live = false; };
+  }, []);
+  if (state === 'error') return null;
+
+  const day = d?.day || {};
+  const month = d?.month || {};
+  const best = d?.top?.[0];
+  const worst = d?.bottom?.[0];
+  return (
+    <section aria-labelledby="hm-pulse">
+      <div className="mb-2 flex items-baseline gap-3">
+        <h2 id="hm-pulse" className="hud-title flex items-center gap-2 text-[0.75rem] tracking-[0.22em]">
+          <Crown size={13} aria-hidden="true" className="text-neon-cyan" />Business pulse
+        </h2>
+        <span className="text-xs text-content-muted">{state === 'loading' ? 'loading…' : `sale day ${fmtDay(d?.asOf)}`}</span>
+        <Link to="/sf-mis-command-center" className={`ml-auto inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline ${FOCUS}`}>
+          Command Center <ArrowRight size={12} aria-hidden="true" />
+        </Link>
+      </div>
+      <div className={`grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6 ${state === 'loading' ? 'animate-pulse opacity-60' : ''}`}>
+        <Tile label="Net sale (day)" value={crore(day.saleV)}>
+          <Delta v={day.vsLysp} label="vs LY" />
+          <Delta v={day.vsLw} label="vs LW" />
+        </Tile>
+        <Tile label="Gross margin" value={pct(day.gmPct, false)} />
+        <Tile label="Stores trading" value={day.stores != null ? day.stores.toLocaleString('en-IN') : '–'} />
+        <Tile label="Month to date" value={crore(month.mtdV)}>
+          {month.achievement != null && <span className="text-content-muted">{pct(month.achievement, false)} of plan</span>}
+        </Tile>
+        <Tile label="Month projection" value={crore(month.projectedV)}
+              title={month.projectedBasis ? `Projected on the ${month.projectedBasis.toUpperCase()} run-rate` : undefined}>
+          <span className="text-content-muted">{month.daysLeft != null ? `${month.daysLeft} days left` : ''}</span>
+        </Tile>
+        <Tile label="Regions" value={best ? best.label : '–'}>
+          {best && <Delta v={best.growth} label="best" />}
+          {worst && <span className="inline-flex items-center gap-1 text-danger"><TrendingDown size={12} aria-hidden="true" />{worst.label} {pct(worst.growth)}</span>}
+        </Tile>
+      </div>
+    </section>
+  );
+}
+
+function SectionCard({ s, onMore, onPinned }) {
+  const Icon = s.icon || LayoutGrid;
+  const shown = s.pages.slice(0, CARD_ROWS);
+  const rest = s.pages.length - shown.length;
+  return (
+    <li className="hm-panel flex min-w-0 flex-col p-3">
+      <div className="mb-1.5 flex items-center gap-2">
+        <Icon size={14} aria-hidden="true" className="shrink-0 text-brand" />
+        <h3 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-content">
+          {s.title}{s.eyebrow && <span className="ml-1.5 font-normal text-content-muted">· {s.eyebrow}</span>}
+        </h3>
+        <span className="hm-num font-hud text-[10px] text-content-muted">{s.pages.length}</span>
+      </div>
+      <ul className="flex-1">
+        {shown.map(p => (
+          <li key={p.to} className="group/row flex items-center gap-1">
+            <Link to={p.to} className={`min-w-0 flex-1 truncate rounded-sm px-1 py-[3px] text-[13px] text-content-secondary transition-colors hover:bg-raised hover:text-content ${FOCUS}`}>
+              {p.label}
+            </Link>
+            <PinStar path={p.to} size={11} onPinned={onPinned} />
+          </li>
+        ))}
+      </ul>
+      {rest > 0 && (
+        <button type="button" onClick={() => onMore(s)} className={`mt-1 self-start px-1 text-xs font-medium text-brand hover:underline ${FOCUS}`}>
+          +{rest} more
+        </button>
+      )}
+    </li>
+  );
+}
+
+function SideList({ id, icon: Icon, title, empty, pages, onPinned, showAgo }) {
+  return (
+    <section className="hm-panel p-3" aria-labelledby={id}>
+      <h2 id={id} className="hud-title mb-1.5 flex items-center gap-2 text-[0.72rem] tracking-[0.2em]">
+        <Icon size={13} aria-hidden="true" className="text-neon-cyan" />{title}
+        {pages.length > 0 && <span className="ml-auto font-hud text-[10px] text-content-muted">{pages.length}</span>}
+      </h2>
+      {pages.length === 0 ? <p className="text-xs leading-relaxed text-content-muted">{empty}</p> : (
+        <ol>
+          {pages.map(p => (
+            <li key={p.to} className="group/row flex items-center gap-1">
+              <Link to={p.to} className={`flex min-w-0 flex-1 items-baseline gap-2 rounded-sm px-1 py-[3px] hover:bg-raised ${FOCUS}`}>
+                <span className="min-w-0 flex-1 truncate text-[13px] text-content">{p.label}</span>
+                {showAgo && <span className="shrink-0 font-hud text-[10px] text-content-muted">{timeAgo(p.at)}</span>}
+              </Link>
+              <PinStar path={p.to} size={11} onPinned={onPinned} />
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 }
 
@@ -89,39 +207,24 @@ export default function Welcome() {
   const { user, hasPermission } = useAuth();
   const navigate = useNavigate();
   const { pins } = usePins();
-  const { motionOK } = useMotionPrefs();
-  const { soundOn } = sfx.useSound();
 
-  const workspaces = useMemo(() => buildWorkspaces(hasPermission), [hasPermission]);
+  const sections = useMemo(() => buildSections(hasPermission), [hasPermission]);
   const allPages = useMemo(() => accessiblePages(hasPermission), [hasPermission]);
+  const quick = useMemo(() => ({
+    pinned: pins.filter(p => allPages.has(p)).map(p => allPages.get(p)),
+    recent: readRecent().filter(r => allPages.has(r.path) && !pins.includes(r.path)).slice(0, 8)
+      .map(r => ({ ...allPages.get(r.path), at: r.at })),
+  }), [allPages, pins]);
 
-  // Pinned (favourites), then recent ones not already pinned (recently viewed).
-  const quick = useMemo(() => {
-    const pinned = pins.filter(p => allPages.has(p)).map(p => ({ ...allPages.get(p), pinned: true }));
-    const recent = readRecent().filter(r => allPages.has(r.path) && !pins.includes(r.path)).slice(0, 8)
-      .map(r => ({ ...allPages.get(r.path), at: r.at }));
-    return { pinned, recent, all: [...pinned, ...recent] };
-  }, [allPages, pins]);
-
-  const fest = useMemo(() => currentFestival(), []);
-
-  // ── Jump-to search ────────────────────────────────────────────
+  // ── page search ───────────────────────────────────────────────
   const [q, setQ] = useState('');
   const [active, setActive] = useState(0);
   const [focused, setFocused] = useState(false);
   const inputRef = useRef(null);
   const results = useMemo(() => searchPages(allPages, q, 8), [q, allPages]);
   useEffect(() => setActive(0), [q]);
-
-  // "+N more" panel
-  const [more, setMore] = useState(null);
-  const lastMore = useRef(null);            // keeps the list on screen while the dialog closes
-  if (more) lastMore.current = more;
-  const moreList = more || lastMore.current;
-
   useEffect(() => {
     const onKey = e => {
-      if (e.key === 'Escape') setMore(null);
       if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
         e.preventDefault(); inputRef.current?.focus();
       }
@@ -129,206 +232,123 @@ export default function Welcome() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-
   const onSearchKey = e => {
     if (e.key === 'ArrowDown') { e.preventDefault(); setActive(a => Math.min(a + 1, results.length - 1)); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(a => Math.max(a - 1, 0)); }
     else if (e.key === 'Enter' && results[active]) navigate(results[active].to);
     else if (e.key === 'Escape') setQ('');
   };
+  const showResults = focused && q.trim();
 
-  // Soft tick when a department is opened — only if the viewer has sound on.
-  const onLaunch = () => { if (soundOn) { sfx.unlock(); sfx.uiClick(); } };
-
-  const modCount = useCountUp(workspaces.length, motionOK);
-  const pageCount = useCountUp(allPages.size, motionOK, 1200);
-
-  // Bot mood follows the search box.
-  const botMood = !q.trim() ? 'idle' : results.length ? 'found' : 'none';
-
-  // ── Confetti ─────────────────────────────────────────────────
-  const confettiRef = useRef(null);
-  const burst = (x, y, n, p) => confettiRef.current?.burst(x, y, n, p);
-  const pinBurst = e => burst(e.clientX, e.clientY, 14, 4);
-  // One welcome burst per login session.
-  useEffect(() => {
-    let seen = false;
-    try { seen = sessionStorage.getItem('home-welcomed') === '1'; sessionStorage.setItem('home-welcomed', '1'); } catch { /* ignore */ }
-    if (seen) return undefined;
-    const t = setTimeout(() => burst(window.innerWidth * 0.35, 90, fest ? 120 : 70, 10), 700);
-    return () => clearTimeout(t);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // "+N more"
+  const [more, setMore] = useState(null);
+  const lastMore = useRef(null);
+  if (more) lastMore.current = more;
+  const moreList = more || lastMore.current;
 
   const now = new Date();
   const hour = now.getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
   const name = user?.full_name?.split(' ')[0] || user?.username || 'there';
-  const showResults = focused && q.trim();
-
+  const dateText = now.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 
   return (
-    <div className={`hm-root w-full max-w-[2000px] mx-auto flex flex-col gap-6 pb-6 ${motionOK ? 'hm-motion' : ''}`}>
+    <div className="w-full max-w-[2000px] mx-auto flex flex-col gap-4 pb-4">
 
-      {/* ── Campaign banner ── */}
-      {/* Not overflow-hidden itself: the search dropdown must spill out over the content
-          below. Only the decorative layer is clipped to the rounded box. */}
-      <section className="hm-hero hm-rise relative z-30 shrink-0" aria-labelledby="hm-greeting">
-        <div className="hm-hero-decor">
-          <HeroSilk />
-          {fest && (
-            <>
-              <div className={`absolute inset-x-0 top-0 h-1 bg-gradient-to-r ${fest.gradient}`} />
-              <div className="absolute inset-x-0 top-0 h-20 opacity-60"><FestivalLayer fest={fest} /></div>
-            </>
+      {/* ── 1. Header: greeting · date · search ── */}
+      <section className="hm-panel relative z-30 flex flex-wrap items-center gap-x-5 gap-y-3 px-4 py-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <V2Mark size={28} title="" />
+          <div className="min-w-0 leading-tight">
+            <h1 className="truncate text-lg font-semibold text-content">{greeting}, {name}</h1>
+            <p className="truncate font-hud text-[11px] uppercase tracking-[0.16em] text-content-muted">
+              {dateText} · {allPages.size} pages{quick.pinned.length ? ` · ${quick.pinned.length} pinned` : ''}
+            </p>
+          </div>
+        </div>
+
+        <div className="relative ml-auto w-full max-w-xl flex-1 basis-72">
+          <label htmlFor="hm-search" className="sr-only">Search pages</label>
+          <div className="hm-search relative flex h-10 items-center rounded-full">
+            <Search size={16} aria-hidden="true" className="pointer-events-none absolute left-4 text-content-secondary" />
+            <input id="hm-search" ref={inputRef} value={q} onChange={e => setQ(e.target.value)} onKeyDown={onSearchKey}
+              onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+              placeholder="Search reports, pages…  ( / )" autoComplete="off"
+              aria-controls="hm-search-results" aria-expanded={!!showResults}
+              className="h-full w-full rounded-full bg-transparent pl-10 pr-4 text-sm text-content placeholder:text-content-muted focus:outline-none" />
+          </div>
+          {showResults && (
+            <div id="hm-search-results" onMouseDown={e => e.preventDefault()}
+              className="hm-results absolute z-40 top-12 w-full max-h-[60vh] overflow-y-auto py-1 animate-pop-in">
+              {results.length === 0 ? (
+                <p className="px-4 py-2.5 text-sm text-content-muted">No page matches “{q}”.</p>
+              ) : results.map((p, i) => {
+                const Icon = p.icon || Compass;
+                return (
+                  <div key={p.to} onMouseEnter={() => setActive(i)}
+                    className={`flex items-center gap-2.5 border-l-2 px-3 py-1.5 ${i === active ? 'border-brand bg-brand-soft/70' : 'border-transparent'}`}>
+                    <Link to={p.to} className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-sm ${FOCUS}`}>
+                      <Icon size={14} aria-hidden="true" className="shrink-0 text-brand" />
+                      <span className="min-w-0 flex-1 truncate text-sm text-content">{p.label}
+                        {p.trail.length > 0 && <span className="ml-2 text-xs text-content-muted">{p.trail.join(' › ')}</span>}
+                      </span>
+                    </Link>
+                    {i === active && <CornerDownLeft size={12} aria-hidden="true" className="shrink-0 text-content-muted" />}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
-
-        <div className="relative grid gap-6 px-5 py-6 md:px-8 md:py-8 lg:grid-cols-[minmax(0,1fr)_280px] lg:items-end xl:gap-10">
-          <div className="min-w-0">
-            <p className="hm-rise flex flex-wrap items-center gap-2 font-hud text-[11px] font-medium uppercase tracking-[0.32em] text-content-secondary" style={{ '--d': '80ms' }}>
-              <V2Mark size={16} title="" />
-              <span className="text-brand">V2 MIS</span>
-              <span aria-hidden="true" className="text-neon-cyan">·</span>
-              <span>{fest ? fest.greet : 'Value & Variety'}</span>
-            </p>
-
-            <div className="hm-rise mt-4 flex items-center gap-4" style={{ '--d': '140ms' }}>
-              <div className="hm-bot shrink-0 p-1.5">
-                <PlannerBot greeting={greeting} hello={fest?.greet} mood={botMood} onBurst={burst} />
-              </div>
-              <div className="min-w-0">
-                <h1 id="hm-greeting" className="hm-hello text-[1.75rem] leading-[1.1] text-content sm:text-4xl md:text-5xl">
-                  {greeting}, <span className="fx-editorial">{name}</span>
-                </h1>
-                <p className="mt-2 text-sm text-content-secondary md:text-[15px]">Pick a department, or search for any page you can open.</p>
-              </div>
-            </div>
-
-            {/* Search */}
-            <div className="hm-rise relative mt-6 max-w-2xl" style={{ '--d': '200ms' }}>
-              <label htmlFor="hm-search" className="sr-only">What are you looking for today?</label>
-              <div className="hm-search relative flex h-14 items-center rounded-full">
-                <Search size={19} strokeWidth={1.75} aria-hidden="true" className="pointer-events-none absolute left-5 text-content-secondary" />
-                <input
-                  id="hm-search"
-                  ref={inputRef}
-                  value={q}
-                  onChange={e => setQ(e.target.value)}
-                  onKeyDown={onSearchKey}
-                  onFocus={() => setFocused(true)}
-                  onBlur={() => setFocused(false)}
-                  placeholder="Search reports, stores, pages…"
-                  autoComplete="off"
-                  aria-controls="hm-search-results"
-                  aria-expanded={!!showResults}
-                  className="h-full w-full rounded-full bg-transparent pl-12 pr-14 text-base text-content placeholder:text-content-muted focus:outline-none sm:pr-44"
-                />
-                <span className="pointer-events-none absolute right-2 flex items-center gap-2" title="Press / here, or Ctrl+K on any page">
-                  <span className="hidden items-center gap-1 font-hud text-xs text-content-muted sm:flex">
-                    <kbd className="rounded-sm border border-line-strong px-1.5 font-mono">/</kbd>
-                    <span>or</span>
-                    <kbd className="rounded-sm border border-line-strong px-1.5 font-mono">Ctrl K</kbd>
-                  </span>
-                  <span className="hm-search-go" aria-hidden="true"><ArrowRight size={17} /></span>
-                </span>
-              </div>
-              <p className="mt-2 pl-5 font-hud text-[11px] uppercase tracking-[0.18em] text-content-muted">
-                {allPages.size} pages you can open
-              </p>
-
-              {showResults && (
-                <div id="hm-search-results" onMouseDown={e => e.preventDefault()}
-                  className="hm-results absolute z-40 top-[3.75rem] w-full max-h-[60vh] overflow-y-auto py-1.5 animate-pop-in">
-                  {results.length === 0 ? (
-                    <p className="px-4 py-3 text-sm text-content-muted">No page matches “{q}”.</p>
-                  ) : results.map((p, i) => {
-                    const Icon = p.icon || Compass;
-                    return (
-                      <div key={p.to} onMouseEnter={() => setActive(i)}
-                        className={`group/row flex items-center gap-2.5 border-l-2 px-4 py-2 transition-colors duration-100 ${i === active ? 'border-brand bg-brand-soft/70' : 'border-transparent'}`}>
-                        <Link to={p.to} className={`flex min-w-0 flex-1 items-center gap-3 rounded-sm ${FOCUS}`}>
-                          <Icon size={15} aria-hidden="true" className="shrink-0 text-brand" />
-                          <div className="min-w-0 flex-1 leading-tight">
-                            <p className="truncate text-sm font-semibold text-content">{p.label}</p>
-                            {p.trail.length > 0 && <p className="truncate font-hud text-[10px] uppercase tracking-[0.16em] text-content-muted">{p.trail.join(' › ')}</p>}
-                          </div>
-                        </Link>
-                        <PinStar path={p.to} size={12} onPinned={pinBurst} />
-                        {i === active && <CornerDownLeft size={12} aria-hidden="true" className="shrink-0 text-content-muted" />}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Clock + counters */}
-          <div className="hm-rise flex flex-col gap-4" style={{ '--d': '260ms' }}>
-            <StoreClock />
-            <hr className="hm-rule" />
-            <div className="flex">
-              <Figure label="Departments" value={modCount} />
-              <Figure label="Pages" value={pageCount} />
-              <Figure label="Pinned" value={quick.pinned.length} />
-            </div>
-          </div>
-        </div>
       </section>
 
-      {/* ── Today at a glance: week · data feed · month-end · events ── */}
-      <section className="hm-rise" style={{ '--d': '120ms' }} aria-labelledby="hm-today">
-        <SectionHead id="hm-today" icon={Sparkles} title="Today at a glance" />
-        <TodayBar />
-      </section>
+      {/* ── 2. Today at a glance ── */}
+      <section aria-label="Today at a glance"><TodayBar /></section>
 
-      {workspaces.length === 0 ? (
-        /* ── No permissions at all ── */
-        <div className="hm-panel hm-rise flex flex-col items-center justify-center gap-2 py-10 text-center">
-          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-danger/10">
-            <Lock size={16} aria-hidden="true" className="text-danger" />
-          </div>
+      {/* ── 3. Business pulse (Command Center readers only) ── */}
+      {hasPermission('sfwg_mis_ceo:view') && <BusinessPulse />}
+
+      {/* ── 4. Pages + shortlist ── */}
+      {sections.length === 0 ? (
+        <div className="hm-panel flex flex-col items-center justify-center gap-2 py-8 text-center">
+          <Lock size={16} aria-hidden="true" className="text-danger" />
           <h2 className="hud-title">No modules assigned yet</h2>
           <p className="max-w-sm text-sm text-content-muted">Your account is active but has no page permissions. Ask your administrator to assign a role.</p>
         </div>
       ) : (
-        <>
-          {/* ── Shortlist (favourites) ── */}
-          <Favourites pages={quick.pinned} onPinned={pinBurst} />
-
-          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
-            {/* ── Departments ── */}
-            <section aria-labelledby="hm-departments" className="min-w-0">
-              <SectionHead id="hm-departments" icon={LayoutGrid} title="Departments" aside="shop by collection"
-                meta={`${workspaces.length} module${workspaces.length === 1 ? '' : 's'} · ${allPages.size} pages`} />
-              <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-3">
-                {workspaces.map((w, idx) => (
-                  <CollectionCard key={w.key} w={w} idx={idx} onMore={setMore} onPinned={pinBurst} onLaunch={onLaunch} />
-                ))}
-              </ul>
-            </section>
-
-            {/* ── Recently viewed ── */}
-            <div className="min-w-0 lg:sticky lg:top-4">
-              <RecentlyViewed pages={quick.recent} onPinned={pinBurst} />
-            </div>
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px] lg:items-start">
+          <section aria-labelledby="hm-pages" className="min-w-0">
+            <h2 id="hm-pages" className="hud-title mb-2 flex items-center gap-2 text-[0.75rem] tracking-[0.22em]">
+              <Sparkles size={13} aria-hidden="true" className="text-neon-cyan" />All pages
+              <span className="ml-auto font-hud text-[10px] font-medium text-content-muted">{sections.length} sections · {allPages.size} pages</span>
+            </h2>
+            <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+              {sections.map(s => <SectionCard key={s.key} s={s} onMore={setMore} />)}
+            </ul>
+          </section>
+          <div className="flex min-w-0 flex-col gap-3 lg:sticky lg:top-4">
+            <SideList id="hm-pinned" icon={Star} title="Pinned" pages={quick.pinned}
+              empty="Tap the ☆ next to any page to keep it here." />
+            <SideList id="hm-recent" icon={History} title="Recently viewed" pages={quick.recent} showAgo
+              empty="Pages you open line up here, newest first." />
           </div>
-        </>
+        </div>
       )}
 
-      {/* "+N more" — the department's full page list */}
       <GlassModal open={!!more} onClose={() => setMore(null)} size="xl"
-        title={moreList ? `${moreList.eyebrow ? `${moreList.eyebrow} › ` : ''}${moreList.label}` : ''}
+        title={moreList ? `${moreList.eyebrow ? `${moreList.eyebrow} › ` : ''}${moreList.title}` : ''}
         description={moreList ? `${moreList.pages.length} pages · ☆ to pin` : ''}>
         {moreList && (
           <ul className="max-h-[60vh] overflow-y-auto" style={{ columnWidth: 220, columnGap: 16 }}>
             {moreList.pages.map(p => (
-              <PageRow key={p.to} p={p} eyebrow={moreList.eyebrow} onPinned={pinBurst} className="break-inside-avoid" />
+              <li key={p.to} className="flex break-inside-avoid items-center gap-1">
+                <Link to={p.to} onClick={() => setMore(null)} className={`min-w-0 flex-1 truncate rounded-sm px-1 py-1 text-sm text-content-secondary hover:bg-raised hover:text-content ${FOCUS}`}>{p.label}</Link>
+                <PinStar path={p.to} size={11} />
+              </li>
             ))}
           </ul>
         )}
       </GlassModal>
-      <Confetti ref={confettiRef} />
     </div>
   );
 }
