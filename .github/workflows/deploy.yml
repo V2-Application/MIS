@@ -1,0 +1,80 @@
+# Auto-deploy: every push is tested, built and deployed to the matching MIS environment.
+#
+#   branch main -> prod  runner label "mis-server"  E:\AKASH\MIS_APPLICATION      ports 3101 / 5174 / 8188
+#   branch dev  -> dev   runner label "mis-dev"     E:\AKASH\MIS_APPLICATION_DEV  ports 3102 / 5175 / 8189
+#
+# Runs on SELF-HOSTED runners installed on the server(s), so no inbound port is needed: the runner
+# calls out to GitHub. Prod and dev can share one machine (give its runner both labels) or not.
+# One-time setup: deploy/README.md.
+name: Deploy MIS
+
+on:
+  push:
+    branches: [main, dev]
+  workflow_dispatch:        # "Run workflow" button in the Actions tab: pick the branch to redeploy
+
+# One deploy at a time per environment; a newer push waits for the running one to finish.
+concurrency:
+  group: mis-deploy-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref_name == 'main' || github.ref_name == 'dev'
+    runs-on: ${{ github.ref_name == 'main' && fromJSON('["self-hosted","windows","mis-server"]') || fromJSON('["self-hosted","windows","mis-dev"]') }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    env:
+      MIS_ENV: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
+      # Folder of the live app. Override with repository variables MIS_APP_DIR / MIS_DEV_APP_DIR.
+      APP_DIR: ${{ github.ref_name == 'main' && (vars.MIS_APP_DIR || 'E:\AKASH\MIS_APPLICATION') || (vars.MIS_DEV_APP_DIR || 'E:\AKASH\MIS_APPLICATION_DEV') }}
+      # One fixed PM2 home so the runner and you (pm2 ls / pm2 logs) see the same processes.
+      PM2_HOME: ${{ vars.MIS_PM2_HOME || 'C:\pm2' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0      # full history: the deploy script diffs against the last deployed commit
+          clean: false        # keep node_modules between runs (npm ci still reinstalls cleanly)
+
+      - name: Target
+        run: |
+          Write-Host "Branch $env:GITHUB_REF_NAME -> $env:MIS_ENV -> $env:APP_DIR"
+          node --version
+          npm --version
+          pm2 --version
+
+      # ── Test before touching the live app ─────────────────────────────────────────────
+      - name: mis-service - install and unit test
+        working-directory: mis-service
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Built here, not in APP_DIR: `vite build` empties dist first, so a failed build in place
+      # would take the live site down. The finished dist is copied over by the deploy script.
+      - name: frontend - install and build
+        working-directory: frontend
+        run: |
+          # Use that environment's frontend .env (VITE_* values) if it has one.
+          Get-ChildItem -Path "$env:APP_DIR\frontend" -Filter '.env*' -File -ErrorAction SilentlyContinue |
+            Copy-Item -Destination . -Force
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # ── Deploy ────────────────────────────────────────────────────────────────────────
+      - name: Deploy and restart
+        env:
+          # The runner kills every process a job started when the job ends. Blanking this keeps
+          # the PM2 daemon, mis-service and the ml-engine it launches alive after the deploy.
+          RUNNER_TRACKING_ID: ""
+        run: |
+          & "$env:GITHUB_WORKSPACE\deploy\deploy.ps1" -Environment "$env:MIS_ENV" -Source "$env:GITHUB_WORKSPACE" -AppDir "$env:APP_DIR" -Sha "$env:GITHUB_SHA"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
