@@ -17,15 +17,13 @@ import random
 import string
 import unittest
 
-# Every module whose `_q` was patched, plus the shared base the report modules delegate to.
+# Every MIS module whose `_q` was patched, plus the shared base the report modules delegate to.
+# (The planning routers that were also patched left the MIS ml-engine on 02-Dec-2026.)
 MODULES = [
-    "app.routes.sf_var_combined", "app.routes.sf_kpi", "app.routes.sf_art_kpi",
+    "app.routes.sf_var_combined",
     "app.routes.sf_mis_monitor", "app.routes.sf_gandola", "app.routes.sf_inv_report",
     "app.routes.sf_tna_report", "app.routes.sf_var_po_report", "app.routes.sf_var_po_pend_report",
-    "app.routes.sf_day_trend_report", "app.routes.sf_vert_inv", "app.routes.sf_month",
-    "app.routes.sf_rollup_store", "app.routes.sf_rdc_majcat_month", "app.routes.sf_flr_seg",
-    "app.routes.sf_flr_revdiv", "app.routes.sf_flr_revsubdiv", "app.routes.sf_flr_rollup_month",
-    "app.routes.sf_flr_majcat_month", "app.mis_run_log",
+    "app.routes.sf_day_trend_report", "app.mis_run_log",
 ]
 
 

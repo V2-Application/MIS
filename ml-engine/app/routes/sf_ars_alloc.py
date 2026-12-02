@@ -113,7 +113,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from .. import sf_cancel
-from ..worker.auto_gandola_sf import get_sf_read_connection
+from ..sf_gandola_conn import get_sf_read_connection
 from .sf_gandola import _stream_csv
 from . import sf_var_combined as base
 # The column-header conditions (contains / begins with / between / is any of / is blank …) are

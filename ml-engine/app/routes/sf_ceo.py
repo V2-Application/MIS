@@ -46,7 +46,7 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from ..worker.auto_gandola_sf import get_sf_connection, get_sf_read_connection
+from ..sf_gandola_conn import get_sf_connection, get_sf_read_connection
 
 logger = logging.getLogger(__name__)
 router = APIRouter()

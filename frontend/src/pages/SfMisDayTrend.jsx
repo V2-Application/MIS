@@ -10,6 +10,7 @@ import { pageCan, pageDenyTitle } from '../services/permGate';
 import MisConditions from '../components/MisConditions';
 import { dimCondsOnly, condsToDef, condLabel } from '../lib/misConds';
 import { dayTrendMeasConds } from '../lib/dayTrendConds';
+import { ReportToolbar, RowsByChips, fullCls, fmtUnit, isValueCol } from '../components/ReportToolbar';
 
 /* Snowflake MIS — DAY WISE SALE & STOCK TREND.
 
@@ -239,6 +240,16 @@ export default function SfMisDayTrend({ report = null }) {
   const [exporting, setExporting] = useState(false);
   const abort = useRef(null);
   const addRef = useRef(null);
+  // The shared report toolbar (components/ReportToolbar.jsx): filters panel, value unit, hidden
+  // columns and full screen are this visit's view only - never written into a saved report.
+  // A saved report with its own filters / conditions opens with the panel shown, so its locked
+  // chips are not hidden behind a button.
+  const [showFilters, setShowFilters] = useState(() => !!(rdef && (Object.keys(rdef.filters || {}).length
+    || (rdef.dim_filters || []).length || (rdef.col_filters || []).length)));
+  const [unit, setUnit] = useState('R');
+  const [hiddenCols, setHiddenCols] = useState([]);   // measure names: '0001-STK-Q', 'SALE-V', 'SALE-V TD' ...
+  const [full, setFull] = useState(false);
+  const gridRef = useRef(null);
 
   useEffect(() => {
     getSfDayTrendParams()
@@ -435,6 +446,17 @@ export default function SfMisDayTrend({ report = null }) {
   // first day block.
   const summCols = res?.summaryCols || [];
   const summBands = res?.summaryBands || [];
+  // Hidden columns are picked by MEASURE, not per day: hiding SALE-V hides it in every day block.
+  // A day column is '<day> <measure>'; a summary column is hidden by its own full name.
+  const daySet = useMemo(() => new Set(resDays), [resDays]);
+  const measOf = (c) => {
+    const i = String(c).indexOf(' ');
+    return i > 0 && daySet.has(c.slice(0, i)) ? c.slice(i + 1) : c;
+  };
+  const shown = (c) => !hiddenCols.includes(measOf(c));
+  const valFmt = (c, v) => (isValueCol(measOf(c)) ? fmtUnit(v, unit) : nFmt(v));
+  const shownDayCols = dayCols.filter(c => !hiddenCols.includes(c));
+  const toolbarCols = useMemo(() => [...summCols, ...dayCols].map(c => ({ id: c, label: c })), [summCols, dayCols]);
 
   return (
     <div className="p-6 space-y-4">
@@ -488,6 +510,51 @@ export default function SfMisDayTrend({ report = null }) {
       </div>
       )}
 
+      <div className={`space-y-4 ${fullCls(full)}`}>
+      <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-3">
+        <ReportToolbar
+          presets={{
+            storageKey: `mis.presets.dayTrend.${report?.slug || 'page'}`,
+            builtin: meta ? [
+              { name: 'Day wise (default)', period: 'day', layout: 'trend', dims: rdef ? (rdef.group_by || []) : (meta.defaultDims || []), hiddenCols: [], unit: 'R' },
+              { name: 'Month wise', period: 'month', layout: 'trend', dims: rdef ? (rdef.group_by || []) : (meta.defaultDims || []), hiddenCols: [], unit: 'R' },
+            ] : [],
+            snapshot: () => ({ period, layout, dims, tags, meas, filters, filterDims, conds: condApplied, hiddenCols, unit }),
+            onApply: (p) => {
+              // A saved report's grain, tags, measures and period are locked to its definition.
+              if (!report) {
+                if (p.dims?.length) setDims(p.dims);
+                if (p.tags?.length) setTags(p.tags);
+                if (p.meas?.length) setMeas(p.meas);
+                if (p.period) setPeriod(p.period);
+              }
+              if (p.layout) setLayout(p.layout);
+              if (p.filters) { setFilters(p.filters); setFilterDims(p.filterDims || Object.keys(p.filters)); }
+              if (p.conds) { setCondRows(p.conds); setCondApplied(p.conds); }
+              setHiddenCols(p.hiddenCols || []); setUnit(p.unit || 'R');
+            },
+          }}
+          jumpRef={gridRef}
+          filterCount={Object.keys(activeFilters).length + condApplied.length}
+          filtersOpen={showFilters} onFilters={() => setShowFilters(v => !v)}
+          onClearFilters={() => { setFilters({}); setFilterDims([]); setCondRows([]); setCondApplied([]); }}
+          unit={unit} onUnit={setUnit}
+          columns={mrstRes ? undefined : toolbarCols}
+          hiddenCols={hiddenCols} onHiddenCols={setHiddenCols}
+          onExcel={pageCan('export') ? () => (res ? doExport('xlsx') : toast('Nothing to export yet')) : undefined}
+          exporting={exporting}
+          excelTitle="The whole selection, in the workbook's own layout: each date merged above its block, measure names below."
+          full={full} onFull={() => setFull(f => !f)}
+        rowsBy={!!report || isMrst ? undefined : { levels: Object.values(dimGroups).flat().map(c => ({ key: c, label: c })), value: dims, onChange: setDims, label: 'Drill path', grain: meta?.defaultDims, filters, onFilters: (nf) => { setFilters(nf); setFilterDims(fd => [...new Set([...fd, ...Object.keys(nf)])]); }, loadValues: (k, sc) => getSfDayTrendValues({ dim: k, period: rng.period || 'day', from_date: rng.from, to_date: rng.to, filters: sc }).then(r => r.data.values || []) }}
+        />
+        {(!!report || isMrst) && (
+          <div className="border-t border-gray-100 dark:border-gray-700 pt-2">
+            <RowsByChips levels={Object.values(dimGroups).flat().map(c => ({ key: c, label: c }))}
+            value={dims} onChange={setDims} disabled={!!report || isMrst}
+            right={report ? 'Fixed by the report' : isMonth ? 'Month wise' : 'Day wise'} />
+          </div>
+        )}
+      </div>
       <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-3">
         <div className="flex flex-wrap items-end gap-2">
           <div className="flex flex-col gap-0.5">
@@ -694,7 +761,8 @@ export default function SfMisDayTrend({ report = null }) {
         )}
 
         {/* FILTERS — a value condition per dimension, ANDed across dimensions and ORed within one,
-            the same contract the builder's dimension filters carry. */}
+            the same contract the builder's dimension filters carry. Opened from the toolbar's Filters. */}
+        {showFilters && (<>
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 inline-flex items-center gap-1">
             <Filter size={12} /> Filters
@@ -776,6 +844,7 @@ export default function SfMisDayTrend({ report = null }) {
           onClear={() => { setCondRows([]); setCondApplied([]); }}
           note={report ? 'for this view only — ANDed with the report\'s own' : 'applied on every run and export'}
           emptyText="No conditions. A condition may name any dimension (grouped or not), a sale measure's total over the window (SALE-Q greater than 0), or a stock tag on the last day (0001-STK-Q greater than 0)." />
+        </>)}
 
         {err && (
           <p className="flex items-start gap-2 text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 rounded-lg px-2.5 py-2">
@@ -820,7 +889,7 @@ export default function SfMisDayTrend({ report = null }) {
               className="px-2 py-1 rounded border border-gray-300 dark:border-gray-600 disabled:opacity-40">Next</button>
           </span>
         </div>
-        <div className="overflow-auto" style={{ maxHeight: '60vh' }}>
+        <div ref={gridRef} className="overflow-auto" style={{ maxHeight: full ? 'calc(100vh - 260px)' : '60vh' }}>
           {mrstRes ? (
             <MrstTable res={mrstRes} sort={sort} toggleSort={toggleSort} busy={busy} />
           ) : (
@@ -837,15 +906,15 @@ export default function SfMisDayTrend({ report = null }) {
                     </span>
                   </th>
                 ))}
-                {summBands.map((b, i) => (
-                  <th key={b.label} colSpan={b.cols.length} title={b.span}
+                {summBands.filter(b => b.cols.some(shown)).map((b, i) => (
+                  <th key={b.label} colSpan={b.cols.filter(shown).length} title={b.span}
                     className={`px-2 py-1 border-b border-r border-gray-200 dark:border-gray-700 text-center font-semibold whitespace-nowrap ${i % 2 ? 'bg-violet-100/70 dark:bg-violet-900/50' : 'bg-violet-50 dark:bg-violet-900/30'}`}>
                     {b.label}
                     {b.span && <span className="ml-1 font-normal text-[10px] text-gray-500">· {b.span}</span>}
                   </th>
                 ))}
-                {resDays.map((d, i) => (
-                  <th key={d} colSpan={dayCols.length}
+                {shownDayCols.length > 0 && resDays.map((d, i) => (
+                  <th key={d} colSpan={shownDayCols.length}
                     className={`px-2 py-1 border-b border-gray-200 dark:border-gray-700 text-center font-semibold whitespace-nowrap ${i % 2 ? 'bg-sky-100/70 dark:bg-sky-900/50' : 'bg-sky-50 dark:bg-sky-900/30'}`}>
                     {fmtDay(d)}
                     {stockCover[d] === 0 && (
@@ -855,7 +924,7 @@ export default function SfMisDayTrend({ report = null }) {
                 ))}
               </tr>
               <tr>
-                {summCols.map(c => (
+                {summCols.filter(shown).map(c => (
                   <th key={c} onClick={() => toggleSort(c)}
                     title={c.startsWith('FINAL-AREA')
                       ? 'FINAL AREA = MIN(Σ L30D AVG-AREA of the whole store + FLR floor set, that floor set\'s area) '
@@ -878,7 +947,7 @@ export default function SfMisDayTrend({ report = null }) {
                     </span>
                   </th>
                 ))}
-                {resDays.map(d => dayCols.map(c => {
+                {resDays.map(d => shownDayCols.map(c => {
                   const full = `${d} ${c}`;
                   return (
                     <th key={full} onClick={() => toggleSort(full)}
@@ -902,11 +971,12 @@ export default function SfMisDayTrend({ report = null }) {
                     // one more storage location - the columns sit inside the day block, not in a
                     // band of their own, because that is where they are read.
                     const isTotal = isTotalCol(resCols[j]);
+                    if (j >= resDims.length && !shown(resCols[j])) return null;
                     return (
                       <td key={j}
                         className={`px-2 py-1 whitespace-nowrap ${j < resDims.length ? 'border-r border-gray-200 dark:border-gray-700' : 'text-right tabular-nums'} ${isTotal ? 'bg-amber-50/60 dark:bg-amber-900/20 font-semibold' : ''} ${v === '' || v === null ? 'text-gray-300 dark:text-gray-600' : ''}`}>
                         {j < resDims.length ? (v === '' || v === null ? '—' : v)
-                          : (v === '' || v === null ? '·' : nFmt(v))}
+                          : (v === '' || v === null ? '·' : valFmt(resCols[j], v))}
                       </td>
                     );
                   })}
@@ -921,6 +991,7 @@ export default function SfMisDayTrend({ report = null }) {
           </table>
           )}
         </div>
+      </div>
       </div>
     </div>
   );

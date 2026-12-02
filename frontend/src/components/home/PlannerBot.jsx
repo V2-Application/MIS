@@ -31,7 +31,7 @@ const MOUTHS = {
   sleep:  <path d="M25 28.2 h4" stroke="#a5f3fc" strokeWidth="1.4" strokeLinecap="round" />,
 };
 
-export default function PlannerBot({ greeting, hello, mood = 'idle', onBurst, announce }) {
+export default function PlannerBot({ greeting, hello, mood = 'idle', onBurst }) {
   const ref = useRef(null);
   const [eye, setEye] = useState({ x: 0, y: 0 });
   const [say, setSay] = useState(null);
@@ -91,13 +91,6 @@ export default function PlannerBot({ greeting, hello, mood = 'idle', onBurst, an
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Outside news (e.g. a background job finished) — { key, text }.
-  useEffect(() => {
-    if (!announce) return;
-    asleepRef.current = false; setAsleep(false);
-    setHop(false); requestAnimationFrame(() => setHop(true));
-    speak(announce.text, 4500);
-  }, [announce?.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // React to search results.
   useEffect(() => {

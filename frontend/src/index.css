@@ -776,3 +776,23 @@ table, .tabular-nums, input[type='number'] {
   .cmdk-fade, .cmdk-pop, .today-shake { animation: none !important; }
   .fx-firework, .fx-splash { opacity: .6; transform: none; }
 }
+
+/* ══════════════════════════════════════════════════════════════════════
+   WHOLE-APP TYPOGRAPHY (user, 02-Dec-2026: "UI looks so dispersed in the whole
+   application - use Calibri font and font size 8"). The Home and sidebar rules
+   above already did this for their parts; this makes it the app's one type:
+   Calibri (Carlito where Office is not installed) at 8pt everywhere.
+   Code / monospace keeps a fixed-width face, also 8pt. The Home greeting keeps
+   its 12pt (.home-title, above). The rem base drops to 13px so paddings, gaps
+   and control heights tighten with the smaller type instead of leaving it
+   floating in 16px-sized boxes.
+   ══════════════════════════════════════════════════════════════════════ */
+html { font-size: 13px; }
+body, body *:not(svg):not(svg *) {
+  font-family: Calibri, Carlito, 'Segoe UI', sans-serif !important;
+  font-size: 8pt !important;
+}
+body :is(code, pre, kbd, samp, .font-mono, .font-mono *) {
+  font-family: Consolas, 'Cascadia Mono', ui-monospace, monospace !important;
+}
+.home-calibri .home-title, .home-calibri .home-title * { font-size: 12pt !important; }

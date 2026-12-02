@@ -13,7 +13,6 @@ import V2Mark from '../components/brand/V2Mark';
 import GlassModal from '../components/hud/GlassModal';
 import PinStar from '../components/PinStar';
 import { useAuth } from '../contexts/useAuth';
-import { useJobs } from '../contexts/useJobs';
 import { GROUPS } from '../config/navTree';
 import { gateOk, kids, pagesUnder, accessiblePages, searchPages } from '../lib/navPages';
 import { readRecent } from '../lib/recentPages';
@@ -90,7 +89,6 @@ export default function Welcome() {
   const { user, hasPermission } = useAuth();
   const navigate = useNavigate();
   const { pins } = usePins();
-  const { jobs } = useJobs();
   const { motionOK } = useMotionPrefs();
   const { soundOn } = sfx.useSound();
 
@@ -161,26 +159,6 @@ export default function Welcome() {
     return () => clearTimeout(t);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Celebrate background jobs that finish while Home is open ──
-  const [announce, setAnnounce] = useState(null);
-  const lastJobStatus = useRef(null);
-  useEffect(() => {
-    const prev = lastJobStatus.current;
-    const next = new Map((jobs || []).map(j => [`${j.kind}:${j.id}`, j]));
-    lastJobStatus.current = next;
-    if (!prev) return;                              // first snapshot: nothing "just" finished
-    for (const [key, j] of next) {
-      const before = prev.get(key)?.status;
-      if (!before || !['running', 'queued', 'starting'].includes(before)) continue;
-      if (j.status === 'done') {
-        setAnnounce({ key: `${key}:done`, text: `${j.label} #${j.id} finished! 🎉` });
-        burst(window.innerWidth / 2, 120, 110, 11);
-      } else if (j.status === 'error') {
-        setAnnounce({ key: `${key}:err`, text: `Uh-oh, ${j.label} #${j.id} failed 😟` });
-      }
-    }
-  }, [jobs]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const now = new Date();
   const hour = now.getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
@@ -216,7 +194,7 @@ export default function Welcome() {
 
             <div className="hm-rise mt-4 flex items-center gap-4" style={{ '--d': '140ms' }}>
               <div className="hm-bot shrink-0 p-1.5">
-                <PlannerBot greeting={greeting} hello={fest?.greet} mood={botMood} onBurst={burst} announce={announce} />
+                <PlannerBot greeting={greeting} hello={fest?.greet} mood={botMood} onBurst={burst} />
               </div>
               <div className="min-w-0">
                 <h1 id="hm-greeting" className="hm-hello text-[1.75rem] leading-[1.1] text-content sm:text-4xl md:text-5xl">
@@ -298,7 +276,7 @@ export default function Welcome() {
         </div>
       </section>
 
-      {/* ── Today at a glance: week · data feed · month-end · events · jobs · last upload ── */}
+      {/* ── Today at a glance: week · data feed · month-end · events ── */}
       <section className="hm-rise" style={{ '--d': '120ms' }} aria-labelledby="hm-today">
         <SectionHead id="hm-today" icon={Sparkles} title="Today at a glance" />
         <TodayBar />

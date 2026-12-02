@@ -152,6 +152,9 @@ export const GROUPS = [
           // Plan Store Live (db-scripts/505): the LIVE sale / Fixture Core / TRF / purchase per store x MAJ_CAT x month,
           // AKS_GOLD.VW_PLAN_STORE_LIVE, rebuilt by its Sync button. Same permission as Plan Live 360.
           { to: '/aks/plan-store-live', label: 'Plan Store Live', icon: Layers, perm: 'aks_plan360:view' },
+          // Day Wise Festival Split · ST-MJ (30-Nov-2026): the V2Pulse report PLN_FEST_SPLIT (MERCH › FESTIVAL PLAN),
+          // read as is from PULSE.PLN_FEST_SPLIT. Same permission as the other two plan pages.
+          { to: '/mis/fest-split', label: 'Day Wise Festival Split', icon: CalendarRange, perm: 'aks_plan360:view' },
         ] },
         { label: 'Allocation', icon: Truck, defaultOpen: false, children: [
           // The ARS allocation run, one session at a time. Its own tab rather than a saved report

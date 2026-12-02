@@ -22,6 +22,11 @@ alone, so CL - NEG = the parent's positive-only CL.
 PTL SHOWS TWICE TOO (user ask 2026-09-26): at the destination store (DWERKS) and at the sending RDC
 (SWERKS, the V06 ... V25 put-to-light staging types the LQUA rows leave out), SLOC PTL-<LGTYP> at both.
 
+STO PICKING PENDING SHOWS TWICE (user ask 2026-12-02): PICK_PENDING at the picking DC (PLANT) and
+ST_STO_PEN at the receiving store (ZWM_PICKING_PEN_PRD_RFC_SF STORE) - the Variant Article page's
+STO_PEN_QTY / ST_STO_PEN_QTY. The store side exists only for _SF's one day (CL only, OP 0); older
+as-of dates keep just the DC row. Do not add the two: the same pieces twice.
+
 RDC-PRD SHOWS TWICE (user choice 2026-09-25): at the receiving store (SITE, the sample's layout) AND at
 the sending RDC (VSTEL, where the packed HUs physically are) - so, like HUB-PRD, a grand total over
 both plant types counts those pieces twice; filter ST_TYP to separate them.
@@ -430,7 +435,7 @@ def _build(conn, d, user=None):
                         SELECT '{ds}'::DATE, x.*, ROUND(mp.MAP, 2), {now}
                           FROM ({vi._build_sql(src, article=True, et_rule=ET_LGORT_RULE, net=True, moves=_moves_sql(src),
                                          universe=UNIVERSE, v02_split=True, prd_at_rdc=True,
-                                         ptl_at_rdc=True)}) x
+                                         ptl_at_rdc=True, sto_at_store=True)}) x
                           LEFT JOIN mp ON mp.ART = x.ART""")
         cur.execute(f"SELECT COUNT(*), {', '.join(f'SUM({m})' for m in MEASURES)} FROM {OUT_TBL} WHERE AS_OF_DATE = '{ds}'")
         r = cur.fetchone()

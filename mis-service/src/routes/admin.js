@@ -1,16 +1,15 @@
 /**
  * Admin routes — User & Role management (RBAC panel)
- * Every route requires requireAuth plus one of three permissions:
- *   admin:view   — read users, roles, the catalogue, the audit log, table schemas
- *   admin:manage — create/edit users and roles, reshape a table
- *   admin:delete — TRUNCATE / DROP TABLE / DROP COLUMN, which throw data away
+ * Every route requires requireAuth plus one of two permissions:
+ *   admin:view   — read users, roles, the catalogue, the audit log
+ *   admin:manage — create/edit users and roles
  */
 const express  = require('express');
 const bcrypt   = require('bcrypt');
 const asyncHandler = require('express-async-handler');
 // Users, roles, permissions and the audit log live in Snowflake (db/authStore.js).
-// TABLE MANAGEMENT below still administers the SQL Server app-data tables.
-const { getPool, sql } = require('../db/connection');
+// The SQL Server table editor (/tables/*) was removed 02-Dec-2026: the MIS app is
+// Snowflake-only and no page used it.
 const db = require('../db/authStore');
 const { T, SEQ } = db;
 const { requireAuth } = require('../middleware/auth');
@@ -20,12 +19,6 @@ const { audit } = require('./auth');
 const router   = express.Router();
 const canView  = [requireAuth, requirePermission('admin:view')];
 const canManage= [requireAuth, requirePermission('admin:manage')];
-// Destroying app data is a step above editing its shape. Renaming a table or
-// adding a column is admin:manage; TRUNCATE, DROP TABLE and DROP COLUMN throw
-// data away, so they take admin:delete — which db-scripts/320 creates and seeds
-// from admin:manage, so today's administrators keep it and it can now be taken
-// away from someone who should only be able to reshape.
-const canDelete= [requireAuth, requirePermission('admin:delete')];
 
 function clientIp(req) {
   return (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
@@ -558,215 +551,6 @@ router.get('/audit-log', ...canView, asyncHandler(async (req, res) => {
 // goes stale as new audited actions are added.
 router.get('/audit-log/actions', ...canView, asyncHandler(async (req, res) => {
   res.json(await db.query(`SELECT action, COUNT(*) AS n FROM ${T.AUDIT} GROUP BY action ORDER BY action`));
-}));
-
-// ════════════════════════════════════════════════════════════
-// TABLE MANAGEMENT — schema admin for APP DATA tables only.
-// Auth/system tables (AUTH_*) are protected; views are read-only.
-// Every identifier is validated against the catalog + a strict regex before
-// it is ever placed in DDL (identifiers can't be parameterised in T-SQL).
-// ════════════════════════════════════════════════════════════
-
-const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
-// Reject anything that would touch auth/RBAC/system objects.
-function isProtectedTable(name) {
-  const n = String(name || '').toUpperCase();
-  return n.startsWith('AUTH_') || n === 'SYSDIAGRAMS' || n.startsWith('__') || n.startsWith('SYS');
-}
-// Column type allow-list — validated before use in ALTER COLUMN.
-function normaliseType(t) {
-  const s = String(t || '').trim().toUpperCase().replace(/\s+/g, ' ');
-  const ok =
-    /^(INT|BIGINT|SMALLINT|TINYINT|BIT|DATE|DATETIME|DATETIME2|SMALLDATETIME|TIME|FLOAT|REAL|MONEY|UNIQUEIDENTIFIER)$/.test(s) ||
-    /^(NVARCHAR|VARCHAR|CHAR|NCHAR|VARBINARY)\((\d{1,4}|MAX)\)$/.test(s) ||
-    /^(DECIMAL|NUMERIC)\(\d{1,2},\d{1,2}\)$/.test(s) ||
-    /^FLOAT\(\d{1,2}\)$/.test(s);
-  return ok ? s : null;
-}
-
-// Resolve a table the caller may modify: must be a real base table (not a view), exist, not protected.
-async function resolveManageableTable(pool, name) {
-  if (!IDENT_RE.test(name)) return { error: 'Invalid table name.' };
-  if (isProtectedTable(name)) return { error: 'That table is protected (auth/system) and cannot be modified here.' };
-  const r = await pool.request().input('n', sql.NVarChar(128), name)
-    .query(`SELECT name FROM sys.tables WHERE name = @n`);
-  if (!r.recordset.length) return { error: `Base table not found (views are read-only): ${name}` };
-  return { name: r.recordset[0].name };
-}
-
-// GET /api/admin/tables — list app-data tables (+ views, read-only) with row/column counts.
-router.get('/tables', ...canView, asyncHandler(async (req, res) => {
-  const pool = await getPool();
-  const r = await pool.request().query(`
-    SELECT t.name AS name, 'table' AS kind,
-           (SELECT SUM(ps.row_count) FROM sys.dm_db_partition_stats ps WHERE ps.object_id = t.object_id AND ps.index_id IN (0,1)) AS rows,
-           (SELECT COUNT(*) FROM sys.columns c WHERE c.object_id = t.object_id) AS cols
-    FROM sys.tables t
-    UNION ALL
-    SELECT v.name, 'view', NULL,
-           (SELECT COUNT(*) FROM sys.columns c WHERE c.object_id = v.object_id)
-    FROM sys.views v
-    ORDER BY name`);
-  const list = r.recordset
-    .filter(x => !isProtectedTable(x.name))
-    .map(x => ({ name: x.name, kind: x.kind, rows: x.rows == null ? null : Number(x.rows), cols: x.cols, readOnly: x.kind === 'view' }));
-  res.json(list);
-}));
-
-// GET /api/admin/tables/:table/columns — column structure (read-only; allowed for tables & views).
-router.get('/tables/:table/columns', ...canView, asyncHandler(async (req, res) => {
-  const { table } = req.params;
-  if (!IDENT_RE.test(table) || isProtectedTable(table)) return res.status(400).json({ error: 'Invalid or protected table.' });
-  const pool = await getPool();
-  const r = await pool.request().input('t', sql.NVarChar(128), table).query(`
-    SELECT c.name, ty.name AS base_type, c.max_length, c.precision, c.scale, c.is_nullable, c.column_id,
-           CASE WHEN OBJECT_ID('dbo.' + @t, 'V') IS NOT NULL THEN 1 ELSE 0 END AS is_view
-    FROM sys.columns c
-    JOIN sys.types ty ON ty.user_type_id = c.user_type_id
-    WHERE c.object_id = OBJECT_ID('dbo.' + @t)
-    ORDER BY c.column_id`);
-  if (!r.recordset.length) return res.status(404).json({ error: `Table/view not found: ${table}` });
-  const fmt = (row) => {
-    const t = row.base_type.toUpperCase();
-    if (['NVARCHAR','NCHAR'].includes(t))  return `${t}(${row.max_length === -1 ? 'MAX' : row.max_length / 2})`;
-    if (['VARCHAR','CHAR','VARBINARY','BINARY'].includes(t)) return `${t}(${row.max_length === -1 ? 'MAX' : row.max_length})`;
-    if (['DECIMAL','NUMERIC'].includes(t)) return `${t}(${row.precision},${row.scale})`;
-    return t;
-  };
-  res.json({
-    table,
-    readOnly: !!r.recordset[0].is_view,
-    columns: r.recordset.map(c => ({ name: c.name, type: fmt(c), nullable: !!c.is_nullable })),
-  });
-}));
-
-// POST /api/admin/tables/:table/rename  { newName }
-router.post('/tables/:table/rename', ...canManage, asyncHandler(async (req, res) => {
-  const pool = await getPool();
-  const { name: table, error } = await resolveManageableTable(pool, req.params.table);
-  if (error) return res.status(400).json({ error });
-  const newName = String(req.body?.newName || '').trim();
-  if (!IDENT_RE.test(newName)) return res.status(400).json({ error: 'Invalid new table name.' });
-  if (isProtectedTable(newName)) return res.status(400).json({ error: 'New name is in a protected namespace.' });
-  const exists = await pool.request().input('n', sql.NVarChar(128), newName).query(`SELECT 1 FROM sys.objects WHERE name = @n`);
-  if (exists.recordset.length) return res.status(400).json({ error: `An object named ${newName} already exists.` });
-  await pool.request().input('o', `dbo.${table}`).input('n', newName).query(`EXEC sp_rename @o, @n`);
-  await audit({ userId: req.user.id, username: req.user.username, action: 'TABLE_RENAME', resource: `${table} -> ${newName}`, ip: clientIp(req), status: 'success' });
-  res.json({ success: true, from: table, to: newName });
-}));
-
-// POST /api/admin/tables/:table/columns/:col/rename  { newName }
-router.post('/tables/:table/columns/:col/rename', ...canManage, asyncHandler(async (req, res) => {
-  const pool = await getPool();
-  const { name: table, error } = await resolveManageableTable(pool, req.params.table);
-  if (error) return res.status(400).json({ error });
-  const col = req.params.col;
-  const newName = String(req.body?.newName || '').trim();
-  if (!IDENT_RE.test(col) || !IDENT_RE.test(newName)) return res.status(400).json({ error: 'Invalid column name.' });
-  const colExists = await pool.request().input('t', sql.NVarChar(128), table).input('c', sql.NVarChar(128), col)
-    .query(`SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('dbo.' + @t) AND name = @c`);
-  if (!colExists.recordset.length) return res.status(404).json({ error: `Column not found: ${col}` });
-  await pool.request().input('o', `dbo.${table}.${col}`).input('n', newName).query(`EXEC sp_rename @o, @n, 'COLUMN'`);
-  await audit({ userId: req.user.id, username: req.user.username, action: 'COLUMN_RENAME', resource: `${table}.${col} -> ${newName}`, ip: clientIp(req), status: 'success' });
-  res.json({ success: true, table, from: col, to: newName });
-}));
-
-// POST /api/admin/tables/:table/columns/:col/type  { newType }
-router.post('/tables/:table/columns/:col/type', ...canManage, asyncHandler(async (req, res) => {
-  const pool = await getPool();
-  const { name: table, error } = await resolveManageableTable(pool, req.params.table);
-  if (error) return res.status(400).json({ error });
-  const col = req.params.col;
-  if (!IDENT_RE.test(col)) return res.status(400).json({ error: 'Invalid column name.' });
-  const newType = normaliseType(req.body?.newType);
-  if (!newType) return res.status(400).json({ error: 'Unsupported column type. Use e.g. NVARCHAR(100), DECIMAL(18,6), INT, DATE, DATETIME.' });
-  const colRow = await pool.request().input('t', sql.NVarChar(128), table).input('c', sql.NVarChar(128), col)
-    .query(`SELECT c.is_nullable FROM sys.columns c WHERE c.object_id = OBJECT_ID('dbo.' + @t) AND c.name = @c`);
-  if (!colRow.recordset.length) return res.status(404).json({ error: `Column not found: ${col}` });
-  const nullSql = colRow.recordset[0].is_nullable ? 'NULL' : 'NOT NULL';
-  try {
-    await pool.request().query(`ALTER TABLE dbo.[${table}] ALTER COLUMN [${col}] ${newType} ${nullSql}`);
-  } catch (e) {
-    return res.status(400).json({ error: `Type change failed (data may not convert): ${e.message}` });
-  }
-  await audit({ userId: req.user.id, username: req.user.username, action: 'COLUMN_ALTER_TYPE', resource: `${table}.${col} -> ${newType}`, ip: clientIp(req), status: 'success' });
-  res.json({ success: true, table, column: col, newType });
-}));
-
-// POST /api/admin/tables/:table/columns  { name, type, nullable } — add a new column.
-router.post('/tables/:table/columns', ...canManage, asyncHandler(async (req, res) => {
-  const pool = await getPool();
-  const { name: table, error } = await resolveManageableTable(pool, req.params.table);
-  if (error) return res.status(400).json({ error });
-  const colName = String(req.body?.name || '').trim();
-  if (!IDENT_RE.test(colName)) return res.status(400).json({ error: 'Invalid column name — use letters, digits and underscores, starting with a letter or underscore (no spaces or special characters).' });
-  const newType = normaliseType(req.body?.type);
-  if (!newType) return res.status(400).json({ error: 'Unsupported column type. Use e.g. NVARCHAR(100), DECIMAL(18,6), INT, DATE, DATETIME.' });
-  const exists = await pool.request().input('t', sql.NVarChar(128), table).input('c', sql.NVarChar(128), colName)
-    .query(`SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('dbo.' + @t) AND name = @c`);
-  if (exists.recordset.length) return res.status(400).json({ error: `Column already exists: ${colName}` });
-  // New columns are added NULL by default (safe on a populated table); NOT NULL only if explicitly asked.
-  const nullSql = req.body?.nullable === false ? 'NOT NULL' : 'NULL';
-  try {
-    await pool.request().query(`ALTER TABLE dbo.[${table}] ADD [${colName}] ${newType} ${nullSql}`);
-  } catch (e) {
-    return res.status(400).json({ error: `Add column failed: ${e.message}` });
-  }
-  await audit({ userId: req.user.id, username: req.user.username, action: 'COLUMN_ADD', resource: `${table}.${colName} ${newType} ${nullSql}`, ip: clientIp(req), status: 'success' });
-  res.json({ success: true, table, column: colName, type: newType, nullable: nullSql === 'NULL' });
-}));
-
-// DELETE /api/admin/tables/:table/columns/:col — drop a column (data in it is lost).
-router.delete('/tables/:table/columns/:col', ...canDelete, asyncHandler(async (req, res) => {
-  const pool = await getPool();
-  const { name: table, error } = await resolveManageableTable(pool, req.params.table);
-  if (error) return res.status(400).json({ error });
-  const col = req.params.col;
-  if (!IDENT_RE.test(col)) return res.status(400).json({ error: 'Invalid column name.' });
-  const colExists = await pool.request().input('t', sql.NVarChar(128), table).input('c', sql.NVarChar(128), col)
-    .query(`SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('dbo.' + @t) AND name = @c`);
-  if (!colExists.recordset.length) return res.status(404).json({ error: `Column not found: ${col}` });
-  const cnt = await pool.request().input('t', sql.NVarChar(128), table)
-    .query(`SELECT COUNT(*) AS n FROM sys.columns WHERE object_id = OBJECT_ID('dbo.' + @t)`);
-  if ((cnt.recordset[0].n || 0) <= 1) return res.status(400).json({ error: 'Cannot drop the only remaining column.' });
-  try {
-    await pool.request().query(`ALTER TABLE dbo.[${table}] DROP COLUMN [${col}]`);
-  } catch (e) {
-    return res.status(400).json({ error: `Drop column failed (it may be part of a key, index, or default/constraint — remove those first): ${e.message}` });
-  }
-  await audit({ userId: req.user.id, username: req.user.username, action: 'COLUMN_DROP', resource: `${table}.${col}`, ip: clientIp(req), status: 'success' });
-  res.json({ success: true, table, column: col });
-}));
-
-// POST /api/admin/tables/:table/truncate
-router.post('/tables/:table/truncate', ...canDelete, asyncHandler(async (req, res) => {
-  const pool = await getPool();
-  const { name: table, error } = await resolveManageableTable(pool, req.params.table);
-  if (error) return res.status(400).json({ error });
-  try {
-    await pool.request().query(`TRUNCATE TABLE dbo.[${table}]`);
-  } catch (e) {
-    return res.status(400).json({ error: `Truncate failed (table may be referenced by a foreign key): ${e.message}` });
-  }
-  await audit({ userId: req.user.id, username: req.user.username, action: 'TABLE_TRUNCATE', resource: table, ip: clientIp(req), status: 'success' });
-  res.json({ success: true, table });
-}));
-
-// DELETE /api/admin/tables/:table  { confirm } — confirm must equal the table name.
-router.delete('/tables/:table', ...canDelete, asyncHandler(async (req, res) => {
-  const pool = await getPool();
-  const { name: table, error } = await resolveManageableTable(pool, req.params.table);
-  if (error) return res.status(400).json({ error });
-  if (String(req.body?.confirm || '') !== table) {
-    return res.status(400).json({ error: `Type the exact table name to confirm drop: ${table}` });
-  }
-  try {
-    await pool.request().query(`DROP TABLE dbo.[${table}]`);
-  } catch (e) {
-    return res.status(400).json({ error: `Drop failed (table may be referenced by a foreign key or view): ${e.message}` });
-  }
-  await audit({ userId: req.user.id, username: req.user.username, action: 'TABLE_DROP', resource: table, ip: clientIp(req), status: 'success' });
-  res.json({ success: true, dropped: table });
 }));
 
 module.exports = router;

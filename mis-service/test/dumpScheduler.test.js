@@ -134,7 +134,6 @@ stubModule('db/dumpStore', {
 });
 stubModule('db/authStore', { T: { USERS: 'USERS' }, query: async () => [] });
 stubModule('utils/mailer', { mailConfigured: () => false, createTransporter: () => { throw new Error('no mail in tests'); }, mailFrom: () => '' });
-stubModule('routes/sfGandolaUpload', { kpiLoad: { start: () => ({ jobId: 'k1' }), status: () => ({ status: 'completed', files: 2 }) } });
 const startStub = (kind) => () => { dumpsStub.started.push(kind); return { jobId: `job_${kind}_${dumpsStub.started.length}` }; };
 stubModule('routes/saleplan', {
   dumps: new Proxy({}, {

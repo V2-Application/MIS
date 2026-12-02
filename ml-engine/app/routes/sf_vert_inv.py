@@ -24,6 +24,12 @@ WHICH PLANT A SOURCE ROW BELONGS TO (the format's Sheet2, and the sample)
                                          store rows are the same pieces, so the company HUB-PRD
                                          total counts them twice, as the sample does
   ZWM_PICKING_PEN_PRD_RFC PLANT (DC)     PICK_PENDING
+  ZWM_PICKING_PEN_PRD_RFC_SF STORE       ST_STO_PEN (sto_at_store only) - the SAME pending pieces keyed
+                                         on the RECEIVING store, so against the DC's PICK_PENDING a
+                                         grand total counts them twice, as HUB-PRD does. _SF keeps the
+                                         latest day only (no history, no STORE in the RFC table), so
+                                         these rows exist only when the as-of's pick day IS _SF's day:
+                                         CL only, OP 0. Blank-STORE rows stay on the DC row alone.
   LQUA SDC bins are NOT read: they are the stores' LGORT 0002 stock, already a row.
 
 THE UNIVERSE: SEG APP / GM / MKT, DIV not SCRAP. The sample drops NT (hard tags, packing: 105K of
@@ -64,6 +70,9 @@ BCG_TBL = f"{DB}.BRONZE.ET_ZWM_PRD_BCG_REP_RFC"
 HUB_TBL = f"{DB}.BRONZE.ZWM_PRD_HUB"
 PTL_TBL = f"{DB}.BRONZE.ET_ZWM_PTL_STK_RFC"
 PICK_TBL = f"{DB}.BRONZE.ZWM_PICKING_PEN_PRD_RFC"
+# The same pick-pending book with the receiving STORE (and HUB) on it - one PUR_DATE, reloaded whole.
+# Measured 01-Dec-2026: row for row the RFC table's day (379,317 rows, 20.44 lakh PEN_QTY).
+STO_SF_TBL = f"{DB}.BRONZE.ZWM_PICKING_PEN_PRD_RFC_SF"
 
 MEASURES = ["OP_Q", "OP_V", "CL_Q", "CL_V", "NEG_Q", "NEG_V"]
 # Format header names, for the grid and the CSV.
@@ -113,9 +122,15 @@ def _source_days(cur, d):
         cl = _one(cur, f"SELECT MAX({col}) FROM {tbl} WHERE {col} <= '{ds}'")
         op = _one(cur, f"SELECT MAX({col}) FROM {tbl} WHERE {col} < '{cl}'") if cl else None
         src[f"{key}_cl"], src[f"{key}_op"] = cl, op
+    # SRC_RUN_ID is NULL on every row from 26-Sep-2026 (one load per day since), so a NULL run
+    # means "the whole day" - see the PICK leg in _build_sql. Before that a day held several runs.
     for k in ("cl", "op"):
         day = src[f"pick_{k}"]
         src[f"pick_{k}_run"] = _one(cur, f"SELECT MAX_BY(SRC_RUN_ID, LOADED_AT) FROM {PICK_TBL} WHERE PUR_DATE = '{day}'") if day else None
+    # ST_STO_PEN (store side): only when _SF's one day is the day the DC's PICK_PENDING reads.
+    sto_day = _one(cur, f"SELECT MAX(PUR_DATE) FROM {STO_SF_TBL}")
+    src["sto_cl"] = sto_day if sto_day and src["pick_cl"] and sto_day == src["pick_cl"] else None
+    src["sto_op"] = None
     lq_cl = _one(cur, f"SELECT MAX(SNAP_DATE) FROM {LQS_TBL} WHERE SNAP_DATE <= '{ds}'")
     src["lq_cl"] = lq_cl
     src["lq_cl_run"] = _one(cur, f"SELECT MAX_BY(SRC_RUN_ID, SNAP_TS) FROM {LQS_TBL} WHERE SNAP_DATE = '{lq_cl}'") if lq_cl else None
@@ -161,8 +176,15 @@ def _lq_types(typ):
     return f"(TRIM({typ}) LIKE 'E%' OR TRIM({typ}) LIKE 'CL%' OR TRIM({typ}) IN ({MSA_LGTYPS}))"
 
 
+def _pick_run(day, run):
+    """The PICK rows of one source day: its chosen run, or the whole day when the run is NULL."""
+    if not day:
+        return "FALSE"
+    return f"(k.PUR_DATE = {_dl(day)}" + (f" AND k.SRC_RUN_ID = {_sl(run)})" if run else ")")
+
+
 def _build_sql(src, article=False, et_rule=ET_LGORT_RULE, net=False, moves=None, universe=UNIVERSE,
-               v02_split=False, prd_at_rdc=False, ptl_at_rdc=False):
+               v02_split=False, prd_at_rdc=False, ptl_at_rdc=False, sto_at_store=False):
     """article=True keeps the article (and its GEN_ART / CLR) instead of summing it away - the
     article-level copy of this report (sf_vert_inv_art.py). et_rule is the SQL condition (over
     sm.ST_TYP and et.SLOC) for which ET_STOCK_DATA LGORTs become rows. net=True makes OP / CL the
@@ -188,6 +210,15 @@ def _build_sql(src, article=False, et_rule=ET_LGORT_RULE, net=False, moves=None,
   SELECT IFF(b.PRD_DATE::DATE = {_dl(src['bcg_cl'])}, 'CL', 'OP'), TRIM(b.VSTEL), TRIM(b.VSTEL) || '-PRD',
          'ET_ZWM_PRD_BCG_REP_RFC', LTRIM(TRIM(b.MATNR),'0'), b.VEMNG, b.VERPR
     FROM {BCG_TBL} b WHERE b.PRD_DATE::DATE IN ({_dl(src['bcg_cl'])}, {_dl(src['bcg_op'])})""" if prd_at_rdc else "")
+    # sto_at_store (the article page, user ask 2026-12-02): ST_STO_PEN at the receiving store - see
+    # the docstring. PEN_QTY = 0 rows (fully scanned) are dropped so they add no empty rows.
+    sto_st = (f"""
+  UNION ALL
+  SELECT 'CL', UPPER(TRIM(s.STORE)), 'ST_STO_PEN', 'ZWM_PICKING_PEN_PRD_RFC_SF',
+         LTRIM(TRIM(s.MATERIAL),'0'), s.PEN_QTY, NULL
+    FROM {STO_SF_TBL} s
+   WHERE s.PUR_DATE = {_dl(src['sto_cl'])} AND s.PEN_QTY > 0 AND NVL(TRIM(s.STORE),'') <> ''"""
+              if sto_at_store and src.get("sto_cl") else "")
     mv_cols = ", SUM(IFF(a.K = 'IN', a.Q, 0)), SUM(IFF(a.K = 'OUT', a.Q, 0))" if moves else ""
     keys = ('a.ST_CD, pm.SEG, pm."DIV", pm.SUB_DIV, pm.MJ, pm.GEN_ART, pm.CLR, a.ART, a.SLOC, a.SRC, pm.ART_TYPE' if article
             else 'a.ST_CD, pm.SEG, pm."DIV", pm.SUB_DIV, pm.MJ, a.SLOC, a.SRC')
@@ -245,11 +276,10 @@ rws AS (
          'ZWM_PRD_HUB', LTRIM(TRIM(h.ARTICLE),'0'), h.QTY, h.VALUE
     FROM {HUB_TBL} h WHERE h.PUR_DATE IN ({_dl(src['hub_cl'])}, {_dl(src['hub_op'])})
   UNION ALL
-  SELECT IFF(k.SRC_RUN_ID = {_sl(src['pick_cl_run'])}, 'CL', 'OP'), TRIM(k.PLANT), 'PICK_PENDING',
+  SELECT IFF(k.PUR_DATE = {_dl(src['pick_cl'])}, 'CL', 'OP'), TRIM(k.PLANT), 'PICK_PENDING',
          'ZWM_PICKING_PEN_PRD_RFC', LTRIM(TRIM(k.MATERIAL),'0'), k.PEN_QTY, NULL
     FROM {PICK_TBL} k
-   WHERE k.PUR_DATE IN ({_dl(src['pick_cl'])}, {_dl(src['pick_op'])})
-     AND k.SRC_RUN_ID IN ({_sl(src['pick_cl_run'])}, {_sl(src['pick_op_run'])}){moves or ''}),
+   WHERE {_pick_run(src['pick_cl'], src['pick_cl_run'])} OR {_pick_run(src['pick_op'], src['pick_op_run'])}{sto_st}{moves or ''}),
 art AS (
   SELECT r.K, r.ST_CD, r.SLOC, r.SRC, r.ART, SUM(r.Q) Q,
          IFF(COUNT(r.V) > 0, SUM(r.V), SUM(r.Q) * COALESCE(MAX(rt.R), MAX(cr.R), 0)) V

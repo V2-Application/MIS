@@ -65,7 +65,7 @@ from pydantic import BaseModel
 
 from .. import mis_run_log
 from .. import sf_cancel
-from ..worker.auto_gandola_sf import get_sf_connection
+from ..sf_gandola_conn import get_sf_connection
 from .sf_gandola import _stream_csv
 
 logger = logging.getLogger(__name__)

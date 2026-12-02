@@ -22,7 +22,7 @@ import toast from 'react-hot-toast';
 import MisRangeHealth from '../components/MisRangeHealth';
 import { BuilderHeader, BuilderIdentity, BuilderFrame } from '../components/ReportBuilder';
 import { ReportListHeader, ReportListEmpty, ReportCard } from '../components/ReportList';
-import { getSfMisCatalogue, listSfMisReports, saveSfMisReport, deleteSfMisReport,
+import { getSfMisCatalogue, misMasterValues, listSfMisReports, saveSfMisReport, deleteSfMisReport,
          runSfMisReport, exportSfMisReport, getSfMisTemplate, getSfMisTemplateInfo,
          uploadSfMisTemplate, exportSfMisTemplateXlsx, misDumpNow,
          misDumpStatus, misColumnValues, startMisBook, downloadMisBook } from '../services/api';
@@ -35,6 +35,8 @@ import ValuePicker from '../components/ValuePicker';
 import MisBookSheets from '../components/MisBookSheets';
 import { sheetRow, sheetsProblem } from '../lib/misBook';
 import ColumnMenu from '../components/ColumnMenu';
+import TreeGrid from '../components/TreeGrid';
+import { ReportToolbar, RowsByChips, fullCls } from '../components/ReportToolbar';
 
 const PAGE_SIZE = 200;
 /* THE ONE DIMENSION THE REPORT PAGE CAN FILTER ON WITHOUT THE REPORT CARRYING IT.
@@ -2834,6 +2836,17 @@ export function SfMisReportView() {
   const [folderLevels, setFolderLevels] = useState([]);
   const fileRef = useRef(null);
   const abort = useRef(null);
+  /* The shared report toolbar (components/ReportToolbar.jsx), THIS VISIT ONLY like the layout
+     toggle: `groupBy` is the "Rows by" chips - the saved grouping reordered or rolled up (null =
+     as saved), sent to the engine as group_by, which accepts only a subset of the saved columns.
+     Hidden columns are cut out of the grid on screen; the exports keep every column. */
+  const [groupBy, setGroupBy] = useState(null);
+  const [hiddenCols, setHiddenCols] = useState([]);
+  const [showFilters, setShowFilters] = useState(true);
+  const [full, setFull] = useState(false);
+  // Tree (V2Pulse's explorer Tree): one engine run per opened level, the drill path as the levels
+  const [mode, setMode] = useState('detail');
+  const gridRef = useRef(null);
 
   const { filters, colFilters } = useMemo(() => splitConds(conds), [conds]);
   const filtered = Object.keys(conds).length;
@@ -2859,7 +2872,8 @@ export function SfMisReportView() {
   const scope = useMemo(() => ({
     filters: Object.keys(filters).length ? filters : undefined,
     col_filters: colFilters.length ? colFilters : undefined,
-  }), [filters, colFilters]);
+    group_by: groupBy || undefined,
+  }), [filters, colFilters, groupBy]);
 
   const setCond = (col, cond) => {
     setConds(m => {
@@ -2932,6 +2946,7 @@ export function SfMisReportView() {
     // dependency of the run effect below - so opening a report fired a second full query for no
     // reason. Reset only when there is something to reset.
     setConds(c => (Object.keys(c).length ? {} : c));
+    setGroupBy(null); setHiddenCols([]);
     valCache.current.clear();
   }, [slug]);
   /* Flipping the layout RENAMES every value column - S_MTD__SALE_V becomes a row plus an MTD
@@ -2953,7 +2968,7 @@ export function SfMisReportView() {
     // eslint-disable-next-line
   }, [layout]);
   useEffect(() => { run(page); /* eslint-disable-next-line */ },
-            [slug, from, to, page, sortCol, sortDir, conds, layout]);
+            [slug, from, to, page, sortCol, sortDir, conds, layout, groupBy]);
 
   /* The layout ON SCREEN. Not the same thing as the toggle's own state: that stays null until
      somebody touches it, and until then what is on screen is whatever the report was saved with
@@ -3152,9 +3167,54 @@ export function SfMisReportView() {
   };
 
   const totalPages = res ? Math.max(1, Math.ceil(res.total / PAGE_SIZE)) : 1;
+  /* The grid's copy of the result without the columns ticked off in Columns. Grouping and label
+     columns are never offered for hiding, so the layouts' index lookups (BLOCK / MEASURE /
+     PERIOD) still find their columns. */
+  const keyCols = new Set([...(res?.keys || []), ...(res?.definition?.group_by || []), 'DT',
+    VERT_DATE, VERT_BLOCK, VERT_MEAS, VERT_PLANT, VERT_SLOC, PERIOD_COL]);
+  const hideable = (res?.columns || []).filter(c => !keyCols.has(c));
+  const gridRes = (!res || !hiddenCols.length) ? res : (() => {
+    const keep = res.columns.map((c, j) => (hiddenCols.includes(c) ? -1 : j)).filter(j => j >= 0);
+    return { ...res, columns: keep.map(j => res.columns[j]), rows: res.rows.map(r => keep.map(j => r[j])) };
+  })();
+  const savedGb = res?.savedGroupBy || res?.definition?.group_by || [];
+  const curGb = groupBy || savedGb;   // the chips / radio follow a click at once, not the next result
+  const setRowsBy = (v) => {
+    setGroupBy(v.length === savedGb.length && v.every((x, i) => x === savedGb[i]) ? null : v);
+    setPage(1);
+    // A sort or header filter on a level that is no longer a column would name nothing.
+    setSortCol(sc => (sc && savedGb.includes(sc) && !v.includes(sc) ? '' : sc));
+    setConds(c => {
+      const keep = Object.fromEntries(Object.entries(c).filter(([k]) => !(savedGb.includes(k) && !v.includes(k))));
+      return Object.keys(keep).length === Object.keys(c).length ? c : keep;
+    });
+  };
+
+  /* Tree: the rows of one level - the report re-grouped to the path down to that level (the engine's per-run
+     group_by), filtered to the opened row's ancestors, always horizontal. Largest first by the first measure. */
+  const treeFetch = async (depth, anc) => {
+    const gb = curGb.slice(0, depth + 1);
+    const f = { ...(scope.filters || {}) };
+    Object.entries(anc).forEach(([k, v]) => { f[k] = [v ?? '']; });
+    const { data } = await runSfMisReport({
+      slug, from_date: from, to_date: to, page: 1, limit: 2000, layout: 'horizontal',
+      group_by: gb, filters: Object.keys(f).length ? f : undefined, col_filters: scope.col_filters });
+    const cols = data.columns || [];
+    const keys = new Set(data.keys || gb);
+    const ki = cols.indexOf(gb[gb.length - 1]);
+    const meas = cols.filter(c => !keys.has(c));
+    return {
+      measures: meas.map(c => ({ id: c, label: headLabel(c) })),
+      more: (data.total || 0) > (data.rows || []).length,
+      rows: (data.rows || []).map(r => ({
+        value: r[ki] == null ? '' : String(r[ki]), label: r[ki] == null ? '' : String(r[ki]),
+        cells: Object.fromEntries(meas.map(c => [c, r[cols.indexOf(c)]])),
+      })),
+    };
+  };
 
   return (
-    <div className="p-4 md:p-6 space-y-4">
+    <div className={`p-4 md:p-6 space-y-4 ${fullCls(full)}`}>
       {/* A saved report is re-aggregated from the day-wise facts at run time (db-scripts/304), so
           its numbers are only ever as complete as the days underneath them. A definition cannot go
           stale; the DATA can, and until this strip existed nothing said so. */}
@@ -3174,6 +3234,47 @@ export function SfMisReportView() {
           )}
         </div>
         <Link to="/sf-mis" className="text-xs text-gray-500 hover:text-sky-600 shrink-0">All reports →</Link>
+      </div>
+
+      <div className="border border-gray-200 dark:border-gray-700 rounded-xl p-3 space-y-2 bg-white dark:bg-gray-900">
+        <ReportToolbar
+          presets={{
+            storageKey: `mis.presets.misReport.${slug}`,
+            builtin: savedGb.length ? [{ name: 'As saved', groupBy: null, layout: null, hiddenCols: [], scaled: false }] : [],
+            snapshot: () => ({ groupBy, layout, hiddenCols, scaled, conds }),
+            onApply: (p) => {
+              setGroupBy(p.groupBy && p.groupBy.every(c => savedGb.includes(c)) ? p.groupBy : null);
+              setLayout(p.layout || null); setHiddenCols(p.hiddenCols || []); setScaled(!!p.scaled);
+              if (p.conds) setConds(p.conds);
+              setPage(1);
+            },
+          }}
+          jumpRef={gridRef}
+          mode={mode} onMode={setMode} treeAvailable={savedGb.length > 0}
+          treeNote='Tree needs a report grouped by at least one level'
+          filterCount={filtered} filtersOpen={showFilters} onFilters={() => setShowFilters(v => !v)}
+          onClearFilters={() => { setConds({}); setPage(1); }}
+          unit={scaled ? 'KL' : 'R'} onUnit={u => setScaled(u === 'KL')}
+          unitOptions={[{ key: 'R', label: '₹', title: 'Full numbers' }, { key: 'KL', label: 'K / L', title: 'Thousands / lakhs' }]}
+          columns={hideable.map(c => ({ id: c, label: headLabel(c) }))}
+          hiddenCols={hiddenCols} onHiddenCols={setHiddenCols}
+          onExcel={pageCan('export') ? () => (tpl.exists ? exportFormatted() : doExport()) : undefined}
+          excelTitle={tpl.exists ? 'Formatted export (the uploaded template)' : 'Export the whole report (CSV - upload a template for a formatted xlsx)'}
+          full={full} onFull={() => setFull(f => !f)}
+        rowsBy={!savedGb.length ? undefined : { levels: savedGb.map(c => ({ key: c, label: headLabel(c) })), value: curGb, onChange: setRowsBy, label: 'Drill path', grain: savedGb,
+          filters: Object.fromEntries(Object.entries(conds).filter(([k, c]) => savedGb.includes(k) && c?.op === IN_OP && c.vals?.length).map(([k, c]) => [k, c.vals])),
+          onFilters: (nf) => savedGb.forEach(k => { if (nf[k]?.length) setCond(k, { op: IN_OP, vals: nf[k] }); else if (conds[k]?.op === IN_OP) setCond(k, null); }),
+          // the fast store / product master first (narrowed by the levels picked above); the report's own scan
+          // only for columns with no master (dates, article numbers...)
+          loadValues: async (k, sc) => {
+            try {
+              const { data } = await misMasterValues(k, Object.keys(sc || {}).length ? sc : undefined);
+              if (Array.isArray(data?.values)) return data.values;
+            } catch { /* fall back */ }
+            return loadValues(k);
+          } }}
+        />
+        
       </div>
 
       <div className="flex flex-wrap items-end gap-3 border border-gray-200 dark:border-gray-700 rounded-xl p-3">
@@ -3198,9 +3299,6 @@ export function SfMisReportView() {
                + 'THIS VISIT ONLY. The report keeps the layout it was saved with, and so do the\n'
                + 'formatted export, the folder write and the nightly dump. The Raw CSV follows\n'
                + 'what is on screen.'} />
-        <label className="flex items-center gap-1.5 text-xs cursor-pointer">
-          <input type="checkbox" checked={scaled} onChange={e => setScaled(e.target.checked)} /> K / L
-        </label>
         {/* ART TYPE - the one filter this page can apply to a column the report need not print.
             It goes into the page's OWN conditions under ART_TYPE, so everything downstream of
             splitConds already carries it: the run, both exports and the folder write. THIS VISIT
@@ -3257,7 +3355,7 @@ export function SfMisReportView() {
             {filtered ? <Filter size={13} /> : <Download size={13} />}
             {levels.length ? `Export per ${levels.join(' + ')}`
                            : fmt === 'template' ? 'Export Format' : 'Export CSV'}
-            {filtered && <span className="font-normal opacity-80">· filtered</span>}
+            {filtered > 0 && <span className="font-normal opacity-80">· filtered</span>}
           </button>
           <button onClick={downloadTpl} disabled={!tpl.exists || !pageCan('export')}
             title={!pageCan('export') ? pageDenyTitle('export') : (tpl.exists ? 'Download the template that is live for this report'
@@ -3311,7 +3409,7 @@ export function SfMisReportView() {
           {dumpBusy ? <Loader2 size={13} className="animate-spin" />
                     : filtered ? <Filter size={13} /> : <FolderOpen size={13} />}
           {dumpBusy ? 'Writing…' : 'Write to folder'}
-          {!dumpBusy && filtered && <span className="font-normal opacity-85">· filtered</span>}
+          {!dumpBusy && filtered > 0 && <span className="font-normal opacity-85">· filtered</span>}
         </button>
         <p className="text-[11px] text-gray-500 basis-full">
           {folderLevels.length
@@ -3350,7 +3448,7 @@ export function SfMisReportView() {
         {/* Every active condition, in one line, with the column it sits on. A filter set eight
             columns to the right is otherwise invisible until you scroll to it — which is how
             someone ends up reading a filtered grid as the whole report. */}
-        {filtered > 0 && (
+        {filtered > 0 && showFilters && (
           <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 bg-sky-50/70 dark:bg-sky-900/20 border-b border-gray-200 dark:border-gray-700">
             <Filter size={12} className="text-sky-600 dark:text-sky-400 shrink-0" />
             {Object.entries(conds).map(([col, c]) => (
@@ -3375,9 +3473,19 @@ export function SfMisReportView() {
             </span>
           </div>
         )}
-        <ResultGrid res={res} busy={busy} scaled={scaled} onSort={onSort}
-          sortCol={sortCol} sortDir={sortDir}
-          conds={conds} onCond={setCond} loadValues={loadValues} />
+        <div ref={gridRef} className={mode === 'tree' ? 'overflow-auto max-h-[75vh]' : ''}>
+          {mode === 'tree' ? (
+            <TreeGrid
+              levels={curGb.map(c => ({ key: c, label: headLabel(c) }))}
+              resetKey={JSON.stringify([slug, from, to, curGb, scope.filters, scope.col_filters, scaled])}
+              fmt={(c, v) => (v === null || v === undefined || v === '' ? '' : fmtCell(c, v, scaled))}
+              fetchLevel={treeFetch} />
+          ) : (
+            <ResultGrid res={gridRes} busy={busy} scaled={scaled} onSort={onSort}
+              sortCol={sortCol} sortDir={sortDir}
+              conds={conds} onCond={setCond} loadValues={loadValues} />
+          )}
+        </div>
       </div>
     </div>
   );

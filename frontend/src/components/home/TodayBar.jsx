@@ -1,9 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarDays, CheckCircle2, AlertTriangle, Loader2, UploadCloud, Database, CalendarPlus } from 'lucide-react';
-import { useJobs } from '../../contexts/useJobs';
+import { CalendarDays, Database, CalendarPlus } from 'lucide-react';
 import { useAuth } from '../../contexts/useAuth';
-import { getDashboardStats, getHomeFreshness, getHomeEvents } from '../../services/api';
+import { getHomeFreshness, getHomeEvents } from '../../services/api';
 import { EVENT_KINDS } from './eventKinds';
 import EventsManager from './EventsManager';
 import ProgressRing from '../hud/ProgressRing';
@@ -13,11 +12,7 @@ import ProgressRing from '../hud/ProgressRing';
  *   data freshness — is yesterday's sale / stock in? (MIS Monitor verdicts)
  *   event countdowns — sale events, plan freezes, deadlines (admin-kept, per role)
  *   month-end countdown (amber in the last 3 days)
- *   live background jobs with progress, or "no jobs running"
- *   jobs that failed in the last 24 h (red)
- *   last data upload
- * Jobs come from JobsContext — the same feed as the header bell, so nothing new
- * is polled for them. Freshness re-checks every 10 min (server caches 5). */
+ * Freshness re-checks every 10 min (server caches 5). */
 
 function isoWeek(d) {
   const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
@@ -85,9 +80,7 @@ function EventChip({ e, style }) {
 const MAX_EVENTS = 3;
 
 export default function TodayBar() {
-  const { jobs } = useJobs();
   const { hasPermission } = useAuth();
-  const [lastUpload, setLastUpload] = useState(null);
   const [fresh, setFresh] = useState(null);
   const [events, setEvents] = useState([]);
   const [canEdit, setCanEdit] = useState(false);
@@ -100,9 +93,6 @@ export default function TodayBar() {
   }, []);
 
   useEffect(() => {
-    getDashboardStats()
-      .then(r => { const u = r.data?.recent_uploads?.[0]; if (u?.UPLOADED_AT) setLastUpload(u); })
-      .catch(() => {});
     loadEvents();
     const loadFresh = () => getHomeFreshness()
       .then(r => setFresh(r.data?.kinds?.length ? r.data : null))
@@ -119,10 +109,6 @@ export default function TodayBar() {
   const monthName = now.toLocaleDateString('en-IN', { month: 'short' });
   const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   const left = lastDay - now.getDate();
-
-  const running = (jobs || []).filter(j => ['running', 'queued', 'starting'].includes(j.status));
-  const failed = (jobs || []).filter(j => j.status === 'error' && Date.now() - new Date(j.updatedAt || j.createdAt || 0) < 86400000);
-  const jobsLink = undefined;   // the System > Jobs page was removed
 
   const worst = fresh ? fresh.kinds.reduce((w, k) => (WORST[k.level] > WORST[w] ? k.level : w), 'green') : 'green';
 
@@ -176,43 +162,6 @@ export default function TodayBar() {
              label="Add or edit Home events">
           <CalendarPlus size={17} strokeWidth={1.6} aria-hidden="true" className="text-brand" />
           {events.length ? null : <KV k="Events">Add event</KV>}
-        </Pod>
-      )}
-
-      {running.length === 0 ? (
-        <Pod style={delay()} tone="green" to={jobsLink}>
-          <CheckCircle2 size={17} strokeWidth={1.6} aria-hidden="true" className="text-success" />
-          <KV k="Background jobs">No jobs running</KV>
-        </Pod>
-      ) : running.slice(0, 3).map(j => {
-        const pct = j.total ? Math.min(100, Math.round((j.saved || 0) / j.total * 100)) : null;
-        return (
-          <Pod key={`${j.kind}:${j.id}`} style={delay()} tone="blue" to={jobsLink} title={j.phase || j.status}>
-            <Loader2 size={17} strokeWidth={1.6} aria-hidden="true" className="animate-spin text-neon-cyan" />
-            <KV k={`${j.label} #${j.id}`}>
-              <span className="inline-flex items-center gap-2">
-                {pct != null && (
-                  <span className="hm-meter" aria-hidden="true"><span className="today-bar" style={{ width: `${pct}%` }} /></span>
-                )}
-                {pct != null ? `${pct}%` : (j.phase || j.status)}
-              </span>
-            </KV>
-          </Pod>
-        );
-      })}
-      {running.length > 3 && <Pod style={delay()} tone="blue" to={jobsLink}><KV k="Jobs">+{running.length - 3} more</KV></Pod>}
-
-      {failed.length > 0 && (
-        <Pod style={delay()} tone="red" to={jobsLink} title={failed.map(j => `${j.label} #${j.id}: ${j.message || 'error'}`).join('\n')}>
-          <AlertTriangle size={17} strokeWidth={1.6} aria-hidden="true" className="text-danger today-shake" />
-          <KV k="Failed today">{failed.length} job{failed.length > 1 ? 's' : ''}</KV>
-        </Pod>
-      )}
-
-      {lastUpload && (
-        <Pod style={delay()} title={`${lastUpload.UPLOAD_TYPE} · ${lastUpload.FILE_NAME || ''}`}>
-          <UploadCloud size={17} strokeWidth={1.6} aria-hidden="true" className="text-neon-cyan" />
-          <KV k="Last upload">{ago(lastUpload.UPLOADED_AT)}</KV>
         </Pod>
       )}
 

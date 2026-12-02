@@ -278,6 +278,9 @@
     "/aks/plan-store-live": [
       "aks_plan360:view"
     ],
+    "/mis/fest-split": [
+      "aks_plan360:view"
+    ],
     "/aks/dw-auto-sale": [
       "aks_dw_auto_sale:view"
     ],

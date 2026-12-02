@@ -10,7 +10,6 @@ import NotFound from './pages/NotFound';
 import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { useTheme } from './contexts/useTheme';
-import { JobsProvider } from './contexts/JobsContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
@@ -45,6 +44,7 @@ const SfVarPoPendReportManager = lazy(() => import('./pages/SfVarPoPendReports')
 const SfVarPoPendReportView = lazy(() => import('./pages/SfVarPoPendReports').then(m => ({ default: m.SfVarPoPendReportView })));
 const SfScmReport = lazy(() => import('./pages/SfScmReport'));
 const MisDispVsSale = lazy(() => import('./pages/MisDispVsSale'));
+const MisFestSplit = lazy(() => import('./pages/MisFestSplit'));
 const SfAllocGapReport = lazy(() => import('./pages/SfAllocGapReport'));
 const SfStMjGap = lazy(() => import('./pages/SfStMjGap'));
 import ResetPassword from './pages/ResetPassword';
@@ -339,6 +339,8 @@ function AppLayout() {
             <Route path='/admin/roles'              element={<ProtectedRoute perm='admin:view'><RoleManagement /></ProtectedRoute>} />
             <Route path='/aks/plan-live-360'          element={<ProtectedRoute perm='aks_plan360:view'><Aks.AksPlanLive360 /></ProtectedRoute>} />
             <Route path='/aks/plan-store-live'        element={<ProtectedRoute perm='aks_plan360:view'><Aks.AksPlanStoreLive /></ProtectedRoute>} />
+            {/* DAY WISE FESTIVAL SPLIT - V2Pulse PLN_FEST_SPLIT (PULSE.PLN_FEST_SPLIT), Plans folder permission */}
+            <Route path='/mis/fest-split'             element={<ProtectedRoute perm='aks_plan360:view'><MisFestSplit /></ProtectedRoute>} />
             {/* CATCH-ALL, and it must stay LAST. Without it an unmatched path rendered an
                 empty <main> inside a working shell: no message, nothing to click, and
                 indistinguishable from a render crash. */}
@@ -365,7 +367,6 @@ export default function App() {
   return (
     <ThemeProvider>
     <AuthProvider>
-    <JobsProvider>
       <Routes>
         <Route path='/login'          element={<Login />} />
         <Route path='/unauthorized'   element={<Unauthorized />} />
@@ -377,7 +378,6 @@ export default function App() {
             navigates is inside it; its escape hatch is a hard reload. */}
         <Route path='/*'              element={<ErrorBoundary label="the app shell"><AppLayout /></ErrorBoundary>} />
       </Routes>
-    </JobsProvider>
     </AuthProvider>
     </ThemeProvider>
   );

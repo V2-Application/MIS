@@ -35,7 +35,7 @@ import socket
 import uuid
 from datetime import datetime, timezone
 
-from .worker.auto_gandola_sf import get_sf_connection
+from .sf_gandola_conn import get_sf_connection
 
 logger = logging.getLogger(__name__)
 

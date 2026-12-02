@@ -30,35 +30,6 @@ const { dumps } = require('../routes/saleplan');
 const { ownsViewKind, ownedKindSql, SCHEDULER_ENABLED, APP_MODULE } = require('../config/appModule');
 // Per-schedule mutex, transient-error retry and the fail-closed overlap guard (30-Nov-2026).
 const { createScheduleMutex, withRetry, checkOverlap } = require('./runGuard');
-/* The month-wise KPI load is a schedulable JOB rather than a dump — it runs the two loader
-   procedures instead of writing files. Its module exposes the SAME { start, status } contract as
-   `dumps`, so everything below dispatches on the kind and then treats them identically. */
-const { kpiLoad } = require('../routes/sfGandolaUpload');
-const KPI_LOAD_VIEW = 'month_kpi_load';
-/* The article-grain twin (db-scripts/269) — same starter, different table slug. */
-const ART_KPI_LOAD_VIEW = 'month_art_kpi_load';
-const KPI_LOAD_VIEWS = new Set([KPI_LOAD_VIEW, ART_KPI_LOAD_VIEW]);
-/* Which Gandola table each kind loads. Kept as data rather than an if/else so adding a third
-   proc-loaded table is one line here and one in the route's VIEW_KINDS. */
-const KPI_LOAD_TABLE = { [KPI_LOAD_VIEW]: 'month_kpi_data', [ART_KPI_LOAD_VIEW]: 'month_art_kpi_data' };
-/* Stall budget for the KPI load. Its only progress signal is "procedures finished" (1 of 2, then
-   2 of 2), so the budget has to cover ONE Snowflake CALL returning — the main proc is minutes per
-   month and an ALL-months run is 12x that. 90 min is wedged, not slow. Per-schedule TIMEOUT_MIN
-   still overrides it, exactly as it does for a dump. */
-const KPI_LOAD_STALL_MIN = 90;
-/* The ARTICLE load needs its own, much larger budget — NOT because it is "slow" but because of
-   what the progress signal is. `files` counts PROCEDURES FINISHED (1 of 2, then 2 of 2), so the
-   budget has to cover ONE Snowflake CALL returning, start to finish, with nothing reported in
-   between. Measured on FY 2026-2027 / AUG, all stores, Small warehouse: 761 s for the 8-family
-   CALL (it builds a 952-MILLION-row daily store x article fact, 5.8 min of that, then aggregates
-   it against the eight windows) + 69 s for the 4-family one, writing 48.4M rows. So ~13 min of
-   silence is NORMAL, and a month with more assortment or a busier warehouse is a multiple of it.
-   90 minutes would reap a healthy load as wedged and leave the table half-written.
-   4 hours — ~18x the measured run — is "something is actually broken", not "this month is big". A per-schedule TIMEOUT_MIN
-   still overrides it, exactly as it does for a dump. */
-const ART_KPI_LOAD_STALL_MIN = 240;
-const KPI_STALL_MIN_BY_VIEW = { month_kpi_load: KPI_LOAD_STALL_MIN,
-                                month_art_kpi_load: ART_KPI_LOAD_STALL_MIN };
 
 // ── Instance identity ─────────────────────────────────────────────────────────
 // PROD and a developer's localhost point at the SAME DEMANFORCASTING database, so DUMP_SCHEDULE_RUN
@@ -110,116 +81,6 @@ const bkSoft = (label, fn) => bk(label, fn)
   .catch(e => { console.warn(`[dump-sched] ${label}: not written - ${String(e && e.message || e).split('\n')[0]}`); });
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-
-// ── View kinds ────────────────────────────────────────────────────────────────
-// THREE families, distinguished only by which starter + option shape they use:
-//
-//  1. 'plan' / 'gap' — the WEEK-grain D-Report / D-Gap dump: dumps.start + toDumpOpts
-//     (_runReportDump; levels × formats × week-split × parallel, upstream /sf-gandola).
-//  2. 'monthly_plan' / 'monthly_gap' — the MONTH-grain D-Monthly / D-Monthly Gap dump. The SAME
-//     dump engine and the same starter; only the period axis differs (`months` + monthSplit,
-//     upstream /sf-monthly). Listed in MONTH_VIEWS, and deliberately NOT in STORE_PLAN_VIEWS.
-//  3. everything in STORE_PLAN_VIEWS — a store-hierarchy roll-up dump: dumps.startStorePlan +
-//     toStorePlanOpts (_runStorePlanDump): ONE file per format for the whole period range, read from
-//     the level's generated table (or its latest saved snapshot with source:'live'). Values are
-//     _STORE_PLAN_LEVELS keys in routes/saleplan.js. Most are week-period; the three in
-//     MONTH_PERIOD_STORE_PLAN_VIEWS are month-period (the axis is a property of the LEVEL, not of
-//     this family — see _storePlanPeriodOf in routes/saleplan.js).
-//
-// In all three cases the value is also the VIEW_KIND stored in DUMP_SCHEDULE.
-const STORE_PLAN_VIEWS = {
-  flr_segment:         'flr_segment',
-  month_plan:          'month_plan',
-  flr_rev_division:    'flr_rev_division',
-  flr_rev_subdivision: 'flr_rev_subdivision',
-  // MONTH-grain twins of the three Store Floor roll-ups. Same store-plan starter and the same ONE
-  // file per format, but their period axis is MONTHS — see MONTH_PERIOD_STORE_PLAN_VIEWS below.
-  // month_plan is NOT one of them: it is the week→month roll-up, so it genuinely requests weeks.
-  month_flr_segment:         'month_flr_segment',
-  month_flr_rev_division:    'month_flr_rev_division',
-  month_flr_rev_subdivision: 'month_flr_rev_subdivision',
-  // D-Monthly Sub-Level Plan. The ONLY view whose level is not fixed by the view name: the schedule
-  // picks one of the eight sub-levels (config.sublevel), and toStorePlanOpts resolves it to the
-  // `month_sublevel_<slug>` level. The value here is a placeholder that only has to be truthy — it
-  // is what routes this view to startStorePlan rather than start.
-  month_sublevel:            'month_sublevel',
-};
-// The view above whose level is composed from config.sublevel (see toStorePlanOpts).
-const MONTH_SUBLEVEL_VIEW = 'month_sublevel';
-// Report-style views whose period axis is MONTHS (see family 2 above).
-const MONTH_VIEWS = new Set(['monthly_plan', 'monthly_gap']);
-// STORE-PLAN views whose period axis is MONTHS. Their CONFIG_JSON carries `months` (see validate()
-// in ../routes/dumpScheduler.js) and _STORE_PLAN_LEVELS marks them `period:'month'`, so toStorePlanOpts
-// must post `months` — /sf-month-flr-* answers HTTP 400 for a week number.
-const MONTH_PERIOD_STORE_PLAN_VIEWS = new Set([
-  'month_flr_segment', 'month_flr_rev_division', 'month_flr_rev_subdivision', MONTH_SUBLEVEL_VIEW,
-]);
-
-// ── Config → dump options ─────────────────────────────────────────────────────
-// CONFIG_JSON holds { fy, weeks:[…] | months:[…], levels:[…], formats:[…], weekSplit, parallel,
-// base, filters }. The dump API takes comma lists for levels/formats and accepts the period array
-// as-is. Exactly one period key is present (routes/dumpScheduler.js validate()): `months` for the
-// D-Monthly views, `weeks` for the weekly ones.
-function toDumpOpts(viewKind, config) {
-  const cfg = config && typeof config === 'object' ? config : {};
-  const list = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map(s => String(s).trim()).filter(Boolean);
-  const monthly = MONTH_VIEWS.has(viewKind);
-  return {
-    fy: cfg.fy,
-    // Grain-correct period ONLY. Monthly sends `months` and NEVER `weeks`: /sf-monthly validates
-    // every month name and answers HTTP 400 for a week number, so it must not be able to leak in.
-    // `kind` is what tells _startReportDumpInternal which of the two to read (and which upstream
-    // router / template / filename stem to use) — see _MONTHLY_DUMP_OPTS in routes/saleplan.js.
-    ...(monthly
-      ? { months: cfg.months, monthSplit: !!cfg.weekSplit, kind: 'monthly' }   // _parseMonthsArg handles array | "APR,MAY"
-      : { weeks: cfg.weeks, weekSplit: !!cfg.weekSplit }),                     // _parseWeeksArg handles array | "1-52"
-    base: cfg.base,
-    parallel: cfg.parallel || undefined,
-    levels: list(cfg.levels).join(','),
-    formats: list(cfg.formats).join(','),
-    filters: cfg.filters && Object.keys(cfg.filters).length ? cfg.filters : null,
-    // 'gap' selects the gap COLUMN SET, at whichever grain `kind` selected.
-    view: (viewKind === 'gap' || viewKind === 'monthly_gap') ? 'gap' : 'plan',
-  };
-}
-
-// Same, for the store-hierarchy roll-up dumps (both week- and month-period ones). Deliberately drops levels / parallel / weekSplit —
-// _runStorePlanDump has no level split, no build pool and no week loop, so passing them would only
-// suggest they do something. `view` is always 'plan' (these roll-ups have no gap column set).
-// `source` — 'table' (the default) dumps the roll-up's GENERATED table, so an unattended dump copies
-// out what Generate already computed instead of re-aggregating the whole range every night; 'live'
-// keeps the old re-aggregate-on-read behaviour. The FY/weeks must have been generated first.
-function toStorePlanOpts(viewKind, config) {
-  const cfg = config && typeof config === 'object' ? config : {};
-  const list = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map(s => String(s).trim()).filter(Boolean);
-  return {
-    // Sub-Level is the one view that carries its level in the CONFIG (which of the eight sub-levels
-    // to dump); every other view's level IS its name. An empty/unknown slug produces a level key that
-    // _startStorePlanDumpInternal rejects as BAD_REQUEST — validate() requires it at save time.
-    level: viewKind === MONTH_SUBLEVEL_VIEW
-      ? `month_sublevel_${String(cfg.sublevel || '').trim().toLowerCase()}`
-      : STORE_PLAN_VIEWS[viewKind],
-    fy: cfg.fy,
-    // Grain-correct period ONLY, exactly as toDumpOpts does for the monthly report kinds: the
-    // month-grain roll-ups send `months` and NEVER `weeks`, because /sf-month-flr-* validates every
-    // month name and answers HTTP 400 for a week number. _startStorePlanDumpInternal picks the parser
-    // from the LEVEL (_storePlanPeriodOf), so the key it reads is the one named here.
-    ...(MONTH_PERIOD_STORE_PLAN_VIEWS.has(viewKind)
-      ? { months: cfg.months }                                    // _parseMonthsArg handles array | "APR,MAY"
-      : { weeks: Array.isArray(cfg.weeks) ? cfg.weeks : cfg.weeks }), // _parseWeeksArg handles array | "1-52"
-    base: cfg.base,
-    formats: list(cfg.formats).join(','),
-    filters: cfg.filters && Object.keys(cfg.filters).length ? cfg.filters : null,
-    view: 'plan',
-    source: cfg.source === 'live' ? 'live' : 'table',
-    // Output layout for levels that can split (the sub-levels): 'month' (default) one file per FY+month,
-    // 'workbooks' equal Excel-sized parts, 'sheets' one file with extra sheets. Ignored by every other
-    // level, which always writes its single whole-range file.
-    ...(cfg.split ? { split: cfg.split } : {}),
-    // One file per value of this column (RDC / Cluster / Store / …); absent = no level split.
-    ...(cfg.levelSplit ? { levelSplit: cfg.levelSplit } : {}),
-  };
-}
 
 // ── Poll the in-process dump job until it settles ─────────────────────────────
 // Returns { files, timing }. Throws on failure or a STALL.
@@ -626,7 +487,7 @@ async function runScheduleOnce(scheduleId, { trigger = 'SCHEDULED', viewKind = '
        engine itself NEVER retries a job, see runGuard.js):
          safe     - every file dump (plan/gap, monthly_*, store-plan roll-ups, mis_report, inv_report,
                     bin_wise, day_trend, tna, var_po_*, scm_report, alloc_gap, stmj_gap,
-                    wk_purchase_plan, gandola_report): files are rewritten / resume-aware, though a
+                    ): files are rewritten / resume-aware, though a
                     re-run writes them again; mis_health_check (read-only);
                     aks_day_ref_load (a MERGE over the window, see morningChain.js)
          check first - the loader procs (aks_open_stock_load, vert_inv_build, month_kpi_load / month_art_kpi_load,
@@ -652,19 +513,6 @@ async function runScheduleOnce(scheduleId, { trigger = 'SCHEDULED', viewKind = '
       : viewKind === 'mis_month_stock_load'
       // Not a dump: rebuilds Day Wise Trend's month-wise stock for the running month + monthsBack.
       ? dumps.startMonthStockLoad({ monthsBack: config.monthsBack })
-      : viewKind === 'aks_day_var_ref_load'
-      // Not a dump: Day Variant Art Ref Data (SP_AKS_DAY_VAR_REF_LOAD), yesterday back daysBack days.
-      ? dumps.startDayVarRefLoad({ daysBack: config.daysBack, runType: config.runType })
-      // The 03:10-04:00 morning chain (dumpScheduler/morningChain.js). Not dumps; no files.
-      : viewKind === 'aks_open_stock_load'
-      ? dumps.startOpenStockLoad({ waitMinutes: config.waitMinutes })
-      : viewKind === 'aks_day_ref_load'
-      ? dumps.startDayRefLoad({ daysBack: config.daysBack })
-      : viewKind === 'aks_auto_sale_daily'
-      ? dumps.startAutoSaleDaily({ waitMinutes: config.waitMinutes })
-      : viewKind === 'aks_ajay_pipeline'
-      // Not a dump: Auto Sale Plan (Ajay) pipeline - MAJ CAT, the grid levels, Gen-Art Colour, generate only.
-      ? dumps.startAjayPipeline({ monthCount: config.monthCount, levels: config.levels })
       : viewKind === 'mis_cc_rebuild'
       // Not a dump: the MIS Command Center's daily build (snapshot + store x variant), retrying
       // while the day's loads have not landed.
@@ -734,27 +582,10 @@ async function runScheduleOnce(scheduleId, { trigger = 'SCHEDULED', viewKind = '
       : viewKind === 'stmj_gap'
       // The ST-MJ GAP dashboard workbook - latest stock day at THIS firing; no dates stored.
       ? dumps.startStMjGap(config)
-      : viewKind === 'wk_purchase_plan'
-      /* The weekly Purchase Plan, read out of AKS_GOLD. `config` is passed through whole because
-         the route already normalised it to exactly the fields the chosen week rule uses: a rolling
-         schedule carries `ahead` and NO week list, so the current week is resolved here, on this
-         firing, rather than frozen into the schedule when it was created. */
-      ? dumps.startPurchasePlan(config)
-      : viewKind === 'gandola_report'
-      /* Space Plan > Gandola Report (SP Live). `config` is the generic report shape the route
-         validated: FY + months, at most one Level, the formats, filters, weekSplit = month-wise. */
-      ? dumps.startGandola(config)
-      : KPI_LOAD_VIEWS.has(viewKind)
-      // Not a dump: no base/levels/formats to translate — just the FY and which calendar month.
-      // 'CURRENT' is resolved by the starter at THIS moment, so a daily schedule follows the month.
-      ? kpiLoad.start({ fy: config.fy, month: config.calMonth || 'CURRENT',
-                        table: KPI_LOAD_TABLE[viewKind] })
-      : STORE_PLAN_VIEWS[viewKind]
-        ? dumps.startStorePlan(toStorePlanOpts(viewKind, config))
-        : dumps.start(toDumpOpts(viewKind, config)));
+      : (() => { const e = new Error(`Schedule kind "${viewKind}" is not run by the MIS app`); e.code = 'BAD_REQUEST'; throw e; })());
     // Synchronous with the start above: every starter defers its runner behind a promise, so no
     // file has been named yet. A KPI load (other registry) or a DUP hand-back is simply left alone.
-    if (fileName && !KPI_LOAD_VIEWS.has(viewKind)) dumps.setFileName(jobId, fileName, startedAt);
+    if (fileName) dumps.setFileName(jobId, fileName, startedAt);
     activeJobs.set(scheduleId, jobId);
 
     // Publish files-so-far while the dump runs (throttled). Without this a multi-hour run shows a
@@ -781,14 +612,7 @@ async function runScheduleOnce(scheduleId, { trigger = 'SCHEDULED', viewKind = '
         .catch(() => {});
     };
 
-    const _isKpi = KPI_LOAD_VIEWS.has(viewKind);
-    const result = await pollDump(
-      jobId,
-      _isKpi && timeoutMin == null
-        ? (KPI_STALL_MIN_BY_VIEW[viewKind] || KPI_LOAD_STALL_MIN) * 60000
-        : maxWaitMs,
-      publish, markRunning,
-      _isKpi ? kpiLoad.status : dumps.status);
+    const result = await pollDump(jobId, maxWaitMs, publish, markRunning, dumps.status);
     console.log(`[dump-sched] ${label}: DONE in ${Date.now() - t0}ms files=${result.files}${result.timing ? ` (${result.timing})` : ''}`);
     await finish('DONE', result.files, result.warn, result.timing, jobId);
     return { status: 'DONE', files: result.files };
@@ -810,12 +634,12 @@ async function runScheduleOnce(scheduleId, { trigger = 'SCHEDULED', viewKind = '
        itself carried on: on 26-Nov-2026 ST-MJ-VAR-ART was marked "Dump stalled" at 500 min with 0
        files, yet its exports kept running on AKS_WH_L for hours more - a FAILED row still paying
        for work nobody would get. Cancel is a no-op for a job that already settled. */
-    if (jobId && !KPI_LOAD_VIEWS.has(viewKind)) {
+    if (jobId) {
       try { if (dumps.cancel(jobId)) console.log(`[dump-sched] ${label}: cancelled ${jobId} after failure`); }
       catch (_) { /* already settled */ }
     }
     await finish('FAILED', null, why,
-                 (KPI_LOAD_VIEWS.has(viewKind) ? kpiLoad.status : dumps.status)(jobId)?.timing || null, jobId);
+                 dumps.status(jobId)?.timing || null, jobId);
     notifyFailure(pool, { scheduleId, runId, label, viewKind, trigger, user, origin, why });   // not awaited
     return { status: 'FAILED', error: why };
   } finally {

@@ -9,7 +9,6 @@ const helmet       = require('helmet');
 const cookieParser = require('cookie-parser');
 const rateLimit    = require('express-rate-limit');
 
-const uploadRoutes       = require('./routes/upload');
 const saleplanRoutes     = require('./routes/saleplan');
 const dumpSchedulerRoutes     = require('./routes/dumpScheduler');
 const ceoRoutes               = require('./routes/ceo');
@@ -30,19 +29,11 @@ const aksMasterDataRoutes     = require('./routes/akash/masterData');
 // EXPECTED_ENDPOINTS assertion keeps tracking the Sale Plan port and nothing else.
 // Contribution % (ARS) — the port of the ARS Contribution % module; a separate
 // algorithm and tables from the one above (routes/akash/arsCont.js, /ars-cont/*).
-const aksPlanLive360Routes    = require('./routes/akash/planLive360');
-const aksPlanStoreLiveRoutes  = require('./routes/akash/planStoreLive');
-const misDispVsSaleRoutes     = require('./routes/akash/dispVsSale');
-const aksRxlSummaryRoutes     = require('./routes/akash/rxlSummary');
 const { initDumpScheduler }   = require('./dumpScheduler');
 const { startMlEngine }       = require('./mlEngineLauncher');
 const { ensurePstProxyAccount } = require('./db/pstProxyAccount');
 const { router: authRoutes } = require('./routes/auth');
 const adminRoutes        = require('./routes/admin');
-const tablePrefsRoutes   = require('./routes/tablePrefs');
-const homeRoutes         = require('./routes/home');
-const sharedViewRoutes   = require('./routes/sharedViews');   // admin-saved grid / pivot views (db-scripts/544)
-const docsRoutes         = require('./routes/docs');
 
 const app  = express();
 const PORT = process.env.PORT || 3001;
@@ -145,36 +136,25 @@ app.use('/api', apiLimiter);
 // ── Health (public) ───────────────────────────────────────────
 app.get('/health', (req, res) => res.json({ status: 'ok', service: 'mis-service' }));
 
+// ── Moved to Python ───────────────────────────────────────────
+// The /api prefixes already ported to the ml-engine (Node -> Python merge, 02-Dec-2026) are
+// streamed there from here, after CORS / CSP / rate limits. See pyForward.js.
+app.use(require('./pyForward').pyForward);
+
 // ── Routes ────────────────────────────────────────────────────
 app.use('/api/auth',    authRoutes);
 app.use('/api/admin',   adminRoutes);
-/* /api/upload: SIGN-IN REQUIRED, and only the two routes the MIS app calls (VAPT, 30-Nov-2026).
-   routes/upload.js is Sale Plan's 145-route uploader and has no requireAuth anywhere: before this,
-   anyone who could reach the service could TRUNCATE ST_MASTER (DELETE /store-master), drop tables
-   (DELETE /new-table/:name) or upload 200 MB files without logging in. The MIS Store Master page
-   uses /api/aks-upload, not this router. Every other path answers 404, like /api/saleplan below. */
-{
-  const { requireAuth } = require('./middleware/auth');
-  const MIS_UPLOAD_ROUTES = new Set(['GET /stats', 'POST /preview']);
-  app.use('/api/upload', requireAuth, (req, res, next) => (
-    MIS_UPLOAD_ROUTES.has(`${req.method} ${req.path}`)
-      ? next()
-      : res.status(404).json({ error: `/api/upload${req.path} is not served by the MIS app.` })
-  ), uploadRoutes);
-}
 // CEO Command Center (db-scripts/529) - under /api/saleplan so the gateway's existing proxy carries
 // it; ahead of the saleplan routers so the more specific prefix answers first.
 app.use('/api/saleplan/ceo', ceoRoutes);
-/* saleplan.js still holds the planning endpoints too (it was one 21k-line file before the MIS /
-   planning split, 30-Nov-2026). This app answers only the MIS families below - everything else
-   under /api/saleplan is a planning endpoint and gets a 404 that says where it lives. The in-process
-   `dumps` API the Dump Scheduler calls is a function call, not a route, so this does not touch it. */
+/* saleplan.js now holds only the MIS families below (the planning endpoints were removed
+   02-Dec-2026). The gate stays as a belt-and-braces allow-list: anything else answers 404. */
 const MIS_SALEPLAN_PREFIXES = [
   '/sf-mis', '/sf-inv', '/sf-vert-inv', '/sf-bin', '/sf-day-trend', '/sf-tna', '/sf-var-po',
   '/sf-var-kpi', '/sf-scm', '/sf-alloc', '/sf-stmj', '/sf-prod-master',
   // Read by the Dump Scheduler page's shared form code.
   '/sf-gandola-params', '/sf-gandola-report-dump', '/sf-gandola-report-split-levels',
-  '/ceo', '/jobs', '/report-dump-fys',
+  '/ceo', '/report-dump-fys',
 ];
 app.use('/api/saleplan', (req, res, next) => (
   MIS_SALEPLAN_PREFIXES.some(p => req.path === p || req.path.startsWith(p + '-') || req.path.startsWith(p + '/'))
@@ -235,17 +215,8 @@ app.use('/api/aks-upload',     aksMasterDataRoutes);       // P1 Master Data (62
 // matched or not, so mounting it first would make each /verticle-day call pay
 // for a registry refresh it never reads.
 // Month Sale & Stock - live ST x MAJ_CAT x SSN per month from VBRP + ET_STOCK_DATA. Before natModelRun for the same reason.
-app.use('/api/aks-plan360',    aksPlanLive360Routes);     // Plan Live 360 - Sale/Space/TRF/Purchase on one key (db-scripts/355)
-app.use('/api/mis-disp-vs-sale', misDispVsSaleRoutes); // MIS Disp vs Sale - BGT vs auto display / sale gap per store x MAJ_CAT x month (db-scripts/509)
-app.use('/api/aks-plan-store-live', aksPlanStoreLiveRoutes); // Plan Store Live - live sale / fixture core / TRF / purchase per store x MAJ_CAT x month (db-scripts/505)
 // RxL Sales Summary (PST /pst/rxl): its own snapshot, same prefix and permission (db-scripts/421).
 // After planLive360: both routers run requireAuth; the second pass reuses req._acting.
-app.use('/api/aks-plan360',    aksRxlSummaryRoutes);
-app.use('/api/prefs/table', tablePrefsRoutes);
-app.use('/api/prefs/col-presets', require('./routes/colPresets'));  // was never mounted before the split - the MIS pages call it
-app.use('/api/home',        homeRoutes);   // Home Today bar: data freshness + events (db-scripts/547)
-app.use('/api/prefs/view',  sharedViewRoutes);
-app.use('/api/docs',        docsRoutes);
 
 /* ── Error handler — never leak stack traces, but always say WHAT failed ───────
    This used to answer every 500 with the literal string "Internal server error". It kept stack

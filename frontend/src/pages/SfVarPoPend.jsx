@@ -9,6 +9,7 @@ import { getSfVarPoPendParams, getSfVarPoPendResult, getSfVarPoPendValues,
 import { PickList } from './SfMisReports';
 import { BuilderHeader, BuilderIdentity, BuilderFrame, BuilderCard, BuilderFooter } from '../components/ReportBuilder';
 import { pageCan, pageDenyTitle } from '../services/permGate';
+import { ReportToolbar, RowsByChips, fullCls, fmtUnit, isValueCol } from '../components/ReportToolbar';
 
 /* Snowflake MIS — VARIANT ARTICLE PO PENDING.
 
@@ -172,6 +173,13 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
   }));
   const abort = useRef(null);
   const addRef = useRef(null);
+  // The shared report toolbar (components/ReportToolbar.jsx): filters panel, value unit, hidden
+  // columns and full screen are this visit's view only - never written into the saved definition.
+  const [showFilters, setShowFilters] = useState(!!(seed && (Object.keys(seed.filters || {}).length || (seed.conditions || []).length)));
+  const [unit, setUnit] = useState('R');
+  const [hiddenCols, setHiddenCols] = useState([]);
+  const [full, setFull] = useState(false);
+  const gridRef = useRef(null);
 
   const loadMeta = useCallback((refresh) => getSfVarPoPendParams(refresh)
     .then(({ data }) => {
@@ -254,16 +262,18 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
   const resCols = res?.columns || [];
   const numCols = useMemo(() => new Set(res?.numCols || meta?.measures || []), [res, meta]);
   const totals = res?.totals || {};
-  // Consecutive measure columns of one block, for the band row above the headers.
+  const shown = (c) => !hiddenCols.includes(c);
+  const valFmt = (c, v) => (isValueCol(c) ? fmtUnit(v, unit) : nFmt(v));
+  // Consecutive measure columns of one block, for the band row above the headers (hidden ones left out).
   const blockSpans = useMemo(() => {
     const out = [];
-    resCols.slice(resDims.length).forEach(c => {
+    resCols.slice(resDims.length).filter(c => !hiddenCols.includes(c)).forEach(c => {
       const b = blockOf(c);
       if (out.length && out[out.length - 1].block === b) out[out.length - 1].span += 1;
       else out.push({ block: b, span: 1 });
     });
     return out;
-  }, [resCols, resDims]);
+  }, [resCols, resDims, hiddenCols]);
   const totalPages = res ? Math.max(1, Math.ceil(res.total / PAGE_SIZE)) : 1;
   const toggleSort = (c) => setSort(s => ({ col: c, dir: s.col === c && s.dir === 'asc' ? 'desc' : 'asc' }));
   // The grain: the sheet's six kept in the SHEET's order, then the master / PO extras in pick order -
@@ -476,7 +486,7 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
               className="px-2 py-1 rounded border border-gray-300 dark:border-gray-600 disabled:opacity-40">Next</button>
           </span>
         </div>
-        <div className="overflow-auto" style={{ maxHeight: '62vh' }}>
+        <div ref={gridRef} className="overflow-auto" style={{ maxHeight: full ? 'calc(100vh - 260px)' : '62vh' }}>
           <table className="min-w-full text-xs border-separate" style={{ borderSpacing: 0 }}>
             <thead className="sticky top-0 z-10">
               {/* THE BLOCK BAND - which delivery month each group of four numbers is. */}
@@ -498,7 +508,8 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
                 </tr>
               )}
               <tr>
-                {resCols.map(c => {
+                {resCols.map((c, j) => {
+                  if (j >= resDims.length && !shown(c)) return null;
                   const num = numCols.has(c);
                   return (
                     <th key={c} onClick={() => toggleSort(c)}
@@ -513,11 +524,11 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
               {/* THE TOTALS STRIP - the whole selection, not this page. */}
               {res && !!Object.keys(totals).length && (
                 <tr>
-                  {resCols.map((c, i) => (
+                  {resCols.map((c, i) => ((i >= resDims.length && !shown(c)) ? null : (
                     <th key={c} className={`px-2 py-1 bg-sky-50 dark:bg-sky-900/30 border-b border-gray-200 dark:border-gray-700 font-semibold tabular-nums whitespace-nowrap ${numCols.has(c) ? 'text-right' : 'text-left border-r'}`}>
-                      {numCols.has(c) ? nFmt(totals[c]) : i === 0 ? `TOTAL · ${nFmt(res.total)} rows` : ''}
+                      {numCols.has(c) ? valFmt(c, totals[c]) : i === 0 ? `TOTAL · ${nFmt(res.total)} rows` : ''}
                     </th>
-                  ))}
+                  )))}
                 </tr>
               )}
             </thead>
@@ -527,12 +538,13 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
                   {r.map((v, j) => {
                     const col = resCols[j];
                     const isDim = j < resDims.length;
+                    if (!isDim && !shown(col)) return null;
                     const num = numCols.has(col);
                     const blank = v === '' || v === null;
                     return (
                       <td key={j}
                         className={`px-2 py-1 whitespace-nowrap ${isDim ? 'border-r border-gray-200 dark:border-gray-700' : 'text-right'} ${num ? 'tabular-nums' : ''} ${blank ? 'text-gray-300 dark:text-gray-600' : ''}`}>
-                        {isDim ? (blank ? '—' : v) : blank ? '·' : num ? nFmt(v) : v}
+                        {isDim ? (blank ? '—' : v) : blank ? '·' : num ? valFmt(col, v) : v}
                       </td>
                     );
                   })}
@@ -698,6 +710,38 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
         </div>
       )}
 
+      <div className={`space-y-4 ${fullCls(full)}`}>
+      <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-3">
+        <ReportToolbar
+          presets={{
+            storageKey: `mis.presets.varPoPend.${report?.slug || 'page'}`,
+            builtin: meta ? [
+              { name: 'PO line level', dims: sheetDims, months: null, hiddenCols: [], unit: 'R' },
+              { name: 'Store level', dims: sheetDims.filter(d => d === 'STORE_NM' || d === 'STORE CODE'), months: null, hiddenCols: [], unit: 'R' },
+            ] : [],
+            snapshot: () => ({ dims, months, filters, filterDims, conds, hiddenCols, unit }),
+            onApply: (p) => {
+              if (p.dims?.length) keepDims(p.dims);
+              if (p.months !== undefined) setMonths(p.months);
+              if (p.filters) { setFilters(p.filters); setFilterDims(p.filterDims || Object.keys(p.filters)); }
+              if (p.conds) setConds(p.conds);
+              setHiddenCols(p.hiddenCols || []); setUnit(p.unit || 'R');
+            },
+          }}
+          jumpRef={gridRef}
+          filterCount={Object.keys(activeFilters).length + activeConds.length}
+          filtersOpen={showFilters} onFilters={() => setShowFilters(v => !v)}
+          onClearFilters={() => { setFilters({}); setFilterDims([]); setConds([]); }}
+          unit={unit} onUnit={setUnit}
+          columns={resCols.slice(resDims.length).map(c => ({ id: c, label: c }))}
+          hiddenCols={hiddenCols} onHiddenCols={setHiddenCols}
+          onExcel={pageCan('export') ? () => doExport('xlsx') : undefined} exporting={exporting}
+          excelTitle="The whole selection, the sheet's headers."
+          full={full} onFull={() => setFull(f => !f)}
+        rowsBy={{ levels: colPanels.flatMap(x => x.cols).map(c => ({ key: c, label: c })), value: dims, onChange: keepDims, label: 'Drill path', grain: meta ? sheetDims : undefined, filters, onFilters: (nf) => { setFilters(nf); setFilterDims(fd => [...new Set([...fd, ...Object.keys(nf)])]); }, loadValues: (k, sc) => getSfVarPoPendValues({ dim: k, ...scope, filters: sc }).then(r => r.data.values || []) }}
+        />
+        
+      </div>
       <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-3">
         <div className="flex flex-wrap items-end gap-2">
           <label className="flex flex-col gap-0.5">
@@ -718,7 +762,7 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
           <div className="ml-auto flex items-center gap-2">
             <button onClick={() => setShowCols(v => !v)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 dark:border-gray-600 px-3 py-2 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-gray-800">
-              <SlidersHorizontal size={13} /> Columns
+              <SlidersHorizontal size={13} /> Group by
             </button>
             {actionsUi}
           </div>
@@ -739,9 +783,9 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
 
         {monthsUi}
 
-        {filtersUi}
+        {showFilters && filtersUi}
 
-        {condsUi}
+        {showFilters && condsUi}
 
         {err && (
           <p className="flex items-start gap-2 text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 rounded-lg px-2.5 py-2">
@@ -751,6 +795,7 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
       </div>
 
       {gridUi}
+      </div>
     </div>
   );
 }

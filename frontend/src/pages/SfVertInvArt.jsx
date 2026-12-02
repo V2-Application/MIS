@@ -9,6 +9,7 @@ import { pageCan, pageDenyTitle } from '../services/permGate';
 import ColumnMenu from '../components/ColumnMenu';
 import InvReportTools from '../components/InvReportTools';
 import { condLabel } from '../lib/misConds';
+import { ReportToolbar, RowsByChips, fullCls } from '../components/ReportToolbar';
 
 /* Snowflake MIS — VERTICAL INVENTORY REPORT, ARTICLE LEVEL. The duplicate of SfVertInv.jsx at
    plant x ARTICLE (each source's MATNR) x SLOC, over BRONZE.MIS_VERT_INV_ART (ml-engine
@@ -123,6 +124,11 @@ export default function SfVertInvArt({ report = null }) {
   const [building, setBuilding] = useState(false);
   const [exporting, setExporting] = useState(false);
   const abort = useRef(null);
+  // The shared report toolbar (components/ReportToolbar.jsx): hidden columns and full screen are
+  // this visit's view only. Values reuse `units` above (server-side K · Lakh vs pieces / Rs).
+  const [hiddenCols, setHiddenCols] = useState([]);
+  const [full, setFull] = useState(false);
+  const gridRef = useRef(null);
 
   const loadMeta = useCallback((d) => {
     setMetaBusy(true);
@@ -292,6 +298,18 @@ export default function SfVertInvArt({ report = null }) {
   const pmPicked = dims.filter(d => d.startsWith(pmPrefix) || d.startsWith(smPrefix));
   const b = meta?.build;
   const srcDays = b?.sources || {};
+  // Toolbar: only measure / % / attribute columns can be hidden - the Group-by columns never are.
+  const shown = (c) => !hiddenCols.includes(c);
+  const viewCols = cols.filter(shown);
+  const hideable = cols.filter(c => measures.has(c) || isPct(c) || attrs.has(c)).map(c => ({ id: c, label: labels[c] || c }));
+  // Every level the Rows-by chips may add: the page's own dims, then store- and product-master
+  // columns ('SM:<col>' / 'PM:<col>'), labelled by where they come from.
+  const levelLabel = (d) => (d.startsWith(pmPrefix) ? `${d.slice(pmPrefix.length)} (product)`
+    : d.startsWith(smPrefix) ? `${d.slice(smPrefix.length)} (store)` : dimLabel(d));
+  const rowLevels = [...new Set([...(meta?.dims || []), ...dims,
+    ...(meta?.smCols || []).map(c => smPrefix + c), ...(meta?.pmCols || []).map(c => pmPrefix + c)])]
+    .map(d => ({ key: d, label: levelLabel(d) }));
+  const parentDims = DEFAULT_DIMS.filter(d => !['GEN_ART', 'CLR', 'ART'].includes(d));
 
   return (
     <div className="p-6 space-y-4">
@@ -316,12 +334,56 @@ export default function SfVertInvArt({ report = null }) {
           opening / closing / negative stock — the Vertical Inventory report without the article summed away. ET_STOCK_DATA LGORTs:
           stores 0001–0099, DCs 0032 / 0042 / 0044 / 0099, hubs 0032 / 0033 / 0044 / 0099 (0099 = stock in transit); DCs also show their LQUA bins for 0001 (MSA_…; the V02 bins by LAGP status as MSA_V02_FRESH / MSA_V02_GRT);
           PTL, RDC-PRD and hub PRD sit at the receiving store, and hubs also show their own HUB_FRESH / HUB_GRT.
+          STO picking pending shows at the picking DC as PICK_PENDING and at the receiving store as ST_STO_PEN (latest
+          ZWM_PICKING_PEN_PRD_RFC_SF day only, closing only) — the same pieces, so do not add the two.
           Articles are SEG APP / GM / MKT / NT (hard tags, packing), DIV not SCRAP, counted in pieces (EA) — fabric, trims and SCRAP are left out. OP and CL are net stock (negative articles included); NEG-CL shows the negatives alone.
           IN / OUT are the moves between the two readings (MATDOC for ET_STOCK_DATA rows, LTAP for DC bins), so OP + IN − OUT = CL there.
         </p>
       </div>
       )}
 
+      <div className={`space-y-4 ${fullCls(full)}`}>
+      <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-3">
+        <ReportToolbar
+          presets={{
+            storageKey: `mis.presets.vertInvArt.${report?.slug || 'page'}`,
+            builtin: report
+              ? [{ name: 'Report default', dims: rdef.group_by || DEFAULT_DIMS, sel: {}, hdr: {}, hiddenCols: [], units: rdef.units === 'raw' ? 'raw' : 'kl' }]
+              : [
+                { name: 'Article level (default)', dims: DEFAULT_DIMS, sel: {}, hdr: {}, hiddenCols: [], units: 'kl' },
+                { name: 'Plant × MJ (no article)', dims: parentDims, sel: {}, hdr: {}, hiddenCols: [], units: 'kl' },
+              ],
+            snapshot: () => ({ dims, sel, hdr, hiddenCols, units }),
+            onApply: (p) => {
+              // A saved report's Group-by is its definition - locked.
+              if (!report && p.dims?.length) setDims(p.dims);
+              if (p.sel) setSel(p.sel);
+              if (p.hdr) setHdr(p.hdr);
+              setHiddenCols(p.hiddenCols || []);
+              if (p.units) setUnits(p.units);
+            },
+          }}
+          jumpRef={gridRef}
+          filterCount={Object.keys(colFilters).length + Object.keys(hdr).length}
+          filtersOpen={showFilters} onFilters={() => setShowFilters(v => !v)}
+          onClearFilters={() => { setSel({}); setHdr({}); }}
+          unit={units} onUnit={setUnits}
+          unitOptions={[{ key: 'raw', label: '₹ / Pcs', title: 'Raw: pieces and rupees' },
+                        { key: 'kl', label: 'K / Lakh', title: 'Quantity in thousands, value in lakhs (as in the sample workbook)' }]}
+          columns={hideable} hiddenCols={hiddenCols} onHiddenCols={setHiddenCols}
+          onExcel={pageCan('export') ? () => (res ? doExport() : toast('Nothing to export yet')) : undefined}
+          exporting={exporting}
+          excelTitle="Downloads the CSV: the whole filtered selection at the chosen grouping and units, with the format headers."
+          full={full} onFull={() => setFull(f => !f)}
+        rowsBy={!!report ? undefined : { levels: rowLevels, value: dims, onChange: setDims, label: 'Drill path' }}
+        />
+        {(!!report) && (
+          <div className="border-t border-gray-100 dark:border-gray-700 pt-2">
+            <RowsByChips levels={rowLevels} value={dims} onChange={setDims} disabled={!!report}
+            right={report ? 'Fixed by the report' : undefined} />
+          </div>
+        )}
+      </div>
       <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <label className="text-[11px] uppercase tracking-wide font-semibold text-gray-500">As of</label>
@@ -453,7 +515,7 @@ export default function SfVertInvArt({ report = null }) {
         {b && (
           <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-5">
             <span className="font-semibold">CL / OP DAYS</span>{' '}
-            {[['ET_STOCK_DATA', 'et'], ['LQUA', 'lq'], ['PTL', 'ptl'], ['RDC-PRD', 'bcg'], ['HUB-PRD', 'hub'], ['PICK', 'pick']].map(([t, k]) => (
+            {[['ET_STOCK_DATA', 'et'], ['LQUA', 'lq'], ['PTL', 'ptl'], ['RDC-PRD', 'bcg'], ['HUB-PRD', 'hub'], ['PICK', 'pick'], ['ST_STO_PEN', 'sto']].map(([t, k]) => (
               <span key={k} className="mr-3">
                 <span className="font-mono">{t}</span>{' '}
                 <span className={srcDays[`${k}_cl`] && srcDays[`${k}_cl`] !== meta.asOf ? 'text-amber-600 font-semibold' : ''}>{srcDays[`${k}_cl`] || 'no data'}</span>
@@ -508,11 +570,11 @@ export default function SfVertInvArt({ report = null }) {
               className="px-2 py-1 rounded border border-gray-300 dark:border-gray-600 disabled:opacity-40">Next</button>
           </span>
         </div>
-        <div className="overflow-auto" style={{ maxHeight: '62vh' }}>
+        <div ref={gridRef} className="overflow-auto" style={{ maxHeight: full ? 'calc(100vh - 260px)' : '62vh' }}>
           <table className="min-w-full text-xs">
             <thead className="sticky top-0 z-10 bg-gray-50 dark:bg-gray-900">
               <tr>
-                {cols.map(c => (
+                {viewCols.map(c => (
                   <th key={c} title={HINT[c] || labels[c] || c}
                     className={`px-2 py-2 whitespace-nowrap font-semibold border-b border-gray-200 dark:border-gray-700 select-none align-top ${hdr[c] ? 'bg-sky-50 dark:bg-sky-900/30' : ''} ${measures.has(c) ? 'text-right text-indigo-700 dark:text-indigo-300' : isPct(c) ? 'text-right text-emerald-700 dark:text-emerald-300' : attrs.has(c) ? 'text-right text-gray-700 dark:text-gray-200' : 'text-left text-gray-700 dark:text-gray-200'}`}>
                     <span className={`inline-flex items-center gap-1 ${measures.has(c) || attrs.has(c) || isPct(c) ? 'flex-row-reverse' : ''}`}>
@@ -540,7 +602,7 @@ export default function SfVertInvArt({ report = null }) {
               {/* No TOTAL row on an opened Inventory Report (user ask 2026-09-28). */}
               {res && !report && (
                 <tr className="bg-indigo-50/70 dark:bg-indigo-900/20">
-                  {cols.map((c, j) => (
+                  {viewCols.map((c, j) => (
                     <td key={c} className={`px-2 py-1 whitespace-nowrap font-semibold tabular-nums border-b border-gray-200 dark:border-gray-700 ${measures.has(c) ? 'text-right' : ''}`}>
                       {measures.has(c) ? fmt(c, res.totals?.[c]) : (j === 0 ? 'TOTAL' : '')}
                     </td>
@@ -555,6 +617,7 @@ export default function SfVertInvArt({ report = null }) {
                   : 'odd:bg-white even:bg-gray-50/60 dark:odd:bg-gray-800 dark:even:bg-gray-800/50'}>
                   {r.map((v, j) => {
                     const c = cols[j];
+                    if (!shown(c)) return null;
                     const m = measures.has(c) || isPct(c);
                     if (attrs.has(c)) return <td key={j} className="px-2 py-1 whitespace-nowrap text-right tabular-nums">{fmtAttr(v)}</td>;
                     return (
@@ -571,6 +634,7 @@ export default function SfVertInvArt({ report = null }) {
             </tbody>
           </table>
         </div>
+      </div>
       </div>
     </div>
   );

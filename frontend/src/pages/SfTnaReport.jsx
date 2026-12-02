@@ -8,6 +8,7 @@ import { getSfTnaParams, getSfTnaResult, getSfTnaValues, exportSfTna } from '../
 import { PickList } from './SfMisReports';
 import { BuilderHeader, BuilderIdentity, BuilderFrame, BuilderCard, BuilderFooter } from '../components/ReportBuilder';
 import { pageCan, pageDenyTitle } from '../services/permGate';
+import { ReportToolbar, RowsByChips, fullCls, fmtUnit, isValueCol } from '../components/ReportToolbar';
 
 /* Snowflake MIS — TNA REPORT.
 
@@ -217,6 +218,13 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
   }));
   const abort = useRef(null);
   const addRef = useRef(null);
+  // The shared report toolbar (components/ReportToolbar.jsx): filters panel, value unit, hidden
+  // columns and full screen are this visit's view only - never written into the saved definition.
+  const [showFilters, setShowFilters] = useState(!!(seed && (Object.keys(seed.filters || {}).length || (seed.conditions || []).length)));
+  const [unit, setUnit] = useState('R');
+  const [hiddenCols, setHiddenCols] = useState([]);
+  const [full, setFull] = useState(false);
+  const gridRef = useRef(null);
 
   useEffect(() => {
     getSfTnaParams()
@@ -361,6 +369,20 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
     return NUM_STAGE_COLS.has(tail);
   }, [resMeas]);
   const dateRanged = !!(from || to);
+  const shown = (c) => !hiddenCols.includes(c);
+  const valFmt = (c, v) => (isValueCol(c) ? fmtUnit(v, unit) : nFmt(v));
+  // Built-in presets: the engine's default line grain, and a vendor roll-up when the meta has one.
+  const builtinPresets = useMemo(() => {
+    if (!meta) return [];
+    const base = { meas: meta.defaultMeasures || [], stages: meta.defaultStages || [],
+                   stageCols: meta.defaultStageCols || [], hiddenCols: [], unit: 'R' };
+    const allDims = (meta.dims || []).flatMap(x => x.cols);
+    const vendor = allDims.find(c => /VENDOR.*(NAME|NM)/i.test(c)) || allDims.find(c => /VENDOR/i.test(c));
+    return [
+      { name: 'PO line level', dims: meta.defaultDims || [], ...base },
+      ...(vendor ? [{ name: 'Vendor level', dims: [vendor], ...base }] : []),
+    ];
+  }, [meta]);
 
   // The page as it stands, as a report definition - what the save panel sends.
   const doSave = () => {
@@ -517,7 +539,7 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
               className="px-2 py-1 rounded border border-gray-300 dark:border-gray-600 disabled:opacity-40">Next</button>
           </span>
         </div>
-        <div className="overflow-auto" style={{ maxHeight: '60vh' }}>
+        <div ref={gridRef} className="overflow-auto" style={{ maxHeight: full ? 'calc(100vh - 260px)' : '60vh' }}>
           <table className="min-w-full text-xs border-separate" style={{ borderSpacing: 0 }}>
             {/* TWO HEADER ROWS: the stage banded over its block, the column names beneath. The
                 grain and the measures span both rows, so they read as one. */}
@@ -531,7 +553,7 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
                     </span>
                   </th>
                 ))}
-                {resMeas.map(c => (
+                {resMeas.filter(shown).map(c => (
                   <th key={c} rowSpan={2} onClick={() => toggleSort(c)}
                     className="px-2 py-1 bg-gray-100 dark:bg-gray-900 border-b border-r border-gray-200 dark:border-gray-700 text-right font-semibold cursor-pointer whitespace-nowrap">
                     <span className="inline-flex items-center gap-1">
@@ -540,8 +562,8 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
                   </th>
                 ))}
                 {resStages.map((s, i) => (
-                  (blocks[s] || []).length ? (
-                    <th key={s} colSpan={(blocks[s] || []).length}
+                  (blocks[s] || []).some(c => shown(`${s} ${c}`)) ? (
+                    <th key={s} colSpan={(blocks[s] || []).filter(c => shown(`${s} ${c}`)).length}
                       className={`px-2 py-1 border-b border-gray-200 dark:border-gray-700 text-center font-semibold whitespace-nowrap ${i % 2 ? 'bg-sky-100/70 dark:bg-sky-900/50' : 'bg-sky-50 dark:bg-sky-900/30'}`}>
                       {stageLabels[s] || s}
                       {meta?.stageUse?.[s] === 0 && (
@@ -552,7 +574,7 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
                 ))}
               </tr>
               <tr>
-                {resStages.map(s => (blocks[s] || []).map(c => {
+                {resStages.map(s => (blocks[s] || []).filter(c => shown(`${s} ${c}`)).map(c => {
                   const full = `${s} ${c}`;
                   return (
                     <th key={full} onClick={() => toggleSort(full)}
@@ -572,6 +594,7 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
                   {r.map((v, j) => {
                     const col = resCols[j];
                     const isDim = j < resDims.length;
+                    if (!isDim && !shown(col)) return null;
                     const num = !isDim && isNumCol(col);
                     // MIXED is not a status the source ever holds — it is this page saying the
                     // group disagrees — so it is tinted rather than read as a stage state.
@@ -580,7 +603,7 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
                       <td key={j}
                         className={`px-2 py-1 whitespace-nowrap ${isDim ? 'border-r border-gray-200 dark:border-gray-700' : ''} ${num ? 'text-right tabular-nums' : ''} ${mixed ? 'text-amber-700 dark:text-amber-300 font-semibold' : ''} ${v === '' || v === null ? 'text-gray-300 dark:text-gray-600' : ''}`}>
                         {isDim ? (v === '' || v === null ? '—' : v)
-                          : num ? (v === '' || v === null ? '·' : nFmt(v))
+                          : num ? (v === '' || v === null ? '·' : valFmt(col, v))
                             : (v === '' || v === null ? '·' : v)}
                       </td>
                     );
@@ -795,6 +818,37 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
         </div>
       )}
 
+      <div className={`space-y-4 ${fullCls(full)}`}>
+      <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-3">
+        <ReportToolbar
+          presets={{
+            storageKey: `mis.presets.tna.${report?.slug || 'page'}`,
+            builtin: builtinPresets,
+            snapshot: () => ({ dims, meas, stages, stageCols, filters, filterDims, conds, hiddenCols, unit }),
+            onApply: (p) => {
+              if (p.dims?.length) setDims(p.dims);
+              if (p.meas) setMeas(p.meas);
+              if (p.stages) setStages(p.stages);
+              if (p.stageCols) setStageCols(p.stageCols);
+              if (p.filters) { setFilters(p.filters); setFilterDims(p.filterDims || Object.keys(p.filters)); }
+              if (p.conds) setConds(p.conds);
+              setHiddenCols(p.hiddenCols || []); setUnit(p.unit || 'R');
+            },
+          }}
+          jumpRef={gridRef}
+          filterCount={Object.keys(activeFilters).length + activeConds.length}
+          filtersOpen={showFilters} onFilters={() => setShowFilters(v => !v)}
+          onClearFilters={() => { setFilters({}); setFilterDims([]); setConds([]); }}
+          unit={unit} onUnit={setUnit}
+          columns={resCols.slice(resDims.length).map(c => ({ id: c, label: c }))}
+          hiddenCols={hiddenCols} onHiddenCols={setHiddenCols}
+          onExcel={pageCan('export') ? () => doExport('xlsx') : undefined} exporting={exporting}
+          excelTitle="The whole selection, with each stage merged above its block and the column names below."
+          full={full} onFull={() => setFull(f => !f)}
+        rowsBy={{ levels: Object.values(dimGroups).flat().map(c => ({ key: c, label: c })), value: dims, onChange: setDims, label: 'Drill path', grain: meta?.defaultDims, filters, onFilters: (nf) => { setFilters(nf); setFilterDims(fd => [...new Set([...fd, ...Object.keys(nf)])]); }, loadValues: (k, sc) => getSfTnaValues({ dim: k, ...scope, filters: sc }).then(r => r.data.values || []) }}
+        />
+        
+      </div>
       <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-3">
         <div className="flex flex-wrap items-end gap-2">
           <label className="flex flex-col gap-0.5">
@@ -889,12 +943,12 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
 
         {/* FILTERS — a value condition per dimension, ANDed across dimensions and ORed within one,
             the same contract every other MIS page's dimension filters carry. */}
-        {filtersUi}
+        {showFilters && filtersUi}
 
         {/* NUMBER CONDITIONS, applied AFTER the grouping — which is what makes them a different
             control from the filters above. "Vendors whose average cutting delay is over 7 days" is
             one row per vendor and has no tick-list to be picked from. */}
-        {condsUi}
+        {showFilters && condsUi}
 
         {err && (
           <p className="flex items-start gap-2 text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 rounded-lg px-2.5 py-2">
@@ -905,6 +959,7 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
       </div>
 
       {gridUi}
+      </div>
     </div>
   );
 }

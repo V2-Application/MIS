@@ -8,6 +8,7 @@ import { getSfVarPoParams, getSfVarPoResult, getSfVarPoValues, exportSfVarPo } f
 import { PickList } from './SfMisReports';
 import { BuilderHeader, BuilderIdentity, BuilderFrame, BuilderCard, BuilderFooter } from '../components/ReportBuilder';
 import { pageCan, pageDenyTitle } from '../services/permGate';
+import { ReportToolbar, RowsByChips, fullCls, fmtUnit, isValueCol } from '../components/ReportToolbar';
 
 /* Snowflake MIS — PO VARIANT ARTICLE.
 
@@ -179,6 +180,13 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
   }));
   const abort = useRef(null);
   const addRef = useRef(null);
+  // The shared report toolbar (components/ReportToolbar.jsx): filters panel, value unit, hidden
+  // columns and full screen are this visit's view only - never written into the saved definition.
+  const [showFilters, setShowFilters] = useState(!!(seed && (Object.keys(seed.filters || {}).length || (seed.conditions || []).length)));
+  const [unit, setUnit] = useState('R');
+  const [hiddenCols, setHiddenCols] = useState([]);
+  const [full, setFull] = useState(false);
+  const gridRef = useRef(null);
 
   const loadMeta = useCallback((refresh) => getSfVarPoParams(refresh)
     .then(({ data }) => {
@@ -270,6 +278,8 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
   const resCols = res?.columns || [];
   const numCols = useMemo(() => new Set(res?.numCols || []), [res]);
   const totals = res?.totals || {};
+  const shown = (c) => !hiddenCols.includes(c);
+  const valFmt = (c, v) => (isValueCol(c) ? fmtUnit(v, unit) : nFmt(v));
   const totalPages = res ? Math.max(1, Math.ceil(res.total / PAGE_SIZE)) : 1;
   const toggleSort = (c) => setSort(s => ({ col: c, dir: s.col === c && s.dir === 'asc' ? 'desc' : 'asc' }));
   const dimGroups = useMemo(() => {
@@ -454,7 +464,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
               className="px-2 py-1 rounded border border-gray-300 dark:border-gray-600 disabled:opacity-40">Next</button>
           </span>
         </div>
-        <div className="overflow-auto" style={{ maxHeight: '62vh' }}>
+        <div ref={gridRef} className="overflow-auto" style={{ maxHeight: full ? 'calc(100vh - 260px)' : '62vh' }}>
           <table className="min-w-full text-xs border-separate" style={{ borderSpacing: 0 }}>
             <thead className="sticky top-0 z-10">
               <tr>
@@ -466,15 +476,15 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
                     </span>
                   </th>
                 ))}
-                {blockKeys.map((w, i) => (
-                  <th key={w} colSpan={blocks[w].length} title={fmtRange(w)}
+                {blockKeys.filter(w => blocks[w].some(lab => shown(fullOf(w, lab)))).map((w, i) => (
+                  <th key={w} colSpan={blocks[w].filter(lab => shown(fullOf(w, lab))).length} title={fmtRange(w)}
                     className={`px-2 py-1 border-b border-gray-200 dark:border-gray-700 text-center font-semibold whitespace-nowrap ${w === 'OPEN' ? 'bg-amber-100/70 dark:bg-amber-900/40' : i % 2 ? 'bg-violet-100/70 dark:bg-violet-900/50' : 'bg-violet-50 dark:bg-violet-900/30'}`}>
                     {bandOf(w)} <span className="font-normal text-[10px] opacity-70">{fmtRange(w)}</span>
                   </th>
                 ))}
               </tr>
               <tr>
-                {blockKeys.map(w => blocks[w].map(lab => {
+                {blockKeys.map(w => blocks[w].filter(lab => shown(fullOf(w, lab))).map(lab => {
                   const full = fullOf(w, lab);
                   return (
                     <th key={full} onClick={() => toggleSort(full)} title={isPlanCol(full) ? PLAN_NOTE : undefined}
@@ -495,12 +505,12 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
                       {i === 0 ? `TOTAL · ${nFmt(res.total)} rows` : ''}
                     </th>
                   ))}
-                  {blockKeys.map(w => blocks[w].map(lab => {
+                  {blockKeys.map(w => blocks[w].filter(lab => shown(fullOf(w, lab))).map(lab => {
                     const full = fullOf(w, lab);
                     return (
                       <th key={full} title={isPlanCol(full) ? 'Sum over the distinct plan keys in scope - not the column sum, the rows repeat the plan' : undefined}
                         className="px-2 py-1 bg-sky-50 dark:bg-sky-900/30 border-b border-gray-200 dark:border-gray-700 text-right font-semibold tabular-nums whitespace-nowrap">
-                        {numCols.has(full) ? nFmt(totals[full]) : ''}
+                        {numCols.has(full) ? valFmt(full, totals[full]) : ''}
                       </th>
                     );
                   }))}
@@ -513,6 +523,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
                   {r.map((v, j) => {
                     const col = resCols[j];
                     const isDim = j < resDims.length;
+                    if (!isDim && !shown(col)) return null;
                     const num = numCols.has(col);
                     const blank = v === '' || v === null;
                     const plan = !isDim && isPlanCol(col);
@@ -520,7 +531,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
                     return (
                       <td key={j}
                         className={`px-2 py-1 whitespace-nowrap ${isDim ? 'border-r border-gray-200 dark:border-gray-700' : 'text-right'} ${num ? 'tabular-nums' : ''} ${plan ? 'bg-emerald-50/40 dark:bg-emerald-900/10' : ''} ${neg ? 'text-rose-600 dark:text-rose-400' : ''} ${blank ? 'text-gray-300 dark:text-gray-600' : ''}`}>
-                        {isDim ? (blank ? '—' : v) : blank ? '·' : num ? nFmt(v) : v}
+                        {isDim ? (blank ? '—' : v) : blank ? '·' : num ? valFmt(col, v) : v}
                       </td>
                     );
                   })}
@@ -772,6 +783,39 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
         </div>
       )}
 
+      <div className={`space-y-4 ${fullCls(full)}`}>
+      <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-3">
+        <ReportToolbar
+          presets={{
+            storageKey: `mis.presets.varPo.${report?.slug || 'page'}`,
+            builtin: meta ? [
+              { name: 'Store level', dims: meta.defaultDims || [], layout, months, hiddenCols: [], unit: 'R' },
+              { name: 'Article level', dims: meta.articleDims || [], layout, months, hiddenCols: [], unit: 'R' },
+            ] : [],
+            snapshot: () => ({ dims, layout, months, filters, filterDims, conds, hiddenCols, unit }),
+            onApply: (p) => {
+              if (p.dims?.length) setDims(p.dims);
+              if (p.layout) setLayout(p.layout);
+              if (p.months) setMonths(p.months);
+              if (p.filters) { setFilters(p.filters); setFilterDims(p.filterDims || Object.keys(p.filters)); }
+              if (p.conds) setConds(p.conds);
+              setHiddenCols(p.hiddenCols || []); setUnit(p.unit || 'R');
+            },
+          }}
+          jumpRef={gridRef}
+          filterCount={Object.keys(activeFilters).length + activeConds.length}
+          filtersOpen={showFilters} onFilters={() => setShowFilters(v => !v)}
+          onClearFilters={() => { setFilters({}); setFilterDims([]); setConds([]); }}
+          unit={unit} onUnit={setUnit}
+          columns={resCols.slice(resDims.length).map(c => ({ id: c, label: c }))}
+          hiddenCols={hiddenCols} onHiddenCols={setHiddenCols}
+          onExcel={pageCan('export') ? () => doExport('xlsx') : undefined} exporting={exporting}
+          excelTitle="The whole selection, each window merged above its block."
+          full={full} onFull={() => setFull(f => !f)}
+        rowsBy={{ levels: Object.values(dimGroups).flat().map(c => ({ key: c, label: c })), value: dims, onChange: setDims, label: 'Drill path', grain: meta?.defaultDims, filters, onFilters: (nf) => { setFilters(nf); setFilterDims(fd => [...new Set([...fd, ...Object.keys(nf)])]); }, loadValues: (k, sc) => getSfVarPoValues({ dim: k, ...scope, filters: sc }).then(r => r.data.values || []) }}
+        />
+        
+      </div>
       <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-3">
         <div className="flex flex-wrap items-end gap-2">
           <label className="flex flex-col gap-0.5">
@@ -821,7 +865,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
           <div className="ml-auto flex items-center gap-2">
             <button onClick={() => setShowPick(v => !v)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 dark:border-gray-600 px-3 py-2 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-gray-800">
-              <SlidersHorizontal size={13} /> Columns
+              <SlidersHorizontal size={13} /> Measures
             </button>
             {actionsUi}
           </div>
@@ -868,9 +912,9 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
           </div>
         )}
 
-        {filtersUi}
+        {showFilters && filtersUi}
 
-        {condsUi}
+        {showFilters && condsUi}
 
         {err && (
           <p className="flex items-start gap-2 text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 rounded-lg px-2.5 py-2">
@@ -882,6 +926,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
       {/* Load from proc retired 2026-11-05: the source views are refreshed by Snowflake tasks. */}
 
       {gridUi}
+      </div>
     </div>
   );
 }

@@ -51,7 +51,7 @@ from pydantic import BaseModel
 from typing import List, Optional
 
 from .. import sf_cancel
-from ..worker.auto_gandola_sf import get_sf_read_connection
+from ..sf_gandola_conn import get_sf_read_connection
 from .sf_gandola import _stream_csv
 from . import sf_var_combined as base
 
@@ -5107,6 +5107,12 @@ class RunReq(BaseModel):
     # (a 13-month window, ~50% of DAY_WISE_ST_VAR_SALE's partitions) to keep ~1% of it. That was
     # the largest single line on AKS_WH_L's bill (36 cr/week, Nov-2026 review).
     order_first: Optional[List[str]] = None
+    # The report page's "Rows by" chips (components/ReportToolbar.jsx, 30-Nov-2026): the saved
+    # report's own grouping columns, reordered or with some removed, for THIS run only - never
+    # written back, exactly like `filters` and `layout`. Only a subset of the SAVED group_by is
+    # accepted, so a viewer can roll a report up or change its row order but never reach a column
+    # the report was not built on.
+    group_by: Optional[List[str]] = None
 
 
 def _resolve(cur, req):
@@ -5167,6 +5173,13 @@ def _resolve(cur, req):
         for k, v in extra.items():
             merged[k] = ([x for x in v if x in set(merged[k])] if k in merged else v)
         defn = {**defn, "filters": merged}
+    gb = getattr(req, "group_by", None)
+    saved = list(defn["group_by"])
+    d["saved_group_by"] = saved
+    if gb:
+        pick = [c for c in dict.fromkeys(str(x) for x in gb) if c in saved]
+        if pick and pick != saved:
+            defn = {**defn, "group_by": pick}
     d["definition"] = _lay(defn)
     return d
 
@@ -5488,6 +5501,9 @@ def _mis_run_body(req: RunReq, guard):
             guard.execute(cur, f"SELECT COUNT(*) FROM ({sql}){where}")
             total = int(cur.fetchone()[0] or 0)
         return {"name": meta["name"], "columns": out_cols, "keys": keys,
+                # The saved report's grouping, so the "Rows by" chips can offer back a level this
+                # run's group_by override removed (None for an unsaved preview).
+                "savedGroupBy": meta.get("saved_group_by"),
                 "rows": rows, "total": total, "page": page, "limit": limit,
                 # The grid formats a TURNED cell from the ROW, not from its column header - one
                 # "TD" column holds a value, a quantity and a day count depending on which row it
