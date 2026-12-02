@@ -16,7 +16,7 @@ from .security import require_auth
 
 router = JsRouter()
 
-_UPLOAD_DIR = Path(__file__).resolve().parents[3] / "mis-service" / "uploads"
+_UPLOAD_DIR = Path(__file__).resolve().parents[3] / "ml-engine" / "uploads"
 _ALLOWED = {".xlsx", ".xls", ".xlsb", ".csv"}
 _MAX_BYTES = 200 * 1024 * 1024
 # Rows parsed for a preview; the response reports `capped` when the file reached it, so the UI can

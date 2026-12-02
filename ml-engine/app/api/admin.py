@@ -1,0 +1,498 @@
+"""/api/admin - users, roles, the permission catalogue and the audit log (the RBAC panel).
+
+Line-for-line port of mis-service/src/routes/admin.js. Reads need admin:view, writes admin:manage.
+Snowflake enforces no UNIQUE and no ON DELETE CASCADE, so - as in Node - uniqueness rides inside
+each INSERT/UPDATE (WHERE NOT EXISTS + affected-row count) and children are deleted explicitly,
+in one transaction with their parent.
+"""
+import re
+from datetime import date, datetime, timezone
+from typing import Any
+
+import pytz
+from fastapi import APIRouter, Body, Depends, Request
+
+from . import authstore as db
+from .auth import hash_password
+from .authstore import SEQ, T, audit
+from .common import js_number, parallel, parse_int
+from .http import ApiError, client_ip
+from .jsjson import JsJSONResponse, iso_z
+from .security import require_permission
+
+router = APIRouter()
+can_view = require_permission("admin:view")
+can_manage = require_permission("admin:manage")
+
+USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,49}$")
+USERNAME_RULE = ("Username must be 3-50 characters, start with a letter or digit, and contain only letters, "
+                 "digits, dot, underscore or hyphen")
+
+
+def _out(rows):
+    """authStore.js re-wrapped timestamps as plain Dates, which res.json() printed as ISO-Z."""
+    conv = lambda r: {k: (iso_z(v) if isinstance(v, datetime) else v) for k, v in r.items()}  # noqa: E731
+    return [conv(r) for r in rows] if isinstance(rows, list) else conv(rows)
+
+
+def _js_int(v):
+    """Number(v) kept only when Number.isInteger: true->1, null->0, '' -> 0, '3' -> 3, junk -> dropped."""
+    if isinstance(v, bool):
+        return int(v)
+    if v is None:
+        return 0
+    if isinstance(v, (int, float)):
+        n = v
+    elif isinstance(v, str):
+        n = js_number(v)
+    else:
+        return None
+    return int(n) if isinstance(n, (int, float)) and float(n).is_integer() else None
+
+
+def _ids(v) -> list[int]:
+    out = []
+    for x in v if isinstance(v, list) else []:
+        n = _js_int(x)
+        if n is not None and n not in out:
+            out.append(n)
+    return out
+
+
+def _id(raw: str) -> int:
+    n = parse_int(raw)
+    if n is None:
+        raise ApiError(400, "Invalid user id")
+    return n
+
+
+def _body(body) -> dict:
+    return body if isinstance(body, dict) else {}
+
+
+def _me(user: dict):
+    return {"user_id": user.get("id"), "username": user.get("username")}
+
+
+# ════════════════════════════ USERS ════════════════════════════
+@router.get("/users")
+def list_users(user: dict = Depends(can_view)):
+    rows = db.rows(f"""
+      SELECT u.id, u.username, u.email, u.full_name, u.is_active,
+             u.last_login, u.last_ip, u.created_at, u.must_change_password,
+             u.failed_attempts, u.locked_until,
+             NULLIF(LISTAGG(r.name, ', ') WITHIN GROUP (ORDER BY r.name), '') AS roles,
+             NULLIF(LISTAGG(TO_VARCHAR(r.id), ',') WITHIN GROUP (ORDER BY r.name), '') AS role_ids,
+             COALESCE(MAX(pc.n), 0) AS perm_count
+        FROM {T['USERS']} u
+        LEFT JOIN {T['USER_ROLES']} ur ON u.id = ur.user_id
+        LEFT JOIN {T['ROLES']} r       ON ur.role_id = r.id
+        LEFT JOIN (
+          SELECT ur2.user_id, COUNT(DISTINCT p.module || ':' || p.action) AS n
+            FROM {T['USER_ROLES']} ur2
+            JOIN {T['ROLE_PERMS']} rp2 ON rp2.role_id = ur2.role_id
+            JOIN {T['PERMISSIONS']} p  ON p.id = rp2.permission_id
+           GROUP BY ur2.user_id) pc ON pc.user_id = u.id
+       GROUP BY u.id, u.username, u.email, u.full_name, u.is_active,
+                u.last_login, u.last_ip, u.created_at, u.must_change_password,
+                u.failed_attempts, u.locked_until
+       ORDER BY u.created_at DESC""")
+    now = datetime.now(timezone.utc)
+    out = []
+    for u in rows:
+        lu = u["locked_until"]
+        locked = bool(lu and (lu if lu.tzinfo else lu.replace(tzinfo=timezone.utc)) > now)
+        r = _out(u)
+        r["role_ids"] = [n for n in (_js_int(x) for x in u["role_ids"].split(",")) if n] if u["role_ids"] else []
+        r["is_locked"] = locked
+        out.append(r)
+    return JsJSONResponse(out)
+
+
+@router.get("/users/{uid}/permissions")
+def user_permissions(uid: str, user: dict = Depends(can_view)):
+    i = _id(uid)
+    return JsJSONResponse(db.rows(f"""
+      SELECT p.module, p.action, p.description,
+             LISTAGG(r.name, ', ') WITHIN GROUP (ORDER BY r.name) AS granted_by
+        FROM {T['USER_ROLES']} ur
+        JOIN {T['ROLES']} r       ON r.id = ur.role_id
+        JOIN {T['ROLE_PERMS']} rp ON rp.role_id = ur.role_id
+        JOIN {T['PERMISSIONS']} p ON p.id = rp.permission_id
+       WHERE ur.user_id = @uid
+       GROUP BY p.module, p.action, p.description
+       ORDER BY p.module, p.action""", {"uid": i}))
+
+
+@router.post("/users/{uid}/unlock")
+def unlock_user(uid: str, request: Request, user: dict = Depends(can_manage)):
+    i = _id(uid)
+    n = db.exec_(f"""UPDATE {T['USERS']} SET failed_attempts = 0, locked_until = NULL, updated_at = CURRENT_TIMESTAMP()
+                      WHERE id = @id""", {"id": i})
+    if not n:
+        raise ApiError(404, "User not found")
+    audit(**_me(user), action="UNLOCK_USER", resource=f"user:{i}", ip=client_ip(request), status="success")
+    return JsJSONResponse({"message": "Account unlocked"})
+
+
+@router.delete("/users/{uid}")
+def delete_user(uid: str, request: Request, user: dict = Depends(can_manage)):
+    i = _id(uid)
+    if i == user.get("id"):
+        raise ApiError(400, "You cannot delete your own account")
+    target = db.one(f"SELECT username FROM {T['USERS']} WHERE id = @id", {"id": i})
+    if not target:
+        raise ApiError(404, "User not found")
+    sa = db.one(f"""
+      SELECT
+        (SELECT COUNT(*) FROM {T['USER_ROLES']} ur JOIN {T['ROLES']} r ON r.id = ur.role_id
+          WHERE ur.user_id = @id AND r.name = 'SUPER_ADMIN') AS is_sa,
+        (SELECT COUNT(*) FROM {T['USER_ROLES']} ur JOIN {T['ROLES']} r ON r.id = ur.role_id
+          JOIN {T['USERS']} u ON u.id = ur.user_id
+          WHERE r.name = 'SUPER_ADMIN' AND u.is_active = TRUE) AS active_sa""", {"id": i})
+    if int(sa["is_sa"]) > 0 and int(sa["active_sa"]) <= 1:
+        raise ApiError(400, "Cannot delete the last SUPER_ADMIN")
+    with db.transaction() as tx:
+        for table in (T["USER_ROLES"], T["REFRESH"], T["RESET"]):
+            db.exec_(f"DELETE FROM {table} WHERE user_id = @id", {"id": i}, conn=tx)
+        db.exec_(f"DELETE FROM {T['USERS']} WHERE id = @id", {"id": i}, conn=tx)
+    audit(**_me(user), action="DELETE_USER", resource=target["username"], ip=client_ip(request), status="success")
+    return JsJSONResponse({"message": "User deleted"})
+
+
+@router.post("/users")
+def create_user(request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
+    b = _body(body)
+    username, email, full_name, password = b.get("username"), b.get("email"), b.get("full_name"), b.get("password")
+    role_ids = b.get("role_ids", [])
+    mcp = b.get("must_change_password", True)
+    if not username or not email or not full_name or not password:
+        raise ApiError(400, "username, email, full_name and password are required")
+    if len(str(password)) < 8:
+        raise ApiError(400, "Password must be at least 8 characters")
+    h = hash_password(password)
+    new_id = db.next_id(SEQ["USERS"])
+    uname, mail = str(username).strip().lower(), str(email).strip().lower()
+    with db.transaction() as tx:
+        n = db.exec_(f"""INSERT INTO {T['USERS']} (id, username, email, full_name, password_hash, must_change_password)
+                         SELECT @id, @username, @email, @full_name, @hash, @mcp
+                          WHERE NOT EXISTS (SELECT 1 FROM {T['USERS']}
+                                             WHERE LOWER(username) = @username OR LOWER(email) = @email)""",
+                     {"id": new_id, "username": uname, "email": mail, "full_name": str(full_name).strip(),
+                      "hash": h, "mcp": bool(mcp)}, conn=tx)
+        if n:
+            for rid in _ids(role_ids):
+                db.exec_(f"INSERT INTO {T['USER_ROLES']} (user_id, role_id) SELECT @uid, @rid",
+                         {"uid": new_id, "rid": rid}, conn=tx)
+    if not n:
+        raise ApiError(409, "Username or email already exists")
+    audit(**_me(user), action="CREATE_USER", resource=username, ip=client_ip(request), status="success")
+    return JsJSONResponse({"id": new_id, "message": "User created successfully"}, status_code=201)
+
+
+@router.put("/users/{uid}")
+def update_user(uid: str, request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
+    b = _body(body)
+    i = _id(uid)
+    current = db.one(f"SELECT username FROM {T['USERS']} WHERE id = @id", {"id": i})
+    if not current:
+        raise ApiError(404, "User not found")
+
+    new_username = None
+    username = b.get("username")
+    if username is not None and str(username).strip() != "":
+        cand = str(username).strip().lower()
+        if not USERNAME_RE.match(cand):
+            raise ApiError(400, USERNAME_RULE)
+        if cand != current["username"].lower():
+            if db.one(f"SELECT id FROM {T['USERS']} WHERE LOWER(username) = @u AND id <> @id LIMIT 1", {"u": cand, "id": i}):
+                raise ApiError(409, f'Username "{cand}" is already taken')
+            new_username = cand
+
+    pw_hash = None
+    password = b.get("password")
+    if password is not None and str(password) != "":
+        if len(str(password)) < 8:
+            raise ApiError(400, "Password must be at least 8 characters")
+        pw_hash = hash_password(str(password))
+
+    is_active = b.get("is_active")
+    if is_active is False or (type(is_active) in (int, float) and is_active == 0):
+        sa = db.one(f"""SELECT 1 AS is_sa FROM {T['USER_ROLES']} ur JOIN {T['ROLES']} r ON ur.role_id = r.id
+                         WHERE ur.user_id = @id AND r.name = 'SUPER_ADMIN'""", {"id": i})
+        if sa and user.get("id") != i:
+            cnt = db.one(f"""SELECT COUNT(*) AS cnt FROM {T['USER_ROLES']} ur
+                               JOIN {T['ROLES']} r ON ur.role_id = r.id
+                               JOIN {T['USERS']} u ON ur.user_id = u.id
+                              WHERE r.name = 'SUPER_ADMIN' AND u.is_active = TRUE""")
+            if int(cnt["cnt"]) <= 1:
+                raise ApiError(400, "Cannot deactivate the last SUPER_ADMIN")
+
+    fields, params = [], {"id": i}
+    new_email = str(b["email"]).strip().lower() if b.get("email") is not None else None
+    if "email" in b and b["email"] is not None:
+        fields.append("email = @email"); params["email"] = new_email
+    if "full_name" in b and b["full_name"] is not None:
+        fields.append("full_name = @full_name"); params["full_name"] = str(b["full_name"]).strip()
+    if "is_active" in b:
+        fields.append("is_active = @is_active"); params["is_active"] = bool(is_active)
+    if "must_change_password" in b:
+        fields.append("must_change_password = @mcp"); params["mcp"] = bool(b["must_change_password"])
+    if new_username:
+        fields.append("username = @username"); params["username"] = new_username
+    if pw_hash:
+        fields.append("password_hash = @pwhash"); params["pwhash"] = pw_hash
+    fields.append("updated_at = CURRENT_TIMESTAMP()")
+
+    clash = []
+    if new_username:
+        clash.append("LOWER(o.username) = @username")
+    if new_email:
+        clash.append("LOWER(o.email) = @email")
+    guard = (f" AND NOT EXISTS (SELECT 1 FROM {T['USERS']} o WHERE o.id <> @id AND ({' OR '.join(clash)}))"
+             if clash else "")
+
+    ok = True
+    with db.transaction() as tx:
+        if len(fields) > 1:
+            ok = bool(db.exec_(f"UPDATE {T['USERS']} SET {', '.join(fields)} WHERE id = @id{guard}", params, conn=tx))
+        if ok:
+            if new_username or pw_hash:
+                db.exec_(f"UPDATE {T['REFRESH']} SET revoked_at = CURRENT_TIMESTAMP() WHERE user_id = @uid AND revoked_at IS NULL",
+                         {"uid": i}, conn=tx)
+            if isinstance(b.get("role_ids"), list):
+                db.exec_(f"DELETE FROM {T['USER_ROLES']} WHERE user_id = @id", {"id": i}, conn=tx)
+                for rid in _ids(b["role_ids"]):
+                    db.exec_(f"INSERT INTO {T['USER_ROLES']} (user_id, role_id) SELECT @uid, @rid",
+                             {"uid": i, "rid": rid}, conn=tx)
+    if not ok:
+        raise ApiError(409, "Username or email already exists")
+
+    changed = []
+    if new_username:
+        changed.append(f"username {current['username']} -> {new_username}")
+    if pw_hash:
+        changed.append("password set by admin")
+    audit(**_me(user), action="UPDATE_USER", resource=f"user:{i}", ip=client_ip(request), status="success",
+          details="; ".join(changed) if changed else None)
+    return JsJSONResponse({
+        "message": f"User updated ({'; '.join(changed)}). Existing sessions were signed out." if changed else "User updated",
+        "username": new_username or current["username"],
+    })
+
+
+@router.post("/users/{uid}/reset-password")
+def admin_reset_password(uid: str, request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
+    i = parse_int(uid)
+    pw = _body(body).get("new_password")
+    if not pw or len(str(pw)) < 8:
+        raise ApiError(400, "Password must be at least 8 characters")
+    db.exec_(f"""UPDATE {T['USERS']} SET password_hash = @hash, must_change_password = TRUE, updated_at = CURRENT_TIMESTAMP()
+                  WHERE id = @id""", {"id": i, "hash": hash_password(pw)})
+    audit(**_me(user), action="RESET_PASSWORD", resource=f"user:{'NaN' if i is None else i}", ip=client_ip(request),
+          status="success")
+    return JsJSONResponse({"message": "Password reset. User must change on next login."})
+
+
+# ════════════════════════════ ROLES ════════════════════════════
+def _insert_role(tx, rid: int, name, description) -> bool:
+    return db.exec_(f"""INSERT INTO {T['ROLES']} (id, name, description)
+                        SELECT @id, @name, @desc
+                         WHERE NOT EXISTS (SELECT 1 FROM {T['ROLES']} WHERE name = @name)""",
+                    {"id": rid, "name": str(name).strip().upper(),
+                     "desc": str(description)[:255] if description else None}, conn=tx) > 0
+
+
+def _grant(tx, role_id: int, ids: list[int]) -> None:
+    ids = [i for i in ids if isinstance(i, int)]
+    if not ids:
+        return
+    db.exec_(f"""INSERT INTO {T['ROLE_PERMS']} (role_id, permission_id)
+                 SELECT @rid, v.pid FROM (VALUES {','.join(f'({i})' for i in ids)}) v(pid)
+                 JOIN {T['PERMISSIONS']} p ON p.id = v.pid""", {"rid": role_id}, conn=tx)
+
+
+def _role_id(raw: str):
+    return parse_int(raw)
+
+
+@router.get("/roles")
+def list_roles(user: dict = Depends(can_view)):
+    rows = db.rows(f"""
+      SELECT r.id, r.name, r.description, r.is_system, r.created_at,
+             COALESCE(MAX(uc.n), 0) AS user_count,
+             NULLIF(LISTAGG(p.module || ':' || p.action, ',') WITHIN GROUP (ORDER BY p.module, p.action), '') AS permissions
+        FROM {T['ROLES']} r
+        LEFT JOIN {T['ROLE_PERMS']} rp  ON r.id = rp.role_id
+        LEFT JOIN {T['PERMISSIONS']} p  ON rp.permission_id = p.id
+        LEFT JOIN (SELECT role_id, COUNT(*) AS n FROM {T['USER_ROLES']} GROUP BY role_id) uc ON uc.role_id = r.id
+       GROUP BY r.id, r.name, r.description, r.is_system, r.created_at
+       ORDER BY r.is_system DESC, r.name""")
+    out = []
+    for r in rows:
+        o = _out(r)
+        o["permissions"] = r["permissions"].split(",") if r["permissions"] else []
+        out.append(o)
+    return JsJSONResponse(out)
+
+
+@router.post("/roles")
+def create_role(request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
+    b = _body(body)
+    name, description = b.get("name"), b.get("description")
+    if not name:
+        raise ApiError(400, "Role name is required")
+    new_id = db.next_id(SEQ["ROLES"])
+    pids = _ids(b.get("permission_ids", []))
+    with db.transaction() as tx:
+        created = _insert_role(tx, new_id, name, description or None)
+        if created:
+            _grant(tx, new_id, pids)
+    if not created:
+        raise ApiError(409, "Role name already exists")
+    audit(**_me(user), action="CREATE_ROLE", resource=name, ip=client_ip(request), status="success")
+    return JsJSONResponse({"id": new_id, "message": "Role created"}, status_code=201)
+
+
+@router.put("/roles/{rid}")
+def update_role(rid: str, request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
+    i = _role_id(rid)
+    b = _body(body)
+    name, description = b.get("name"), b.get("description")
+    role = db.one(f"SELECT name, is_system FROM {T['ROLES']} WHERE id = @id", {"id": i}) if i is not None else None
+    if not role:
+        raise ApiError(404, "Role not found")
+    if role["is_system"] and name and str(name).strip().upper() != role["name"]:
+        raise ApiError(400, "System roles cannot be renamed")
+    fields, params = [], {"id": i}
+    if name is not None:
+        fields.append("name = @name"); params["name"] = str(name).strip().upper()
+    if "description" in b:
+        fields.append("description = @desc"); params["desc"] = description or None
+    if not fields:
+        raise ApiError(400, "Nothing to update")
+    guard = (f" AND NOT EXISTS (SELECT 1 FROM {T['ROLES']} o WHERE o.id <> @id AND o.name = @name)"
+             if "name" in params else "")
+    if not db.exec_(f"UPDATE {T['ROLES']} SET {', '.join(fields)} WHERE id = @id{guard}", params):
+        raise ApiError(409, "Role name already exists")
+    audit(**_me(user), action="UPDATE_ROLE", resource=f"role:{i}", ip=client_ip(request), status="success")
+    return JsJSONResponse({"message": "Role updated"})
+
+
+@router.post("/roles/{rid}/clone")
+def clone_role(rid: str, request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
+    i = _role_id(rid)
+    b = _body(body)
+    name, description = b.get("name"), b.get("description")
+    if not name:
+        raise ApiError(400, "New role name is required")
+    src = db.one(f"SELECT name FROM {T['ROLES']} WHERE id = @id", {"id": i}) if i is not None else None
+    if not src:
+        raise ApiError(404, "Source role not found")
+    new_id = db.next_id(SEQ["ROLES"])
+    with db.transaction() as tx:
+        created = _insert_role(tx, new_id, name, description or f"Cloned from {src['name']}")
+        if created:
+            db.exec_(f"""INSERT INTO {T['ROLE_PERMS']} (role_id, permission_id)
+                         SELECT @dst, permission_id FROM {T['ROLE_PERMS']} WHERE role_id = @src""",
+                     {"src": i, "dst": new_id}, conn=tx)
+    if not created:
+        raise ApiError(409, "Role name already exists")
+    audit(**_me(user), action="CLONE_ROLE", resource=f"{src['name']} -> {name}", ip=client_ip(request), status="success")
+    return JsJSONResponse({"id": new_id, "message": "Role cloned"}, status_code=201)
+
+
+@router.put("/roles/{rid}/permissions")
+def set_role_permissions(rid: str, request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
+    i = _role_id(rid)
+    b = _body(body)
+    pids = b.get("permission_ids", [])
+    if not isinstance(pids, list):
+        raise ApiError(400, "permission_ids must be an array")
+    role = db.one(f"SELECT name, is_system FROM {T['ROLES']} WHERE id = @id", {"id": i}) if i is not None else None
+    if not role:
+        raise ApiError(404, "Role not found")
+    ids = _ids(pids)
+    if role["name"] == "SUPER_ADMIN":
+        need = db.rows(f"SELECT id, action FROM {T['PERMISSIONS']} WHERE module = 'admin' AND action IN ('view','manage')")
+        missing = [f"admin:{p['action']}" for p in need if int(p["id"]) not in ids]
+        if missing:
+            raise ApiError(400, f"SUPER_ADMIN must keep {' and '.join(missing)} — it is the only way back into this screen.")
+    with db.transaction() as tx:
+        db.exec_(f"DELETE FROM {T['ROLE_PERMS']} WHERE role_id = @id", {"id": i}, conn=tx)
+        _grant(tx, i, ids)
+    audit(**_me(user), action="UPDATE_ROLE_PERMS", resource=f"role:{i} ({role['name']})", ip=client_ip(request),
+          status="success", details=f"{len(ids)} permission(s)")
+    return JsJSONResponse({"message": "Role permissions updated", "count": len(ids)})
+
+
+@router.delete("/roles/{rid}")
+def delete_role(rid: str, request: Request, user: dict = Depends(can_manage)):
+    i = _role_id(rid)
+    role = db.one(f"SELECT is_system, name FROM {T['ROLES']} WHERE id = @id", {"id": i}) if i is not None else None
+    if not role:
+        raise ApiError(404, "Role not found")
+    if role["is_system"]:
+        raise ApiError(400, "System roles cannot be deleted")
+    with db.transaction() as tx:
+        db.exec_(f"DELETE FROM {T['ROLE_PERMS']} WHERE role_id = @id", {"id": i}, conn=tx)
+        db.exec_(f"DELETE FROM {T['USER_ROLES']} WHERE role_id = @id", {"id": i}, conn=tx)
+        db.exec_(f"DELETE FROM {T['ROLES']} WHERE id = @id", {"id": i}, conn=tx)
+    audit(**_me(user), action="DELETE_ROLE", resource=role["name"], ip=client_ip(request), status="success")
+    return JsJSONResponse({"message": "Role deleted"})
+
+
+# ════════════════════════════ PERMISSIONS / AUDIT LOG ════════════════════════════
+@router.get("/permissions")
+def list_permissions(user: dict = Depends(can_view)):
+    return JsJSONResponse(db.rows(f"SELECT id, module, action, description FROM {T['PERMISSIONS']} ORDER BY module, action"))
+
+
+_IST = pytz.timezone("Asia/Kolkata")
+
+
+def _js_date(s: str):
+    """new Date(s) for the ISO shapes a page sends: date-only is UTC, a bare date-time is local
+    (the Node process ran in Asia/Kolkata), an explicit Z/offset is kept. None when unparseable."""
+    s = str(s).strip()
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+            d = date.fromisoformat(s)
+            return datetime(d.year, d.month, d.day, tzinfo=timezone.utc)
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    return _IST.localize(dt) if dt.tzinfo is None else dt
+
+
+@router.get("/audit-log")
+def audit_log(request: Request, user: dict = Depends(can_view)):
+    qp = request.query_params
+    page = max(parse_int(qp.get("page")) or 1, 1)
+    limit = min(max(parse_int(qp.get("limit")) or 50, 1), 200)
+    offset = (page - 1) * limit
+    since = None
+    if qp.get("since"):
+        since = _js_date(qp["since"])
+        if since is None:
+            raise ApiError(400, 'Invalid "since" date')
+    filters = [(q, clause, name) for q, clause, name in (
+        ("username", "username = @uname", "uname"),
+        ("action", "action = @action", "action"),
+        ("status", "status = @status", "status"),
+        ("since", "created_at >= TO_TIMESTAMP_LTZ(@since)", "since"),
+    ) if qp.get(q)]
+    clause = f"WHERE {' AND '.join(f[1] for f in filters)}" if filters else ""
+    params = {name: (iso_z(since) if q == "since" else str(qp[q])) for q, _, name in filters}
+    data, cnt = parallel(
+        lambda: db.rows(f"""SELECT id, user_id, username, action, resource, ip_address, status, details, created_at
+                              FROM {T['AUDIT']} {clause}
+                             ORDER BY created_at DESC, id DESC
+                             LIMIT {limit} OFFSET {offset}""", params),
+        lambda: db.one(f"SELECT COUNT(*) AS total FROM {T['AUDIT']} {clause}", params))
+    return JsJSONResponse({"data": _out(data), "total": int(cnt["total"]), "page": page, "limit": limit})
+
+
+@router.get("/audit-log/actions")
+def audit_actions(user: dict = Depends(can_view)):
+    return JsJSONResponse(db.rows(f"SELECT action, COUNT(*) AS n FROM {T['AUDIT']} GROUP BY action ORDER BY action"))

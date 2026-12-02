@@ -1,11 +1,13 @@
-/* PM2 process list for one MIS environment - the two processes from README.md "Start (two windows)",
-   run in the background and restarted if they crash. mis-service still starts the ml-engine itself.
+/* PM2 process list for one MIS environment - the two processes from README.md "Start", run in the
+   background and restarted if they crash. Since 02-Dec-2026 the backend is ONE Python process (the
+   ml-engine, with the web API merged in); there is no Node service any more.
 
    MIS_ENV picks the environment (set by deploy/deploy.ps1; default prod):
      prod  -> PM2 names mis-service / mis-frontend          frontend port 5174
      dev   -> PM2 names mis-dev-service / mis-dev-frontend  frontend port 5175
-   The mis-service port comes from that folder's mis-service\.env (PORT, default 3101), and the
-   frontend proxies /api to it. MIS_FRONTEND_PORT overrides the frontend port.
+   The PM2 name "mis-service" is kept so an existing PM2 setup restarts in place. The service port
+   comes from that folder's ml-engine\.env (PORT, default 3101), and the frontend proxies /api to it.
+   MIS_FRONTEND_PORT overrides the frontend port.
 
    By hand (from the app folder):
      prod:  pm2 start deploy\ecosystem.config.js
@@ -15,13 +17,14 @@ const fs   = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
+const ENGINE = path.join(ROOT, 'ml-engine');
 const ENV  = process.env.MIS_ENV === 'dev' ? 'dev' : 'prod';
 const PREFIX = ENV === 'dev' ? 'mis-dev' : 'mis';
 const FRONTEND_PORT = Number(process.env.MIS_FRONTEND_PORT) || (ENV === 'dev' ? 5175 : 5174);
 
 function servicePort() {
   try {
-    const m = fs.readFileSync(path.join(ROOT, 'mis-service', '.env'), 'utf8').match(/^\s*PORT\s*=\s*(\d+)/m);
+    const m = fs.readFileSync(path.join(ENGINE, '.env'), 'utf8').match(/^\s*PORT\s*=\s*(\d+)/m);
     if (m) return Number(m[1]);
   } catch (_) { /* no .env yet */ }
   return 3101;
@@ -31,9 +34,11 @@ module.exports = {
   apps: [
     {
       name: `${PREFIX}-service`,
-      cwd: path.join(ROOT, 'mis-service'),           // dotenv reads mis-service/.env from here
-      script: 'src/index.js',
-      node_args: '--max-old-space-size=8192',        // same as `npm start`
+      cwd: ENGINE,                                    // app/main.py loads ml-engine/.env by path
+      script: path.join(ENGINE, 'venv', 'Scripts', 'python.exe'),
+      interpreter: 'none',
+      // ONE process, no --workers: running dumps, the Dump Scheduler and its run guard live in memory.
+      args: `-m uvicorn app.main:app --host 127.0.0.1 --port ${servicePort()} --timeout-keep-alive 75`,
       autorestart: true,
       max_restarts: 20,
       restart_delay: 5000,

@@ -1,6 +1,5 @@
-"""The MIS web API (/api/*), being moved here from the Node mis-service (merge started 02-Dec-2026).
+"""The MIS web API (/api/*), moved here from the Node mis-service (merged and deleted 02-Dec-2026).
 
-Until the merge is finished, mis-service stays the front door on :3101 and forwards each ported
-prefix here (see PY_API_PREFIXES in mis-service/src/index.js). Every /api route in this package
-re-verifies the caller's token itself: the forwarding is a convenience, not the security boundary.
+This process answers the browser on :3101 itself (app/frontdoor.py: headers, CORS, rate limits).
+Every /api route verifies the caller's token (security.py).
 """

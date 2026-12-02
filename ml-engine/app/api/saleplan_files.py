@@ -24,7 +24,7 @@ router = JsRouter()
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _ROOT = Path(__file__).resolve().parents[3]
-TPL_DIR = Path(os.getenv("MIS_TEMPLATES_DIR") or (_ROOT / "mis-service" / "templates"))
+TPL_DIR = Path(os.getenv("MIS_TEMPLATES_DIR") or (_ROOT / "ml-engine" / "templates"))
 MIS_TPL_DIR, INV_TPL_DIR = TPL_DIR / "MIS", TPL_DIR / "INV"
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,60}$")
 

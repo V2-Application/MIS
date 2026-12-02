@@ -5,6 +5,7 @@ Same tables, same SQL: user ids, role ids and permission names are identical whi
 reads them, so a token issued by either side is valid on the other.
 """
 import logging
+from contextlib import contextmanager
 
 from .. import sfdb
 from .env import AUTH_SCHEMA
@@ -69,3 +70,56 @@ def audit(*, user_id=None, username=None, action, resource=None, ip=None, status
             warehouse=_WH)
     except Exception as e:  # noqa: BLE001
         log.error("[audit] %s", e)
+
+
+# ── authStore.js's query / one / exec / nextId / transaction ─────────────────
+# Rows come back as plain dicts with lower-case keys (Snowflake answers UPPERCASE), exactly as
+# authStore.js's lowerRow handed them to the Node routes.
+SEQ = {
+    "USERS": f"{AUTH_SCHEMA}.SEQ_AUTH_USERS",
+    "ROLES": f"{AUTH_SCHEMA}.SEQ_AUTH_ROLES",
+    "PERMISSIONS": f"{AUTH_SCHEMA}.SEQ_AUTH_PERMISSIONS",
+    "REFRESH": f"{AUTH_SCHEMA}.SEQ_AUTH_REFRESH_TOKENS",
+    "RESET": f"{AUTH_SCHEMA}.SEQ_AUTH_PASSWORD_RESET_TOKENS",
+    "AUDIT": f"{AUTH_SCHEMA}.SEQ_AUTH_AUDIT_LOG",
+}
+
+
+def rows(sql: str, params: dict | None = None, conn=None) -> list[dict]:
+    return [{str(k).lower(): v for k, v in r.items()}
+            for r in sfdb.query(sql, params or {}, warehouse=_WH, conn=conn)]
+
+
+def one(sql: str, params: dict | None = None, conn=None):
+    r = rows(sql, params, conn)
+    return r[0] if r else None
+
+
+def exec_(sql: str, params: dict | None = None, conn=None) -> int:
+    return sfdb.execute(sql, params or {}, warehouse=_WH, conn=conn)
+
+
+def next_id(seq: str) -> int:
+    return int(sfdb.scalar(f"SELECT {seq}.NEXTVAL AS ID", warehouse=_WH))
+
+
+@contextmanager
+def transaction():
+    """One Snowflake transaction on a private connection; rolled back if the block raises."""
+    conn = sfdb.connect(warehouse=_WH)
+    try:
+        sfdb.execute("BEGIN", conn=conn)
+        try:
+            yield conn
+        except BaseException:
+            try:
+                sfdb.execute("ROLLBACK", conn=conn)
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+        sfdb.execute("COMMIT", conn=conn)
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass

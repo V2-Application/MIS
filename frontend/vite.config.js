@@ -1,13 +1,13 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// Straight to mis-service: there is no api-gateway in the MIS app (removed 30-Nov-2026).
+// Straight to the ml-engine (the whole backend since 02-Dec-2026): there is no api-gateway in the MIS app (removed 30-Nov-2026).
 const BACKEND = process.env.VITE_BACKEND_URL || 'http://localhost:3101';
 const proxyRoutes = {
   '/api': {
     target: BACKEND,
     changeOrigin: true,
-    // Pass the browser's address on as X-Forwarded-For / -Proto. mis-service trusts those from
+    // Pass the browser's address on as X-Forwarded-For / -Proto. The ml-engine trusts those from
     // loopback only, which gives its rate limits and audit log the real client instead of
     // 127.0.0.1 for everyone, and lets it mark the refresh cookie Secure behind https.
     xfwd: true,

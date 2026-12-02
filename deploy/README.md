@@ -1,20 +1,23 @@
 # Auto-deploy (push → server updates itself)
 
-| Push to | Environment | Runner label | Folder                          | Ports (service / frontend / engine) | PM2 names                          |
-|---------|-------------|--------------|---------------------------------|-------------------------------------|------------------------------------|
-| `main`  | prod        | `mis-server` | `E:\AKASH\MIS_APPLICATION`      | 3101 / 5174 / 8188                  | `mis-service`, `mis-frontend`      |
-| `dev`   | dev         | `mis-dev`    | `E:\AKASH\MIS_APPLICATION_DEV`  | 3102 / 5175 / 8189                  | `mis-dev-service`, `mis-dev-frontend` |
+| Push to | Environment | Runner label | Folder                          | Ports (service / frontend) | PM2 names                          |
+|---------|-------------|--------------|---------------------------------|----------------------------|------------------------------------|
+| `main`  | prod        | `mis-server` | `E:\AKASH\MIS_APPLICATION`      | 3101 / 5174                | `mis-service`, `mis-frontend`      |
+| `dev`   | dev         | `mis-dev`    | `E:\AKASH\MIS_APPLICATION_DEV`  | 3102 / 5175                | `mis-dev-service`, `mis-dev-frontend` |
+
+The service is the Python ml-engine (the Node mis-service was merged into it on 02-Dec-2026); the
+PM2 name `mis-service` is kept so an existing PM2 setup restarts in place.
 
 Steps 1-8 below set up **prod**. The dev environment is the same steps with the changes listed in
 [Dev environment](#dev-environment) at the end.
 
 ```
 git push ─► GitHub Actions ─► self-hosted runner ON the MIS server
-                                 1. checkout, npm ci, npm test (mis-service)
+                                 1. checkout, Python unit tests + import check (ml-engine)
                                  2. npm run build (frontend)            ── fails? live app untouched
                                  3. deploy\deploy.ps1 → E:\AKASH\MIS_APPLICATION
                                     stop → copy code + dist → install deps if changed
-                                    → restart ml-engine if its code changed → pm2 start → health check
+                                    → pm2 start → health check
 ```
 
 The runner calls out to GitHub, so the server needs **no open port and no SSH**.
@@ -28,7 +31,7 @@ remembers the PATH at the moment you configure it (step 6), so Node, PM2 and Pyt
 ### 1. Tools
 
 ```powershell
-node --version                    # must be v22.x (not 24/26 - 26 breaks the SQL login)
+node --version                    # v22.x - only builds and serves the frontend
 git --version
 py install 3.12                   # Python 3.12 - pandas 2.1.4 does not install on 3.13/3.14
 npm install -g pm2
@@ -53,11 +56,11 @@ Copy from your PC, or fill in from the example:
 
 ```powershell
 cd E:\AKASH\MIS_APPLICATION
-copy mis-service\.env.example mis-service\.env      # then edit: DB, Snowflake, JWT, mail...
-# also ml-engine\.env if your PC has one, and frontend\.env if your PC has one
+copy ml-engine\.env.example ml-engine\.env      # then edit: Snowflake, JWT, mail, Claude key...
+# also frontend\.env if your PC has one
 ```
 
-Check in `mis-service\.env`: `PORT=3101` and `DUMP_SCHEDULER_ENABLED=0` (see the main README).
+Check in `ml-engine\.env`: `PORT=3101`, `MIS_FRONT_DOOR=1` and `DUMP_SCHEDULER_ENABLED=0` (see the main README).
 
 ### 4. Install and test once by hand
 
@@ -66,17 +69,16 @@ cd E:\AKASH\MIS_APPLICATION\ml-engine
 py -3.12 -m venv venv
 .\venv\Scripts\python -m pip install -r requirements.txt
 
-cd ..\mis-service;  npm ci --omit=dev
 cd ..\frontend;     npm ci;  npm run build
 
 cd ..
 pm2 start deploy\ecosystem.config.js
 pm2 ls                                   # mis-service and mis-frontend: online
-pm2 logs mis-service --lines 40          # wait for "[ml-engine] ready"
+pm2 logs mis-service --lines 40          # wait for "Application startup complete"
 ```
 
 Open `http://localhost:5174` and log in. If that works, the server is good. Close any old
-`npm start` / `npm run serve` windows: PM2 runs the app from now on.
+"MIS app" / "MIS frontend" windows (restart-mis.bat): PM2 runs the app from now on.
 
 ### 5. Start the app when the server reboots
 
@@ -114,7 +116,7 @@ GitHub → **Settings → Secrets and variables → Actions → Variables**: `MI
 ### 8. First automatic deploy
 
 GitHub → **Actions → Deploy MIS → Run workflow** (or push to `main`). Watch the run; the last step
-prints `mis-service :3101 OK`, `frontend :5174 OK`, `ml-engine :8188 OK`.
+prints `service     :3101 OK` and `frontend    :5174 OK`.
 
 ## Dev environment
 
@@ -123,15 +125,14 @@ Prod is not touched. Same steps as above, with these differences:
 
 * **Step 2** - clone the dev branch into its own folder:
   `git clone -b dev https://github.com/V2-Application/MIS.git MIS_APPLICATION_DEV`
-* **Step 3** - in `MIS_APPLICATION_DEV\mis-service\.env` change these (needed when dev and prod share a machine;
+* **Step 3** - in `MIS_APPLICATION_DEV\ml-engine\.env` change these (needed when dev and prod share a machine;
   the deploy refuses to run dev on prod's ports there):
   ```
   PORT=3102
-  ML_ENGINE_URL=http://localhost:8189
   RT_COOKIE_NAME=mis_dev_rt        # else logging in to dev on the same host logs you out of prod
   DUMP_SCHEDULER_ENABLED=0
   ```
-  Dev reads the same Snowflake / SQL Server as prod unless you point its `.env` at other databases.
+  Dev reads the same Snowflake as prod unless you point its `.env` at other databases.
 * **Step 4** - start it as dev: `$env:MIS_ENV='dev'; pm2 start deploy\ecosystem.config.js`, then open `http://localhost:5175`.
 * **Step 5** - nothing extra: `pm2 save` stores prod and dev together, one resurrect brings both back.
 * **Step 6** - the runner needs the label `mis-dev`:
@@ -147,7 +148,7 @@ Usual flow: work on `dev`, push, check on :5175; when happy, merge `dev` into `m
 
 ```powershell
 pm2 ls                          # status
-pm2 logs mis-service            # live log (ml-engine log: ml-engine\logs\uvicorn.err.log)
+pm2 logs mis-service            # live log
 pm2 restart mis-service
 pm2 logs mis-dev-service        # dev
 ```

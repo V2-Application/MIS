@@ -1,6 +1,8 @@
 import logging
+from pathlib import Path
 from dotenv import load_dotenv
-load_dotenv()
+# ml-engine/.env by its own path, so the app starts the same from any working directory.
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 # Before anything opens a Snowflake connection: parse the CA bundle once per process
 # instead of on every connect (1.3 s each, serialized). See app/ssl_ca_cache.py.
@@ -46,12 +48,17 @@ logging.basicConfig(level=logging.INFO)
 
 app = FastAPI(title="MIS ML Engine", version="3.0.0")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# With MIS_FRONT_DOOR=1 (production) app/frontdoor.py applies the real CORS rule; open CORS is only
+# for running the engine on its own without it.
+from . import frontdoor as _frontdoor  # noqa: E402
+
+if not _frontdoor.ENABLED:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 # ── Meaningful bodies for unhandled failures ─────────────────────────────────
 # Without this, ANY exception a route does not catch answers 500 with the plain-text body
@@ -143,9 +150,8 @@ app.include_router(sf_mis_monitor_router, prefix="/sf-mis-monitor", tags=["sf-mi
 app.include_router(sf_ceo_router, prefix="/sf-ceo", tags=["sf-ceo"])
 
 
-# ── The MIS web API (/api/*), moving here from Node (merge started 02-Dec-2026) ──────────────
-# mis-service on :3101 is still the front door and forwards each ported prefix here; see
-# app/api/__init__.py. Every route re-verifies the caller's token itself.
+# ── The MIS web API (/api/*), merged here from the Node mis-service (02-Dec-2026) ─────────────
+# See app/api/__init__.py. Every route verifies the caller's token itself.
 from .api import http as _api_http  # noqa: E402
 from .api import prefs as _api_prefs, home as _api_home, upload as _api_upload  # noqa: E402
 
@@ -174,12 +180,54 @@ app.include_router(_api_rxl.router, prefix="/api/aks-plan360", tags=["api"])   #
 from .api import saleplan_proxy as _api_sp_proxy  # noqa: E402
 app.include_router(_api_sp_proxy.router, prefix="/api/saleplan", tags=["api"])
 from .api import saleplan_files as _api_sp_files  # noqa: E402
+from .api import saleplan_dumps as _api_sp_dumps  # noqa: E402
+app.include_router(_api_sp_dumps.router, prefix="/api/saleplan", tags=["api"])   # dump-now runners, books, templates
 app.include_router(_api_sp_files.router, prefix="/api/saleplan", tags=["api"])
+from .api import ceo_chat as _api_ceo_chat  # noqa: E402
+# Ask / chat first: the more specific prefix must answer before the CEO router's own paths.
+app.include_router(_api_ceo_chat.router, prefix="/api/saleplan/ceo/chat", tags=["api"])
+from .api import ceo as _api_ceo  # noqa: E402
+app.include_router(_api_ceo.router, prefix="/api/saleplan/ceo", tags=["api"])
 app.include_router(_api_prefs.table_router, prefix="/api/prefs/table", tags=["api"])
 app.include_router(_api_prefs.presets_router, prefix="/api/prefs/col-presets", tags=["api"])
 app.include_router(_api_prefs.views_router, prefix="/api/prefs/view", tags=["api"])
 app.include_router(_api_home.router, prefix="/api/home", tags=["api"])
 app.include_router(_api_upload.router, prefix="/api/upload", tags=["api"])
+# Sign-in and the RBAC panel (stage 7): ports of routes/auth.js and routes/admin.js.
+from .api import auth as _api_auth, admin as _api_admin  # noqa: E402
+app.include_router(_api_auth.router, prefix="/api/auth", tags=["api"])
+app.include_router(_api_admin.router, prefix="/api/admin", tags=["api"])
+# Dump Scheduler (stage 5). Its crons start only when this process is the front door (below).
+from .api import dump_scheduler as _api_dump_sched  # noqa: E402
+app.include_router(_api_dump_sched.router, prefix="/api/dump-scheduler", tags=["api"])
+# MIS Store Master (/sf-mis-store-master): the 'mis-store-master' slug of routes/akash/masterData.js
+# plus the shared /last-load. The other /api/aks-upload slugs are AKASH pages and stay in Node.
+from .api import store_master as _api_store_master  # noqa: E402
+app.include_router(_api_store_master.router, prefix="/api/aks-upload", tags=["api"])
+
+
+# Security headers, CORS, rate limits, /health - LAST, so it is the outermost layer. A no-op
+# unless MIS_FRONT_DOOR=1. See app/frontdoor.py.
+_frontdoor.install(app)
+
+
+# Once listening as the front door (MIS_FRONT_DOOR=1): make sure the
+# PST service login exists (insert-only). Best-effort: a failure is logged, never fatal.
+@app.on_event("startup")
+async def _front_door_startup():
+    if not _frontdoor.ENABLED:
+        return
+    import asyncio
+
+    def _pst():
+        try:
+            from .api.pst_proxy_account import ensure_pst_proxy_account
+            ensure_pst_proxy_account()
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger("pst-proxy").error("[pst-proxy] ensure failed: %s", e)
+    asyncio.get_running_loop().run_in_executor(None, _pst)
+    # Load the saved schedules (daemon thread; DUMP_SCHEDULER_ENABLED=0 registers no crons).
+    _api_dump_sched.start()
 
 
 @app.get("/")

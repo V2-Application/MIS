@@ -1,9 +1,7 @@
-"""Settings the /api routes need that, until the merge finishes, live only in mis-service/.env
-(JWT_SECRET, APP_URL, SMTP_*, CC_ANTHROPIC_API_KEY ...).
+"""Settings the /api routes need (JWT_SECRET, APP_URL, SMTP_*, CC_ANTHROPIC_API_KEY ...).
 
-ml-engine/.env is loaded first by app/main.py; this fills in what it lacks WITHOUT overriding
-anything already set, so the engine's own Snowflake settings always win. Once Node is gone the
-two files become one and this module only reads the merged file.
+Everything lives in ml-engine/.env, loaded by app/main.py (mis-service/.env was merged into it
+on 02-Dec-2026). If an old mis-service/.env is still on disk it only fills gaps, never overrides.
 """
 import os
 from pathlib import Path
@@ -19,7 +17,7 @@ if _NODE_ENV.is_file():
 def require(name: str) -> str:
     v = os.getenv(name)
     if not v:
-        raise RuntimeError(f"{name} is not set (mis-service/.env or ml-engine/.env)")
+        raise RuntimeError(f"{name} is not set (ml-engine/.env)")
     return v
 
 

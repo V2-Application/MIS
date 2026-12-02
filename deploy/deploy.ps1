@@ -8,7 +8,8 @@
   Environments (branch main -> prod, branch dev -> dev):
     prod  PM2 mis-service / mis-frontend          frontend :5174
     dev   PM2 mis-dev-service / mis-dev-frontend  frontend :5175
-  mis-service and ml-engine ports come from <AppDir>\mis-service\.env (PORT, ML_ENGINE_URL).
+  The backend is ONE Python process (ml-engine, the web API merged in on 02-Dec-2026); its port
+  comes from <AppDir>\ml-engine\.env (PORT, default 3101). PM2 name "mis-service" is kept.
 
   Never touches: .env files, node_modules, venv, logs, uploads, _staging, _pruned.
   Windows PowerShell 5.1 compatible.
@@ -69,10 +70,9 @@ $svcName  = "$prefix-service"
 $feName   = "$prefix-frontend"
 $env:MIS_ENV = $Environment           # read by deploy\ecosystem.config.js
 
-$svcDir  = Join-Path $AppDir 'mis-service'
 $feDir   = Join-Path $AppDir 'frontend'
 $engDir  = Join-Path $AppDir 'ml-engine'
-$envFile = Join-Path $svcDir '.env'
+$envFile = Join-Path $engDir '.env'
 
 if (-not (Test-Path $envFile)) {
   throw "$envFile is missing. Create it once by hand (deploy/README.md) - the deploy never writes .env files."
@@ -81,12 +81,9 @@ if (-not (Test-Path $envFile)) {
 $svcPort = 3101
 $v = Get-EnvValue $envFile 'PORT'
 if ($v -match '^\d+$') { $svcPort = [int]$v }
-$engPort = 8188
-$v = Get-EnvValue $envFile 'ML_ENGINE_URL'
-if ($v) { try { $u = [Uri]$v; if ($u.Port -gt 0) { $engPort = $u.Port } } catch { } }
 $fePort = if ($env:MIS_FRONTEND_PORT) { [int]$env:MIS_FRONTEND_PORT } elseif ($Environment -eq 'dev') { 5175 } else { 5174 }
 
-Step "Ports: mis-service $svcPort, frontend $fePort, ml-engine $engPort  (PM2: $svcName, $feName)"
+Step "Ports: service $svcPort, frontend $fePort  (PM2: $svcName, $feName)"
 
 # Dev on the same machine as prod must not use prod's ports: it would fail to start, and the
 # health check would then be answered by prod and wrongly say OK.
@@ -94,8 +91,8 @@ if ($Environment -eq 'dev') {
   $pm2Names = @()
   try { $pm2Names = @((pm2 jlist 2>$null | Out-String | ConvertFrom-Json) | ForEach-Object { $_.name }) } catch { }
   $global:LASTEXITCODE = 0
-  if (($pm2Names -contains 'mis-service') -and ($svcPort -eq 3101 -or $engPort -eq 8188)) {
-    throw "Prod runs on this machine: set PORT=3102 and ML_ENGINE_URL=http://localhost:8189 in $envFile (deploy/README.md, Dev environment)."
+  if (($pm2Names -contains 'mis-service') -and ($svcPort -eq 3101)) {
+    throw "Prod runs on this machine: set PORT=3102 in $envFile (deploy/README.md, Dev environment)."
   }
 }
 
@@ -121,10 +118,6 @@ if ($prevSha) {
 Step "Deploying $Sha (previous: $(if ($prevSha) { $prevSha } else { 'none' }))"
 if ($knownPrev) { Write-Host "$($changed.Count) file(s) changed, $($deleted.Count) deleted" }
 
-# First deploy, or unknown previous commit: treat everything as changed.
-$engineChanged = (-not $knownPrev) -or [bool]($changed | Where-Object { $_ -like 'ml-engine/*' })
-
-$svcLockBefore = Get-FileHashOrNull (Join-Path $svcDir 'package-lock.json')
 $feLockBefore  = Get-FileHashOrNull (Join-Path $feDir 'package-lock.json')
 $reqBefore     = Get-FileHashOrNull (Join-Path $engDir 'requirements.txt')
 
@@ -132,23 +125,6 @@ $reqBefore     = Get-FileHashOrNull (Join-Path $engDir 'requirements.txt')
 Step "Stopping $svcName, $feName"
 pm2 stop $svcName $feName 2>$null | Out-Null
 $global:LASTEXITCODE = 0   # not running yet is fine
-
-if ($engineChanged) {
-  # The engine outlives mis-service (it is started detached), so new Python code needs it stopped.
-  # Only the engine THIS folder started (its PID file) - never another environment's.
-  Step 'ml-engine code changed - stopping the engine so it restarts with the new code'
-  $pidFile = Join-Path $engDir 'logs\ml-engine.pid'
-  if (Test-Path $pidFile) {
-    $enginePid = (Get-Content $pidFile -Raw).Trim()
-    if ($enginePid) { taskkill /PID $enginePid /T /F 2>$null | Out-Null }
-    Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
-  }
-  $global:LASTEXITCODE = 0
-  Start-Sleep -Seconds 2
-  if (Test-Port $engPort) {
-    Write-Warning "Something started by hand still holds :$engPort - it keeps running the OLD ml-engine code. Stop it and the next start uses the new code."
-  }
-}
 
 # ── Copy code ───────────────────────────────────────────────────────────────────────────
 Step "Copying code to $AppDir"
@@ -171,11 +147,6 @@ if ($LASTEXITCODE -ge 8) { throw "robocopy dist failed (exit $LASTEXITCODE)" }
 $global:LASTEXITCODE = 0
 
 # ── Dependencies (only when they changed) ──────────────────────────────────────────────
-if (($svcLockBefore -ne (Get-FileHashOrNull "$svcDir\package-lock.json")) -or -not (Test-Path "$svcDir\node_modules")) {
-  Step 'mis-service: npm ci --omit=dev'
-  Invoke-Native npm @('ci', '--omit=dev', '--no-audit', '--no-fund') $svcDir
-} else { Write-Host 'mis-service dependencies unchanged' }
-
 if (($feLockBefore -ne (Get-FileHashOrNull "$feDir\package-lock.json")) -or -not (Test-Path "$feDir\node_modules\vite")) {
   # Full install: vite (a devDependency) is what serves the built site.
   Step 'frontend: npm ci'
@@ -208,9 +179,10 @@ $global:LASTEXITCODE = 0
 
 # ── Health check ───────────────────────────────────────────────────────────────────────
 Step 'Health check'
-$okSvc = Test-Url "http://127.0.0.1:$svcPort/health"
+# The Python app loads pandas and the Snowflake connector before it listens: allow ~3 min.
+$okSvc = Test-Url "http://127.0.0.1:$svcPort/health" 90
 $okFe  = Test-Url "http://127.0.0.1:$fePort/"
-Write-Host "mis-service :$svcPort  $(if ($okSvc) { 'OK' } else { 'NOT ANSWERING' })"
+Write-Host "service     :$svcPort  $(if ($okSvc) { 'OK' } else { 'NOT ANSWERING' })"
 Write-Host "frontend    :$fePort  $(if ($okFe) { 'OK' } else { 'NOT ANSWERING' })"
 pm2 ls
 if (-not ($okSvc -and $okFe)) {
@@ -218,16 +190,6 @@ if (-not ($okSvc -and $okFe)) {
   pm2 logs $feName --lines 20 --nostream
   throw 'Deploy finished but the app is not answering - see the logs above'
 }
-
-# mis-service starts the engine after it is listening; loading pandas can take a minute or more.
-# A slow or failed engine is reported but does not fail the deploy (the rest of the app works).
-$okEng = $false
-for ($i = 0; $i -lt 60 -and -not $okEng; $i++) {
-  $okEng = Test-Port $engPort
-  if (-not $okEng) { Start-Sleep -Seconds 3 }
-}
-if ($okEng) { Write-Host "ml-engine   :$engPort  OK" }
-else { Write-Warning "ml-engine not answering on :$engPort after 3 min - see $engDir\logs\uvicorn.err.log" }
 
 Set-Content -Path $ShaFile -Value $Sha -Encoding ascii
 Step "Deployed $Sha"

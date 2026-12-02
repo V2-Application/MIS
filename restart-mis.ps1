@@ -4,12 +4,12 @@
 #    powershell -ExecutionPolicy Bypass -File restart-mis.ps1            (all services)
 #    powershell -ExecutionPolicy Bypass -File restart-mis.ps1 -NoBuild   (skip frontend build)
 #
-#  1. stops ml-engine (8188), mis-service (3101) and the frontend (5174)
-#     - the ml-engine too: mis-service reuses an engine that is already
-#       running, so a Python change is only picked up once it is stopped
+#  1. stops the MIS app (3101), the frontend (5174), and any old ml-engine
+#     left on 8188 from before the Node -> Python merge
 #  2. rebuilds frontend\dist (the frontend serves the BUILT files)
-#  3. starts mis-service (which starts ml-engine) and the frontend
-#     (vite preview), each in its own console window, then checks them
+#  3. starts the MIS app (ml-engine, Python, on 127.0.0.1:3101 - it is the
+#     whole backend since 02-Dec-2026; mis-service/Node is gone) and the
+#     frontend (vite preview), each in its own console window, then checks them
 #
 #  Self-elevates, like restart-dfs.ps1, so it can stop services that were
 #  started elevated.
@@ -44,7 +44,7 @@ foreach ($port in 8188, 3101, 5174) {
 }
 # Also close the console windows this script opened last time (titled "MIS ...").
 Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" |
-    Where-Object { $_.CommandLine -like "*MIS_APPLICATION*" -and $_.CommandLine -match 'npm|vite|node' } |
+    Where-Object { $_.CommandLine -like "*MIS_APPLICATION*" -and $_.CommandLine -match 'npm|vite|node|uvicorn' } |
     ForEach-Object { & taskkill.exe /PID $_.ProcessId /T /F | Out-Null }
 Start-Sleep -Seconds 3
 
@@ -60,17 +60,17 @@ if (-not $NoBuild) {
 }
 
 Write-Host "`n[3/3] Starting services..." -ForegroundColor Cyan
-$svc = Join-Path $ROOT 'mis-service'
+$svc = Join-Path $ROOT 'ml-engine'
 $fe  = Join-Path $ROOT 'frontend'
-Start-Process cmd.exe -ArgumentList '/k', "title MIS mis-service && cd /d `"$svc`" && npm start"
+# One process: in-flight dumps, the Dump Scheduler and its run guard live in memory, so never add workers.
+Start-Process cmd.exe -ArgumentList '/k', "title MIS app && cd /d `"$svc`" && venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 3101 --timeout-keep-alive 75"
 Start-Sleep -Seconds 2
 Start-Process cmd.exe -ArgumentList '/k', "title MIS frontend && cd /d `"$fe`" && npx vite preview"
-Write-Host "  opened two windows: 'MIS mis-service' and 'MIS frontend' - leave them open."
+Write-Host "  opened two windows: 'MIS app' and 'MIS frontend' - leave them open."
 
 $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
 $checks = @(
-    @{ Name = 'MIS service (3101)'; Url = 'http://127.0.0.1:3101/health' },
-    @{ Name = 'ML engine (8188)';   Url = 'http://127.0.0.1:8188/docs' },
+    @{ Name = 'MIS app (3101)';     Url = 'http://127.0.0.1:3101/health' },
     @{ Name = 'Frontend (5174)';    Url = 'http://127.0.0.1:5174/' }
 )
 Write-Host "  checking each service (up to 3 min each)..."
@@ -83,7 +83,7 @@ foreach ($c in $checks) {
         Start-Sleep -Seconds 3
     }
     if ($up) { Write-Host ("  OK   {0}" -f $c.Name) -ForegroundColor Green }
-    else     { Write-Host ("  FAIL {0} - look at its console window / ml-engine\logs" -f $c.Name) -ForegroundColor Red }
+    else     { Write-Host ("  FAIL {0} - look at its console window" -f $c.Name) -ForegroundColor Red }
 }
 
 Write-Host "`nDone. Open http://localhost:5174 and refresh with Ctrl+F5." -ForegroundColor Green
