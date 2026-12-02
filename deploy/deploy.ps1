@@ -119,7 +119,6 @@ Step "Deploying $Sha (previous: $(if ($prevSha) { $prevSha } else { 'none' }))"
 if ($knownPrev) { Write-Host "$($changed.Count) file(s) changed, $($deleted.Count) deleted" }
 
 $feLockBefore  = Get-FileHashOrNull (Join-Path $feDir 'package-lock.json')
-$reqBefore     = Get-FileHashOrNull (Join-Path $engDir 'requirements.txt')
 
 # ── Stop this environment (Windows locks files in use; npm ci would fail with EBUSY) ─────
 Step "Stopping $svcName, $feName"
@@ -162,11 +161,17 @@ if (-not (Test-Path $venvPy)) {
     throw "ml-engine\venv is missing and 'py' is not available to the runner. Create it by hand: cd $engDir; py -3.12 -m venv venv"
   }
   Invoke-Native py @('-3.12', '-m', 'venv', 'venv') $engDir
-  $reqBefore = $null
 }
-if ($reqBefore -ne (Get-FileHashOrNull "$engDir\requirements.txt")) {
+# Install when requirements.txt differs from what was last INSTALLED into this venv (stamp file),
+# not from the previous copy: a requirements.txt that reached the folder some other way (a manual
+# git pull, an older deploy) without a pip install is caught too.
+$reqHash  = Get-FileHashOrNull "$engDir\requirements.txt"
+$reqStamp = Join-Path $engDir 'venv\.requirements.sha256'
+$reqDone  = if (Test-Path $reqStamp) { (Get-Content $reqStamp -Raw).Trim() } else { $null }
+if ($reqHash -ne $reqDone) {
   Step 'ml-engine: pip install -r requirements.txt'
   Invoke-Native $venvPy @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', 'requirements.txt') $engDir
+  Set-Content -Path $reqStamp -Value $reqHash -Encoding ascii
 } else { Write-Host 'ml-engine dependencies unchanged' }
 
 # ── Start ──────────────────────────────────────────────────────────────────────────────

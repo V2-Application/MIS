@@ -50,12 +50,26 @@ jobs:
 
       # ── Test before touching the live app ─────────────────────────────────────────────
       # The backend is the Python ml-engine (the Node mis-service was merged into it, 02-Dec-2026).
-      # Tested with the live folder's venv (the deploy installs requirements.txt there if it changed);
-      # a dummy JWT_SECRET lets app.main import without that environment's .env.
+      # Tested in the runner's OWN venv (workspace ml-engine\venv) built from the NEW requirements.txt:
+      # the live venv only gets new packages in the Deploy step, after these checks. The test venv is
+      # made from the live venv's Python 3.12 (no `py` needed), kept between runs (clean: false), and
+      # pip runs only when requirements.txt changed. robocopy skips venv, so it never reaches APP_DIR.
+      # A dummy JWT_SECRET lets app.main import without that environment's .env.
       - name: ml-engine - unit tests and import check
         working-directory: ml-engine
         run: |
-          $py = "$env:APP_DIR\ml-engine\venv\Scripts\python.exe"
+          $py = Join-Path (Get-Location) 'venv\Scripts\python.exe'
+          if (-not (Test-Path $py)) {
+            & "$env:APP_DIR\ml-engine\venv\Scripts\python.exe" -m venv venv
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $reqHash = (Get-FileHash requirements.txt -Algorithm SHA256).Hash
+          $stamp = 'venv\.requirements.sha256'
+          if (-not (Test-Path $stamp) -or (Get-Content $stamp -Raw).Trim() -ne $reqHash) {
+            & $py -m pip install --disable-pip-version-check -q -r requirements.txt
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Set-Content -Path $stamp -Value $reqHash -Encoding ascii
+          }
           & $py -m unittest discover -s tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:JWT_SECRET = 'ci-import-check'
