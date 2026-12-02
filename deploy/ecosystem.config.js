@@ -38,7 +38,10 @@ module.exports = {
       script: path.join(ENGINE, 'venv', 'Scripts', 'python.exe'),
       interpreter: 'none',
       // ONE process, no --workers: running dumps, the Dump Scheduler and its run guard live in memory.
-      args: `-m uvicorn app.main:app --host 127.0.0.1 --port ${servicePort()} --timeout-keep-alive 75`,
+      // --no-proxy-headers: the frontend proxy on this machine sends the browser's address in
+      // X-Forwarded-For; uvicorn would otherwise make that the peer and app/local_only.py would refuse
+      // every LAN user. The app reads X-Forwarded-For itself (audit rows, rate limits).
+      args: `-m uvicorn app.main:app --host 127.0.0.1 --port ${servicePort()} --timeout-keep-alive 75 --no-proxy-headers`,
       autorestart: true,
       max_restarts: 20,
       restart_delay: 5000,

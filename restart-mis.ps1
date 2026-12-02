@@ -63,7 +63,9 @@ Write-Host "`n[3/3] Starting services..." -ForegroundColor Cyan
 $svc = Join-Path $ROOT 'ml-engine'
 $fe  = Join-Path $ROOT 'frontend'
 # One process: in-flight dumps, the Dump Scheduler and its run guard live in memory, so never add workers.
-Start-Process cmd.exe -ArgumentList '/k', "title MIS app && cd /d `"$svc`" && venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 3101 --timeout-keep-alive 75"
+# --no-proxy-headers: else uvicorn takes the browser's X-Forwarded-For as the peer and the local-only
+# guard refuses every LAN user. The app reads X-Forwarded-For itself.
+Start-Process cmd.exe -ArgumentList '/k', "title MIS app && cd /d `"$svc`" && venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 3101 --timeout-keep-alive 75 --no-proxy-headers"
 Start-Sleep -Seconds 2
 Start-Process cmd.exe -ArgumentList '/k', "title MIS frontend && cd /d `"$fe`" && npx vite preview"
 Write-Host "  opened two windows: 'MIS app' and 'MIS frontend' - leave them open."

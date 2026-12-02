@@ -49,7 +49,7 @@ Double-click `restart-mis.bat` (or Task Scheduler `\DFS\MIS-Restart`): it stops 
 frontend and opens two windows, "MIS app" and "MIS frontend". By hand:
 
 ```powershell
-cd E:\AKASH\MIS_APPLICATION\ml-engine; .\venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 3101
+cd E:\AKASH\MIS_APPLICATION\ml-engine; .\venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 3101 --no-proxy-headers
 cd E:\AKASH\MIS_APPLICATION\frontend;  npm run serve      # vite build + vite preview on :5174
 ```
 
