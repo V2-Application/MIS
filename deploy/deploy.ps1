@@ -172,6 +172,10 @@ if ($reqBefore -ne (Get-FileHashOrNull "$engDir\requirements.txt")) {
 # ── Start ──────────────────────────────────────────────────────────────────────────────
 Step "Starting $svcName, $feName under PM2"
 $eco = Join-Path $AppDir 'deploy\ecosystem.config.js'
+# Re-create the service process: PM2 keeps an existing process's script on restart, and the first
+# deploy after the merge must turn the old Node "mis-service" into the Python one.
+pm2 delete $svcName 2>$null | Out-Null
+$global:LASTEXITCODE = 0
 pm2 startOrRestart $eco --update-env
 if ($LASTEXITCODE -ne 0) { throw 'pm2 startOrRestart failed' }
 pm2 save --force | Out-Null

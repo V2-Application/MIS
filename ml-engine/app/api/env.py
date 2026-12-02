@@ -9,9 +9,9 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 _ROOT = Path(__file__).resolve().parents[3]          # E:\AKASH\MIS_APPLICATION
-_NODE_ENV = _ROOT / "mis-service" / ".env"
-if _NODE_ENV.is_file():
-    load_dotenv(_NODE_ENV, override=False)
+load_dotenv(_ROOT / "ml-engine" / ".env", override=False)   # also when imported on its own
+if (_ROOT / "mis-service" / ".env").is_file():                # a server not yet moved over: gaps only
+    load_dotenv(_ROOT / "mis-service" / ".env", override=False)
 
 
 def require(name: str) -> str:

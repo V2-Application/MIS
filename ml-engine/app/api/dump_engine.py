@@ -65,7 +65,9 @@ def owned_kind_sql(col: str = "VIEW_KIND") -> str:
 
 
 _sched_env = os.getenv("DUMP_SCHEDULER_ENABLED")
-SCHEDULER_ENABLED = not re.match(r"^(0|false|no|off)$", trim("1" if _sched_env is None else _sched_env), re.I)
+# OFF unless DUMP_SCHEDULER_ENABLED says otherwise (Node defaulted to on). Sale Plan fires every MIS
+# schedule too, so an unset value here must never mean "run them all a second time".
+SCHEDULER_ENABLED = not re.match(r"^(0|false|no|off)$", trim("0" if _sched_env is None else _sched_env), re.I)
 
 # ══ Instance identity / constants (index.js) ══════════════════════════════════════════════════
 INSTANCE = (slice_(trim(os.getenv("DUMP_INSTANCE_NAME") or ""), 0, 150)

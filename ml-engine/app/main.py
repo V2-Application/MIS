@@ -3,6 +3,11 @@ from pathlib import Path
 from dotenv import load_dotenv
 # ml-engine/.env by its own path, so the app starts the same from any working directory.
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+# A server that still has the pre-merge mis-service/.env (JWT_SECRET, SMTP_*, DUMP_SCHEDULER_ENABLED ...)
+# keeps working: it only fills settings ml-engine/.env does not have. Move them over and delete it.
+_legacy_env = Path(__file__).resolve().parents[2] / "mis-service" / ".env"
+if _legacy_env.is_file():
+    load_dotenv(_legacy_env, override=False)
 
 # Before anything opens a Snowflake connection: parse the CA bundle once per process
 # instead of on every connect (1.3 s each, serialized). See app/ssl_ca_cache.py.

@@ -1,8 +1,8 @@
 """The MIS front door: what mis-service/src/index.js did around the routes, for the day this
 process answers the browser on :3101 itself (the last step of the Node -> Python merge).
 
-    MIS_FRONT_DOOR=1   install everything below (set by restart-mis.ps1 after the cutover)
-    (unset)            nothing changes - Node is still the front door and does all of this
+    (default)          install everything below - this process answers the browser
+    MIS_FRONT_DOOR=0   off: open CORS, no rate limits (running the engine bare for a test)
 
 1. Security headers - helmet's defaults plus the API's own CSP ('none' everywhere, sandbox).
 2. CORS - any company host over https, any private/LAN address, plus ALLOWED_ORIGINS
@@ -24,7 +24,8 @@ from starlette.responses import JSONResponse
 
 from .api.origins import is_own_origin
 
-ENABLED = os.getenv("MIS_FRONT_DOOR", "").strip() == "1"
+# On unless MIS_FRONT_DOOR=0: since the merge this process IS the front door.
+ENABLED = os.getenv("MIS_FRONT_DOOR", "1").strip() != "0"
 _JSON_LIMIT = 50 * 1024 * 1024
 
 # ── 1. helmet() defaults + the API CSP ───────────────────────────────────────
