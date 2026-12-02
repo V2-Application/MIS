@@ -53,6 +53,9 @@ cd E:\AKASH\MIS_APPLICATION\mis-service; npm run dev
 cd E:\AKASH\MIS_APPLICATION\frontend;    npm run dev
 ```
 
+On the server this is automated: every push to `main` is tested, built and deployed, and PM2 runs both
+processes. Setup and day-to-day commands: [deploy/README.md](deploy/README.md).
+
 **Never serve production with `npm run dev`.** It ships React's dev build, unminified, one request
 per source file with no caching: Lighthouse mobile 55 (LCP 25 s) against 98 for `npm run serve`,
 and the Vite dev server carries dev-only CVEs. `npm run serve` also sends the CSP / security headers.

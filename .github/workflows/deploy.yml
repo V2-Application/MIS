@@ -1,0 +1,74 @@
+# Auto-deploy: every push to main is tested, built and deployed to the MIS server.
+#
+# Runs on a SELF-HOSTED runner installed on the Windows server itself (label "mis-server"),
+# so the server needs no open inbound port: the runner calls out to GitHub.
+# One-time server setup: deploy/README.md.
+name: Deploy MIS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:        # "Run workflow" button in the Actions tab, for a manual redeploy
+
+# Never two deploys at once; a newer push waits for the running one to finish.
+concurrency:
+  group: mis-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, windows, mis-server]
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    env:
+      # Where the live app lives on the server. Override with a repository variable MIS_APP_DIR.
+      APP_DIR: ${{ vars.MIS_APP_DIR || 'E:\AKASH\MIS_APPLICATION' }}
+      # One fixed PM2 home so the runner and you (pm2 ls / pm2 logs) see the same processes.
+      PM2_HOME: ${{ vars.MIS_PM2_HOME || 'C:\pm2' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0      # full history: the deploy script diffs against the last deployed commit
+          clean: false        # keep node_modules between runs (npm ci still reinstalls cleanly)
+
+      - name: Tool versions
+        run: |
+          node --version
+          npm --version
+          pm2 --version
+
+      # ── Test before touching the live app ─────────────────────────────────────────────
+      - name: mis-service - install and unit test
+        working-directory: mis-service
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Built here, not in APP_DIR: `vite build` empties dist first, so a failed build in place
+      # would take the live site down. The finished dist is copied over by the deploy script.
+      - name: frontend - install and build
+        working-directory: frontend
+        run: |
+          # Use the server's frontend .env (VITE_* values) if it has one.
+          Get-ChildItem -Path "$env:APP_DIR\frontend" -Filter '.env*' -File -ErrorAction SilentlyContinue |
+            Copy-Item -Destination . -Force
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # ── Deploy ────────────────────────────────────────────────────────────────────────
+      - name: Deploy to server
+        env:
+          # The runner kills every process a job started when the job ends. Blanking this keeps
+          # the PM2 daemon, mis-service and the ml-engine it launches alive after the deploy.
+          RUNNER_TRACKING_ID: ""
+        run: |
+          & "$env:GITHUB_WORKSPACE\deploy\deploy.ps1" -Source "$env:GITHUB_WORKSPACE" -AppDir "$env:APP_DIR" -Sha "$env:GITHUB_SHA"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
