@@ -177,10 +177,39 @@ if ($reqHash -ne $reqDone) {
 # ── Start ──────────────────────────────────────────────────────────────────────────────
 Step "Starting $svcName, $feName under PM2"
 $eco = Join-Path $AppDir 'deploy\ecosystem.config.js'
-# Re-create the service process: PM2 keeps an existing process's script on restart, and the first
-# deploy after the merge must turn the old Node "mis-service" into the Python one.
-pm2 delete $svcName 2>$null | Out-Null
+# Re-create both processes: PM2 keeps an existing process's script, args and env on restart. The
+# first deploy after the merge must turn the old Node "mis-service" into the Python one, and the
+# frontend must pick up the backend port from ml-engine\.env.
+pm2 delete $svcName $feName 2>$null | Out-Null
 $global:LASTEXITCODE = 0
+
+# The old Node service started the ml-engine DETACHED (PID in ml-engine\logs\ml-engine.pid), so it
+# survives PM2. Left running it holds its port with the old code: no /api/auth, every login a 404.
+$oldPidFile = Join-Path $engDir 'logs\ml-engine.pid'
+if (Test-Path $oldPidFile) {
+  $oldPid = (Get-Content $oldPidFile -Raw).Trim()
+  if ($oldPid) {
+    Step "Stopping the old detached ml-engine (pid $oldPid)"
+    taskkill /PID $oldPid /T /F 2>$null | Out-Null
+  }
+  Remove-Item $oldPidFile -Force -ErrorAction SilentlyContinue
+  $global:LASTEXITCODE = 0
+}
+# Anything still on OUR service port now is a leftover uvicorn of this app (ours is stopped):
+# stop it. Anything else there is not ours to kill - fail with its name instead.
+Start-Sleep -Seconds 2
+foreach ($conn in @(Get-NetTCPConnection -LocalPort $svcPort -State Listen -ErrorAction SilentlyContinue)) {
+  $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($conn.OwningProcess)" -ErrorAction SilentlyContinue
+  $cmd = if ($p) { $p.CommandLine } else { '' }
+  if ($cmd -match 'uvicorn' -and $cmd -match 'app\.main:app') {
+    Write-Host "Stopping leftover engine on :$svcPort (pid $($conn.OwningProcess)): $cmd"
+    taskkill /PID $conn.OwningProcess /T /F 2>$null | Out-Null
+    $global:LASTEXITCODE = 0
+  } else {
+    throw "Port $svcPort is in use by another program (pid $($conn.OwningProcess): $cmd). Free it or change PORT in $envFile."
+  }
+}
+
 pm2 startOrRestart $eco --update-env
 if ($LASTEXITCODE -ne 0) { throw 'pm2 startOrRestart failed' }
 pm2 save --force | Out-Null
@@ -198,6 +227,20 @@ if (-not ($okSvc -and $okFe)) {
   pm2 logs $svcName --lines 60 --nostream
   pm2 logs $feName --lines 20 --nostream
   throw 'Deploy finished but the app is not answering - see the logs above'
+}
+
+# /health alone is not proof: an old engine answers it too. Check it is the NEW app that answers,
+# directly and through the frontend's /api proxy (login is /api/auth/login: 404 = wrong backend).
+$who = $null
+try { $who = (Invoke-WebRequest "http://127.0.0.1:$svcPort/" -UseBasicParsing -TimeoutSec 10).Content } catch { }
+Write-Host "service root: $who"
+$authStatus = 0
+try { $authStatus = (Invoke-WebRequest "http://127.0.0.1:$fePort/api/auth/me" -UseBasicParsing -TimeoutSec 15).StatusCode }
+catch { if ($_.Exception.Response) { $authStatus = [int]$_.Exception.Response.StatusCode } }
+Write-Host "frontend /api/auth/me -> $authStatus (401 expected: not signed in)"
+if ($who -notmatch 'mis-ml-engine' -or $authStatus -eq 404 -or $authStatus -eq 0) {
+  pm2 logs $svcName --lines 60 --nostream
+  throw "The wrong backend is answering (root: $who, /api/auth/me: $authStatus). Logins would fail - see the log above."
 }
 
 Set-Content -Path $ShaFile -Value $Sha -Encoding ascii
