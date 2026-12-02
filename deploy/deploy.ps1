@@ -130,7 +130,12 @@ if (($feLockBefore -ne (Get-FileHashOrNull "$feDir\package-lock.json")) -or -not
 $engDir = Join-Path $AppDir 'ml-engine'
 $venvPy = Join-Path $engDir 'venv\Scripts\python.exe'
 if (-not (Test-Path $venvPy)) {
+  # Normally made once by hand during server setup (deploy/README.md step 4). The `py` launcher
+  # from the Python Install Manager is an app alias that may not run under a service account.
   Step 'ml-engine: creating venv'
+  if (-not (Get-Command py -ErrorAction SilentlyContinue)) {
+    throw "ml-engine\venv is missing and 'py' is not available to the runner. Create it by hand: cd $engDir; py -3.12 -m venv venv"
+  }
   Invoke-Native py @('-3.12', '-m', 'venv', 'venv') $engDir
   $reqBefore = $null
 }
@@ -164,6 +169,15 @@ if (-not ($okSvc -and $okFe)) {
   pm2 logs mis-service --lines 60 --nostream
   throw 'Deploy finished but the app is not answering - see the logs above'
 }
+
+# mis-service starts the engine after it is listening; loading pandas can take a minute or more.
+# A slow or failed engine is reported but does not fail the deploy (the rest of the app works).
+$okEng = $false
+for ($i = 0; $i -lt 60 -and -not $okEng; $i++) {
+  try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 8188); $okEng = $c.Connected; $c.Close() } catch { Start-Sleep -Seconds 3 }
+}
+if ($okEng) { Write-Host 'ml-engine   :8188  OK' }
+else { Write-Warning "ml-engine not answering on :8188 after 3 min - see $engDir\logs\uvicorn.err.log" }
 
 Set-Content -Path $ShaFile -Value $Sha -Encoding ascii
 Step "Deployed $Sha"

@@ -14,59 +14,99 @@ The runner calls out to GitHub, so the server needs **no open port and no SSH**.
 
 ## One-time setup on the server
 
-Run in an **Administrator PowerShell** on the MIS server.
+Do the steps **in this order**, logged in as the Windows user that will own the app. The runner
+remembers the PATH at the moment you configure it (step 6), so Node, PM2 and Python must be installed before that.
 
-### 1. Node 22, Python 3.12, PM2
+### 1. Tools
 
 ```powershell
-node --version        # must be v22.x
-py -3.12 --version
+node --version                    # must be v22.x (not 24/26 - 26 breaks the SQL login)
+git --version
+py install 3.12                   # Python 3.12 - pandas 2.1.4 does not install on 3.13/3.14
 npm install -g pm2
-[Environment]::SetEnvironmentVariable('PM2_HOME', 'C:\pm2', 'Machine')   # same PM2 for you and the runner
+[Environment]::SetEnvironmentVariable('PM2_HOME', 'C:\pm2', 'User')      # one PM2 for you and the runner
 ```
 
-Open a new PowerShell afterwards so `PM2_HOME` is picked up.
+Close and reopen PowerShell so `PM2_HOME` is picked up.
 
-### 2. Stop the manual windows
+### 2. Get the code
 
-Close the two `npm start` / `npm run serve` windows (Ctrl+C). From now on PM2 runs them.
-Make sure `mis-service\.env` (and `frontend\.env` if any) exist in `E:\AKASH\MIS_APPLICATION` - the deploy keeps them.
+```powershell
+cd E:\AKASH
+git clone https://github.com/V2-Application/MIS.git MIS_APPLICATION
+```
 
-### 3. Install the GitHub runner
+(If `E:\AKASH\MIS_APPLICATION` already exists with the app in it, keep it; skip the clone.)
+This clone is only for the first setup. **After that, do not `git pull` on the server** - each push deploys by itself.
+
+### 3. Config files (not in git)
+
+Copy from your PC, or fill in from the example:
+
+```powershell
+cd E:\AKASH\MIS_APPLICATION
+copy mis-service\.env.example mis-service\.env      # then edit: DB, Snowflake, JWT, mail...
+# also ml-engine\.env if your PC has one, and frontend\.env if your PC has one
+```
+
+Check in `mis-service\.env`: `PORT=3101` and `DUMP_SCHEDULER_ENABLED=0` (see the main README).
+
+### 4. Install and test once by hand
+
+```powershell
+cd E:\AKASH\MIS_APPLICATION\ml-engine
+py -3.12 -m venv venv
+.\venv\Scripts\python -m pip install -r requirements.txt
+
+cd ..\mis-service;  npm ci --omit=dev
+cd ..\frontend;     npm ci;  npm run build
+
+cd ..
+pm2 start deploy\ecosystem.config.js
+pm2 ls                                   # mis-service and mis-frontend: online
+pm2 logs mis-service --lines 40          # wait for "[ml-engine] ready"
+```
+
+Open `http://localhost:5174` and log in. If that works, the server is good. Close any old
+`npm start` / `npm run serve` windows: PM2 runs the app from now on.
+
+### 5. Start the app when the server reboots
+
+```powershell
+pm2 save
+$pm2 = "$env:APPDATA\npm\pm2.cmd"
+$act = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c set PM2_HOME=C:\pm2&& `"$pm2`" resurrect"
+$trg = New-ScheduledTaskTrigger -AtStartup
+Register-ScheduledTask -TaskName 'MIS PM2 resurrect' -Action $act -Trigger $trg `
+  -User "$env:USERDOMAIN\$env:USERNAME" -Password (Read-Host 'Windows password') -RunLevel Highest
+```
+
+### 6. GitHub runner
 
 GitHub → **V2-Application/MIS → Settings → Actions → Runners → New self-hosted runner → Windows**.
-Follow the download commands it shows (into `C:\actions-runner`), then configure with the label `mis-server`
-and run it as a service **under the Windows user that owns `E:\AKASH\MIS_APPLICATION`**:
+Run the download commands it shows (into `C:\actions-runner`), then, in an **Administrator** PowerShell:
 
 ```powershell
 cd C:\actions-runner
-.\config.cmd --url https://github.com/V2-Application/MIS --token <TOKEN-FROM-GITHUB-PAGE> `
-  --labels mis-server --runasservice --windowslogonaccount "<DOMAIN\user>" --windowslogonpassword "<password>"
+.\config.cmd --url https://github.com/V2-Application/MIS --token <TOKEN-FROM-THAT-PAGE> `
+  --labels mis-server --runasservice --windowslogonaccount "$env:USERDOMAIN\$env:USERNAME" --windowslogonpassword "<password>"
 ```
 
-(Don't use the default `NT AUTHORITY\NETWORK SERVICE` account: it can't see your user's Node/Python/PM2 and
-may not be able to write to `E:\AKASH`.)
+It must run as **your user** (same as steps 1-5), not the default `NETWORK SERVICE`.
+The runner now shows **Idle** (green) on the GitHub Runners page.
 
-### 4. App folder location (only if it is not `E:\AKASH\MIS_APPLICATION`)
+If you install or change Node/PM2/Python later: edit `C:\actions-runner\.path` (or re-run config) and
+restart the service `actions.runner.*` in `services.msc`.
 
-GitHub → **Settings → Secrets and variables → Actions → Variables** → add `MIS_APP_DIR` = the folder.
-(`MIS_PM2_HOME` likewise if you used something other than `C:\pm2`.)
+### 7. Only if the folder is not `E:\AKASH\MIS_APPLICATION`
 
-### 5. First deploy
+GitHub → **Settings → Secrets and variables → Actions → Variables**: `MIS_APP_DIR` = the folder
+(`MIS_PM2_HOME` too, if not `C:\pm2`).
 
-GitHub → **Actions → Deploy MIS → Run workflow**, or just push to `main`.
+### 8. First automatic deploy
 
-### 6. Start after a server reboot
-
-PM2 does not start itself on Windows. Either:
-
-```powershell
-npm install -g pm2-windows-startup
-pm2-startup install          # resurrects the saved list (pm2 save is done by every deploy) at logon
-```
-
-or create a Task Scheduler task "At startup" running `pm2 resurrect` as the same user.
-The runner service starts by itself, and any push redeploys too.
+GitHub → **Actions → Deploy MIS → Run workflow** (or push to `main`). Watch the run; the last step
+prints `mis-service :3101 OK`, `frontend :5174 OK`, `ml-engine :8188 OK`.
 
 ## Day to day
 
@@ -76,6 +116,6 @@ pm2 logs mis-service            # live log (ml-engine log: ml-engine\logs\uvicor
 pm2 restart mis-service
 ```
 
-Deploy log: GitHub → Actions → the run. A deploy that fails tests or the frontend build changes nothing on
-the server. A failed health check after the restart fails the run and prints the last 60 log lines.
+A deploy that fails tests or the frontend build changes nothing on the server. A failed health check
+after the restart fails the run and prints the last 60 log lines.
 `E:\AKASH\MIS_APPLICATION\.deployed-sha` is the commit that is live.
