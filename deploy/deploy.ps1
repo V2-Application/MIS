@@ -1,13 +1,20 @@
 <#
-  Deploys a tested checkout (with frontend\dist already built) into the live MIS app folder
+  Deploys a tested checkout (with frontend\dist already built) into one MIS environment's folder
   and restarts it under PM2. Called by .github/workflows/deploy.yml; can also be run by hand:
 
-    .\deploy\deploy.ps1 -Source C:\path\to\checkout -AppDir E:\AKASH\MIS_APPLICATION -Sha <commit>
+    .\deploy\deploy.ps1 -Environment prod -Source C:\path\to\checkout -AppDir E:\AKASH\MIS_APPLICATION     -Sha <commit>
+    .\deploy\deploy.ps1 -Environment dev  -Source C:\path\to\checkout -AppDir E:\AKASH\MIS_APPLICATION_DEV -Sha <commit>
+
+  Environments (branch main -> prod, branch dev -> dev):
+    prod  PM2 mis-service / mis-frontend          frontend :5174
+    dev   PM2 mis-dev-service / mis-dev-frontend  frontend :5175
+  mis-service and ml-engine ports come from <AppDir>\mis-service\.env (PORT, ML_ENGINE_URL).
 
   Never touches: .env files, node_modules, venv, logs, uploads, _staging, _pruned.
   Windows PowerShell 5.1 compatible.
 #>
 param(
+  [ValidateSet('prod', 'dev')] [string] $Environment = 'prod',
   [Parameter(Mandatory = $true)] [string] $Source,
   [Parameter(Mandatory = $true)] [string] $AppDir,
   [Parameter(Mandatory = $true)] [string] $Sha
@@ -18,7 +25,7 @@ param(
 $ErrorActionPreference = 'Continue'
 $ShaFile = Join-Path $AppDir '.deployed-sha'
 
-function Step($msg) { Write-Host "`n=== $msg ===" -ForegroundColor Cyan }
+function Step($msg) { Write-Host "`n=== [$Environment] $msg ===" -ForegroundColor Cyan }
 
 function Invoke-Native {
   param([string] $Exe, [string[]] $Arguments, [string] $Dir)
@@ -42,6 +49,54 @@ function Test-Url($url, $tries = 30) {
     Start-Sleep -Seconds 2
   }
   return $false
+}
+
+function Test-Port($port) {
+  try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', $port); $ok = $c.Connected; $c.Close(); return $ok }
+  catch { return $false }
+}
+
+function Get-EnvValue($file, $name) {
+  if (-not (Test-Path $file)) { return $null }
+  $m = Select-String -Path $file -Pattern "^\s*$name\s*=\s*(.*?)\s*$" | Select-Object -First 1
+  if ($m) { return $m.Matches[0].Groups[1].Value.Trim('"', "'") }
+  return $null
+}
+
+# ── Environment ────────────────────────────────────────────────────────────────────────
+$prefix   = if ($Environment -eq 'dev') { 'mis-dev' } else { 'mis' }
+$svcName  = "$prefix-service"
+$feName   = "$prefix-frontend"
+$env:MIS_ENV = $Environment           # read by deploy\ecosystem.config.js
+
+$svcDir  = Join-Path $AppDir 'mis-service'
+$feDir   = Join-Path $AppDir 'frontend'
+$engDir  = Join-Path $AppDir 'ml-engine'
+$envFile = Join-Path $svcDir '.env'
+
+if (-not (Test-Path $envFile)) {
+  throw "$envFile is missing. Create it once by hand (deploy/README.md) - the deploy never writes .env files."
+}
+
+$svcPort = 3101
+$v = Get-EnvValue $envFile 'PORT'
+if ($v -match '^\d+$') { $svcPort = [int]$v }
+$engPort = 8188
+$v = Get-EnvValue $envFile 'ML_ENGINE_URL'
+if ($v) { try { $u = [Uri]$v; if ($u.Port -gt 0) { $engPort = $u.Port } } catch { } }
+$fePort = if ($env:MIS_FRONTEND_PORT) { [int]$env:MIS_FRONTEND_PORT } elseif ($Environment -eq 'dev') { 5175 } else { 5174 }
+
+Step "Ports: mis-service $svcPort, frontend $fePort, ml-engine $engPort  (PM2: $svcName, $feName)"
+
+# Dev on the same machine as prod must not use prod's ports: it would fail to start, and the
+# health check would then be answered by prod and wrongly say OK.
+if ($Environment -eq 'dev') {
+  $pm2Names = @()
+  try { $pm2Names = @((pm2 jlist 2>$null | Out-String | ConvertFrom-Json) | ForEach-Object { $_.name }) } catch { }
+  $global:LASTEXITCODE = 0
+  if (($pm2Names -contains 'mis-service') -and ($svcPort -eq 3101 -or $engPort -eq 8188)) {
+    throw "Prod runs on this machine: set PORT=3102 and ML_ENGINE_URL=http://localhost:8189 in $envFile (deploy/README.md, Dev environment)."
+  }
 }
 
 if (-not (Test-Path $AppDir)) { New-Item -ItemType Directory -Path $AppDir -Force | Out-Null }
@@ -69,28 +124,30 @@ if ($knownPrev) { Write-Host "$($changed.Count) file(s) changed, $($deleted.Coun
 # First deploy, or unknown previous commit: treat everything as changed.
 $engineChanged = (-not $knownPrev) -or [bool]($changed | Where-Object { $_ -like 'ml-engine/*' })
 
-$svcLockBefore = Get-FileHashOrNull (Join-Path $AppDir 'mis-service\package-lock.json')
-$feLockBefore  = Get-FileHashOrNull (Join-Path $AppDir 'frontend\package-lock.json')
-$reqBefore     = Get-FileHashOrNull (Join-Path $AppDir 'ml-engine\requirements.txt')
+$svcLockBefore = Get-FileHashOrNull (Join-Path $svcDir 'package-lock.json')
+$feLockBefore  = Get-FileHashOrNull (Join-Path $feDir 'package-lock.json')
+$reqBefore     = Get-FileHashOrNull (Join-Path $engDir 'requirements.txt')
 
-# ── Stop the app (Windows locks files in use; npm ci would fail with EBUSY) ──────────────
-Step 'Stopping MIS processes'
-pm2 stop mis-service mis-frontend 2>$null | Out-Null
+# ── Stop this environment (Windows locks files in use; npm ci would fail with EBUSY) ─────
+Step "Stopping $svcName, $feName"
+pm2 stop $svcName $feName 2>$null | Out-Null
 $global:LASTEXITCODE = 0   # not running yet is fine
 
 if ($engineChanged) {
   # The engine outlives mis-service (it is started detached), so new Python code needs it stopped.
+  # Only the engine THIS folder started (its PID file) - never another environment's.
   Step 'ml-engine code changed - stopping the engine so it restarts with the new code'
-  $pidFile = Join-Path $AppDir 'ml-engine\logs\ml-engine.pid'
+  $pidFile = Join-Path $engDir 'logs\ml-engine.pid'
   if (Test-Path $pidFile) {
     $enginePid = (Get-Content $pidFile -Raw).Trim()
     if ($enginePid) { taskkill /PID $enginePid /T /F 2>$null | Out-Null }
     Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
   }
-  # An engine started some other way, still holding the port.
-  Get-NetTCPConnection -LocalPort 8188 -State Listen -ErrorAction SilentlyContinue |
-    ForEach-Object { taskkill /PID $_.OwningProcess /T /F 2>$null | Out-Null }
   $global:LASTEXITCODE = 0
+  Start-Sleep -Seconds 2
+  if (Test-Port $engPort) {
+    Write-Warning "Something started by hand still holds :$engPort - it keeps running the OLD ml-engine code. Stop it and the next start uses the new code."
+  }
 }
 
 # ── Copy code ───────────────────────────────────────────────────────────────────────────
@@ -109,28 +166,25 @@ foreach ($rel in $deleted) {
 
 # Frontend build made by the workflow. /MIR: old hashed assets are removed.
 Step 'Copying frontend build'
-robocopy (Join-Path $Source 'frontend\dist') (Join-Path $AppDir 'frontend\dist') /MIR /NFL /NDL /NJH /NP /R:3 /W:5
+robocopy (Join-Path $Source 'frontend\dist') (Join-Path $feDir 'dist') /MIR /NFL /NDL /NJH /NP /R:3 /W:5
 if ($LASTEXITCODE -ge 8) { throw "robocopy dist failed (exit $LASTEXITCODE)" }
 $global:LASTEXITCODE = 0
 
 # ── Dependencies (only when they changed) ──────────────────────────────────────────────
-$svcDir = Join-Path $AppDir 'mis-service'
 if (($svcLockBefore -ne (Get-FileHashOrNull "$svcDir\package-lock.json")) -or -not (Test-Path "$svcDir\node_modules")) {
   Step 'mis-service: npm ci --omit=dev'
   Invoke-Native npm @('ci', '--omit=dev', '--no-audit', '--no-fund') $svcDir
 } else { Write-Host 'mis-service dependencies unchanged' }
 
-$feDir = Join-Path $AppDir 'frontend'
 if (($feLockBefore -ne (Get-FileHashOrNull "$feDir\package-lock.json")) -or -not (Test-Path "$feDir\node_modules\vite")) {
   # Full install: vite (a devDependency) is what serves the built site.
   Step 'frontend: npm ci'
   Invoke-Native npm @('ci', '--no-audit', '--no-fund') $feDir
 } else { Write-Host 'frontend dependencies unchanged' }
 
-$engDir = Join-Path $AppDir 'ml-engine'
 $venvPy = Join-Path $engDir 'venv\Scripts\python.exe'
 if (-not (Test-Path $venvPy)) {
-  # Normally made once by hand during server setup (deploy/README.md step 4). The `py` launcher
+  # Normally made once by hand during server setup (deploy/README.md). The `py` launcher
   # from the Python Install Manager is an app alias that may not run under a service account.
   Step 'ml-engine: creating venv'
   if (-not (Get-Command py -ErrorAction SilentlyContinue)) {
@@ -145,7 +199,7 @@ if ($reqBefore -ne (Get-FileHashOrNull "$engDir\requirements.txt")) {
 } else { Write-Host 'ml-engine dependencies unchanged' }
 
 # ── Start ──────────────────────────────────────────────────────────────────────────────
-Step 'Starting MIS under PM2'
+Step "Starting $svcName, $feName under PM2"
 $eco = Join-Path $AppDir 'deploy\ecosystem.config.js'
 pm2 startOrRestart $eco --update-env
 if ($LASTEXITCODE -ne 0) { throw 'pm2 startOrRestart failed' }
@@ -154,19 +208,14 @@ $global:LASTEXITCODE = 0
 
 # ── Health check ───────────────────────────────────────────────────────────────────────
 Step 'Health check'
-$port = 3101
-$envFile = Join-Path $svcDir '.env'
-if (Test-Path $envFile) {
-  $m = Select-String -Path $envFile -Pattern '^\s*PORT\s*=\s*(\d+)' | Select-Object -First 1
-  if ($m) { $port = [int]$m.Matches[0].Groups[1].Value }
-}
-$okSvc = Test-Url "http://127.0.0.1:$port/health"
-$okFe  = Test-Url 'http://127.0.0.1:5174/'
-Write-Host "mis-service :$port  $(if ($okSvc) { 'OK' } else { 'NOT ANSWERING' })"
-Write-Host "frontend    :5174  $(if ($okFe) { 'OK' } else { 'NOT ANSWERING' })"
+$okSvc = Test-Url "http://127.0.0.1:$svcPort/health"
+$okFe  = Test-Url "http://127.0.0.1:$fePort/"
+Write-Host "mis-service :$svcPort  $(if ($okSvc) { 'OK' } else { 'NOT ANSWERING' })"
+Write-Host "frontend    :$fePort  $(if ($okFe) { 'OK' } else { 'NOT ANSWERING' })"
 pm2 ls
 if (-not ($okSvc -and $okFe)) {
-  pm2 logs mis-service --lines 60 --nostream
+  pm2 logs $svcName --lines 60 --nostream
+  pm2 logs $feName --lines 20 --nostream
   throw 'Deploy finished but the app is not answering - see the logs above'
 }
 
@@ -174,10 +223,11 @@ if (-not ($okSvc -and $okFe)) {
 # A slow or failed engine is reported but does not fail the deploy (the rest of the app works).
 $okEng = $false
 for ($i = 0; $i -lt 60 -and -not $okEng; $i++) {
-  try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 8188); $okEng = $c.Connected; $c.Close() } catch { Start-Sleep -Seconds 3 }
+  $okEng = Test-Port $engPort
+  if (-not $okEng) { Start-Sleep -Seconds 3 }
 }
-if ($okEng) { Write-Host 'ml-engine   :8188  OK' }
-else { Write-Warning "ml-engine not answering on :8188 after 3 min - see $engDir\logs\uvicorn.err.log" }
+if ($okEng) { Write-Host "ml-engine   :$engPort  OK" }
+else { Write-Warning "ml-engine not answering on :$engPort after 3 min - see $engDir\logs\uvicorn.err.log" }
 
 Set-Content -Path $ShaFile -Value $Sha -Encoding ascii
 Step "Deployed $Sha"
