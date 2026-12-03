@@ -300,17 +300,21 @@ export default function MobileAsk() {
   const [speakOn, setSpeakOnState] = useState(() => { try { return localStorage.getItem(SPEAK_KEY) !== '0'; } catch { return true; } });
   const setSpeakOn = (v) => { setSpeakOnState(v); try { localStorage.setItem(SPEAK_KEY, v ? '1' : '0'); } catch { /* fine */ } };
   const [speaking, setSpeaking] = useState(false);
-  const stopSpeaking = () => { if (canSpeak) window.speechSynthesis.cancel(); setSpeaking(false); };
+  const [speakingIdx, setSpeakingIdx] = useState(-1);   // which answer is being read (its 🔊 shows Stop)
+  const stopSpeaking = () => { if (canSpeak) window.speechSynthesis.cancel(); setSpeaking(false); setSpeakingIdx(-1); };
   // iPhone only lets a page speak after it has spoken during a tap: a silent word on the mic press unlocks it.
   const unlockSpeech = () => {
     if (!canSpeak) return;
     try { const u = new window.SpeechSynthesisUtterance(' '); u.volume = 0; window.speechSynthesis.speak(u); } catch { /* fine */ }
   };
-  const speak = (md) => {
+  // Silent phone (03-Dec-2026): iPhone mutes web speech in silent mode and can refuse speech that was not
+  // started by a tap - so every answer has its own 🔊 (a tap always works), and a refusal is shown, not hidden.
+  const speak = (md, idx = -1) => {
     const said = forSpeech(md);
     if (!canSpeak || !said) return;
     const synth = window.speechSynthesis;
     synth.cancel();
+    synth.resume();   // Chrome / iOS can be left paused after a cancel
     const u = new window.SpeechSynthesisUtterance(said);
     const voices = synth.getVoices();
     const want = lang === 'hi-IN' ? ['hi-IN', 'en-IN'] : ['en-IN', 'hi-IN'];
@@ -321,9 +325,14 @@ export default function MobileAsk() {
     if (v) u.voice = v;
     u.lang = v?.lang || want[0];
     u.rate = 1;
-    u.onend = () => setSpeaking(false);
-    u.onerror = () => setSpeaking(false);
-    setSpeaking(true);
+    u.onend = () => { setSpeaking(false); setSpeakingIdx(-1); };
+    u.onerror = (e) => {
+      setSpeaking(false); setSpeakingIdx(-1);
+      if (e?.error && e.error !== 'interrupted' && e.error !== 'canceled') {
+        setVoiceMsg({ kind: 'error', text: `The phone did not play the answer (${e.error}). Tap 🔊 on the answer to hear it.` });
+      }
+    };
+    setSpeaking(true); setSpeakingIdx(idx);
     synth.speak(u);
   };
   useEffect(() => () => { if (canSpeak) window.speechSynthesis.cancel(); }, []);
@@ -345,7 +354,7 @@ export default function MobileAsk() {
       const lost = r.new_conversation ? [{ role: 'note', text: 'The earlier conversation had expired, so this started a new one.' }] : [];
       setMsgs((m) => [...m, ...lost, { role: 'assistant', text: r.answer, at: timeNow() }]);
       buzz(12);
-      if (voice && speakOn) speak(r.answer);   // asked by voice: answer by voice
+      if (voice && speakOn) speak(r.answer, msgs.length + 1 + lost.length);   // asked by voice: answer by voice
     } catch (e) {
       if (e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError') {
         setMsgs((m) => [...m, { role: 'note', text: 'Stopped waiting for this answer.' }]);
@@ -536,6 +545,13 @@ export default function MobileAsk() {
                     <V2Mark size={16} title="" />
                     <span className="font-hud font-semibold uppercase tracking-[0.14em] text-content-secondary">Command Center</span>
                     {m.at && <span>· {m.at}</span>}
+                    {canSpeak && (
+                      <button type="button" onClick={() => { buzz(); if (speakingIdx === i) stopSpeaking(); else speak(m.text, i); }}
+                              aria-label={speakingIdx === i ? 'Stop reading' : 'Read this answer aloud'}
+                              className={`-my-2 ml-auto grid h-9 w-9 place-items-center rounded-full active:bg-raised ${speakingIdx === i ? 'text-brand' : 'text-content-muted'}`}>
+                        {speakingIdx === i ? <Square size={13} fill="currentColor" /> : <Volume2 size={17} />}
+                      </button>
+                    )}
                   </div>
                   <div className="ma-answer min-w-0 rounded-2xl border border-line bg-card px-3.5 py-3 shadow-glow-1">
                     <Markdown text={m.text} className="text-[15px] leading-[1.6] text-content-body" />
@@ -582,7 +598,10 @@ export default function MobileAsk() {
           ) : speaking ? (
             <div role="status" className="mb-2 flex items-center gap-2 rounded-xl bg-brand-soft px-3 py-2 text-[13.5px] text-content">
               <span aria-hidden="true" className="ma-wave shrink-0"><i /><i /><i /><i /></span>
-              <span className="flex-1">Reading the answer aloud…</span>
+              <span className="min-w-0 flex-1 leading-tight">
+                Reading the answer aloud…
+                <span className="block text-[11.5px] text-content-muted">No sound? Turn off silent mode and raise the volume.</span>
+              </span>
               <button type="button" onClick={stopSpeaking}
                       className="-my-1 flex min-h-[34px] items-center gap-1 rounded-full border border-line bg-card px-3 text-[12.5px] font-medium text-content">
                 <Square size={11} fill="currentColor" aria-hidden="true" /> Stop
