@@ -1594,6 +1594,15 @@ def run_schedule_once(schedule_id, opts) -> dict:
     file_name = trim(js_str(cfg_fn if truthy(cfg_fn) else (name if truthy(name) else "")))
     started_at = now_ms()
     try:
+        # Stopped while still QUEUED (no job id yet): don't start the dump at all.
+        try:
+            cur = D.one(f"SELECT STATUS FROM {D.T['RUN']} WHERE ID=@id", {"id": run_id})
+        except Exception:  # noqa: BLE001
+            cur = None
+        if cur and cur.get("STATUS") not in ("RUNNING", "QUEUED"):
+            stop_beat.set()
+            log.info("[dump-sched] %s: stopped before it started", label)
+            return {"status": cur.get("STATUS")}
         res = _dispatch(view_kind, config)
         st["jobId"] = res.get("jobId") if isinstance(res, dict) else getattr(res, "jobId", None)
         job_id = st["jobId"]

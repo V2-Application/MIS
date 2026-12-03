@@ -442,18 +442,23 @@ def _stop(user, sid):
        FROM {D.T['RUN']}
       WHERE SCHEDULE_ID=@id AND STATUS IN ('RUNNING','QUEUED') ORDER BY ID DESC LIMIT 1""", {"id": sid})
     stale = bool(live) and (live.get("HB_AGE_S") is None or live["HB_AGE_S"] > engine.HEARTBEAT_STALE_MIN * 60)
-    if live and not engine.owns_run(live) and (R.is_admin(user) or stale):
+    mine = engine.owns_run(live) if live else False
+    # Ours but not in memory: an orphan (service restarted / hung, heartbeat gone) or a run still
+    # QUEUED before it got a job id. Closing the row is the stop: a live owner's heartbeat sees it
+    # and cancels, and run_schedule_once checks it before dispatching.
+    if live and (mine or R.is_admin(user) or stale):
         who = user.get("username") or "unknown"
+        host = live.get("HOST_NAME") or engine.INSTANCE
         msg = (f"Stopped by {who} from {engine.INSTANCE}"
-               + (f" ({live['HOST_NAME']} had stopped responding)" if stale
-                  else f" (was {js_str(live['STATUS']).lower()} on {live['HOST_NAME']})"))
+               + (f" ({host} had stopped responding)" if stale
+                  else f" (was {js_str(live['STATUS']).lower()} on {host})"))
         D.exec(f"""UPDATE {D.T['RUN']}
                  SET STATUS='FAILED', COMPLETED_AT=CURRENT_TIMESTAMP(), ERROR_MSG=@err,
                      DURATION_MS=DATEDIFF(MILLISECOND, STARTED_AT, CURRENT_TIMESTAMP())
                WHERE ID=@rid AND STATUS IN ('RUNNING','QUEUED')""", {"rid": live["ID"], "err": msg})
         D.exec(f"""UPDATE {D.T['SCHEDULE']} SET LAST_STATUS='FAILED'
                WHERE ID=@sid AND LAST_RUN_ID=@rid""", {"sid": sid, "rid": live["ID"]})
-        return {"ok": True, "host": live["HOST_NAME"], "remote": True, "message": msg}
+        return {"ok": True, "host": host, "remote": not mine, "message": msg}
     if live and not engine.owns_run(live):
         return _err(409, {"error": f"This dump is running on {live['HOST_NAME']}, not on {engine.INSTANCE}. "
                                    f"Open the Dump Scheduler on {live['HOST_NAME']} to stop it.",
