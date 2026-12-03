@@ -219,12 +219,14 @@ export default function MobileAsk() {
     if (handsFree.current) silenceRef.current = setTimeout(() => finishRef.current?.(), 2200);
   }, []);
   const {
-    voiceOk, listening, lang, setLang, relang, voiceMsg, setVoiceMsg, start, finish, cancel, stopVoice, releaseMic,
+    voiceOk, listening, ready, lang, setLang, relang, voiceMsg, setVoiceMsg, start, finish, cancel, stopVoice, releaseMic,
   } = useAskVoice({ text, setText, onDone, onSpeech });
   // continuous / keepStream stay OFF (03-Dec-2026): turning them on stopped voice working on real phones -
   // restarting the recogniser outside a tap is refused on iPhone Safari and some Android builds. This is the
   // recogniser set-up that worked; it ends by itself after a pause, which is what hands-free wants anyway.
   finishRef.current = finish;
+  // A short buzz the moment the mic is really recording (Android; iPhone has no web vibration).
+  useEffect(() => { if (ready) buzz(30); }, [ready]);
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     if (!listening) { setElapsed(0); return undefined; }
@@ -558,8 +560,9 @@ export default function MobileAsk() {
               <div className="flex items-center gap-2 text-[13.5px]">
                 {cancelArmed
                   ? <X size={15} className="shrink-0" aria-hidden="true" />
-                  : <span aria-hidden="true" className="ma-wave shrink-0"><i /><i /><i /><i /></span>}
-                <span className="font-semibold">{cancelArmed ? 'Let go to cancel' : 'Listening'}</span>
+                  : ready ? <span aria-hidden="true" className="ma-wave shrink-0"><i /><i /><i /><i /></span>
+                    : <Mic size={15} className="shrink-0 animate-pulse text-content-muted" aria-hidden="true" />}
+                <span className="font-semibold">{cancelArmed ? 'Let go to cancel' : ready ? 'Ab boliye · Speak now' : 'Ruko… · Wait'}</span>
                 <span className="tabular-nums text-content-muted">{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}</span>
                 <span className="flex-1" />
                 <div role="radiogroup" aria-label="Voice language" className="flex rounded-full border border-line bg-card p-0.5 text-[12px]">
@@ -606,7 +609,7 @@ export default function MobileAsk() {
                       enterKeyHint="send" autoComplete="off" autoCorrect="on" spellCheck
                       onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
                       aria-label="Your question"
-                      placeholder={listening ? 'Speak now…' : 'Type your question…'}
+                      placeholder={listening ? (ready ? 'Ab boliye…' : 'Ruko, mic khul raha hai…') : 'Type your question…'}
                       className={`max-h-[132px] min-h-[46px] flex-1 resize-none bg-transparent py-3 text-[16px] leading-[22px] text-content placeholder:text-content-muted focus:outline-none ${cancelArmed ? 'line-through opacity-50' : ''}`} />
             {hasText && (
               <button type="button" onClick={clearText} aria-label="Clear"

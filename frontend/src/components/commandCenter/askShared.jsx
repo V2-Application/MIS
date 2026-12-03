@@ -170,6 +170,9 @@ export function useAskVoice({ text, setText, onDone, onSpeech, continuous = fals
   const onSpeechRef = useRef(onSpeech);
   useEffect(() => { onDoneRef.current = onDone; onSpeechRef.current = onSpeech; }, [onDone, onSpeech]);
   const [listening, setListening] = useState(false);
+  // ready: the microphone is really recording. iPhone takes ~0.5 s after the tap; words said before that are
+  // lost ("H B five" arrived as "bi five", 03-Dec-2026) - the screen says "wait" until it is true.
+  const [ready, setReady] = useState(false);
   const [lang, setLangState] = useState(() => {
     try { return window.localStorage.getItem('cc-voice-lang') || 'hi-IN'; } catch { return 'hi-IN'; }
   });
@@ -192,7 +195,7 @@ export function useAskVoice({ text, setText, onDone, onSpeech, continuous = fals
     const old = recRef.current;
     recRef.current = null;
     if (old) {
-      old.onstart = null; old.onresult = null; old.onerror = null; old.onend = null;
+      old.onstart = null; old.onaudiostart = null; old.onresult = null; old.onerror = null; old.onend = null;
       try { old.abort(); } catch { /* already ended */ }
     }
   };
@@ -265,11 +268,17 @@ export function useAskVoice({ text, setText, onDone, onSpeech, continuous = fals
     rec.maxAlternatives = 1;
     let failed = false;
     const live = () => recId.current === id && recRef.current === rec;
+    setReady(false);
+    const isReady = () => { if (live()) setReady(true); };
+    rec.onaudiostart = isReady;   // audio capture has begun - the earliest safe moment to speak
     rec.onstart = () => {
+      if (!('onaudiostart' in rec)) isReady();
+      setTimeout(isReady, 1200);   // a phone that never reports audiostart
       if (live() && !s.heard) setVoiceMsg({ kind: 'info', text: langRef.current === 'hi-IN' ? 'Sun rahe hain… Hinglish mein boliye' : 'Listening… speak in English' });
     };
     rec.onresult = (ev) => {
       if (!live()) return;
+      setReady(true);
       s.seg = assemble(ev.results);
       const heard = join(s.kept, s.seg);
       s.heard = s.heard || !!heard;
@@ -360,5 +369,5 @@ export function useAskVoice({ text, setText, onDone, onSpeech, continuous = fals
     return { started: true, waitedMs };
   };
 
-  return { voiceOk, listening, lang, setLang, relang, voiceMsg, setVoiceMsg, toggleMic, start, finish, cancel, stopVoice, releaseMic };
+  return { voiceOk, listening, ready, lang, setLang, relang, voiceMsg, setVoiceMsg, toggleMic, start, finish, cancel, stopVoice, releaseMic };
 }

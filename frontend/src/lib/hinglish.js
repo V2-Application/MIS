@@ -128,6 +128,10 @@ const codeShape = (letters, digits) => {
   const l = letters.join('');
   if (l.length === 2 && /^[DHR]/.test(l) && digits.length >= 1 && digits.length <= 2) return l + digits.padStart(2, '0');
   if (l === 'U' && digits.length === 3) return l + digits;
+  // One letter + one or two digits: the first letter was lost ("H B five" heard as "बी फाइव"). Kept as "B05"
+  // so the server can match it against the stores ending in it. Not for letters that are also common
+  // words or sounds (A, E, I, K = "के", O) - "के 10" stays as it is.
+  if (l.length === 1 && /^[BCDFGHJLMNPQRSTVWXYZ]$/.test(l) && digits.length >= 1 && digits.length <= 2) return l + digits.padStart(2, '0');
   return null;
 };
 /** Join spoken store codes back together: "एचबी जीरो फाइव" / "h b 0 5" / "HB 5" -> "HB05". */

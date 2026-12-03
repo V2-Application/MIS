@@ -1022,6 +1022,55 @@ async def run_data_tool(name, inp, ctx):
         return await mis_sql.run_sql_tool(inp)
     raise JsError(f"Unknown tool {js_str(name)}")
 
+# ── spoken store codes (03-Dec-2026) ─────────────────────────────────────────────────────────
+# The model's own store lookup missed "B05" -> HB05, so codes heard in a spoken question are matched here
+# against the active stores and the matches go into the context note. A letter is often lost at the start
+# ("H B five" arrives as "B05"), so a one-letter code lists every active store ending in it.
+_ACTIVE_STORES = {"at": 0.0, "rows": []}
+
+
+async def _active_stores():
+    c = _ACTIVE_STORES
+    if c["rows"] and time.time() - c["at"] < 3600:
+        return c["rows"]
+    rows = await _sfq("""SELECT TRIM(ST_CD) ST_CD, ST_FULL_NM FROM V2RETAIL.AKS_SILVER.SLV_MIS_STORE_MASTER
+                          WHERE ST_TYP = 'STORE' AND ST_STAT = 'ACT'""")
+    c["rows"] = [(js_str(_rv(r, "ST_CD")).upper(), js_str(_rv(r, "ST_FULL_NM"))) for r in rows]
+    c["at"] = time.time()
+    return c["rows"]
+
+
+async def voice_store_hint(question):
+    toks = sorted({t.upper() for t in re.findall(r"\b[A-Za-z]{1,2}\d{2,3}\b", question or "")})[:4]
+    if not toks:
+        return ""
+    try:
+        stores = await _active_stores()
+    except Exception as e:  # noqa: BLE001 - the hint is a help, never a failure
+        logging.getLogger(__name__).warning("voice store hint: %s", e)
+        return ""
+    name = dict(stores)
+    parts = []
+    for t in toks:
+        if t in name:
+            parts.append(f"{t} = {t} ({name[t]})")
+            continue
+        letters = re.match(r"[A-Z]+", t).group()
+        digits = t[len(letters):]
+        if len(letters) == 1:   # first letter lost
+            fit = [c for c, _ in stores if len(c) == len(t) + 1 and c.endswith(t)]
+        else:                   # one of the two letters misheard
+            fit = [c for c, _ in stores if c.endswith(digits) and len(c) == len(t) and (c[0] == t[0] or c[1] == t[1])]
+        fit = fit[:6]
+        listed = ", ".join(f"{c} ({name[c]})" for c in fit)
+        if len(letters) == 1:
+            parts.append(f"{t} -> " + (listed if fit else "no active store fits"))
+        else:
+            parts.append(f"{t} is not an active store" + (f"; nearest: {listed} - check with the user before answering for one of these" if fit else ""))
+    return (" [Store codes heard, matched against the active stores] " + "; ".join(parts)
+            + ". Use this match: if one store fits, answer for it and name it; if several fit, ask which one in one line.")
+
+
 # ── the conversation loop ───────────────────────────────────────────────────────────────────
 def context_note(ctx):
     f = ", ".join(f"{k}={js_str(v)}" for k, v in (or_(ctx.get("filters"), {}) or {}).items() if truthy(v)) or "none"
@@ -1045,10 +1094,12 @@ def context_note(ctx):
              "misheard or spelt by sound (Hinglish written phonetically). Read it by what it sounds like. Store codes are two letters "
              "starting D, H or R plus two digits (HB05, DL12, RW03) or U plus three digits (U100); letters and numbers may arrive spelt "
              "out or in pieces (\"echbi 05\", \"ech bi jiro phaiv\", \"h b 5\" = HB05). \"kl\"/\"kal\" here means yesterday's data. "
-             "If a code is still unclear, check it against the store master and say in one short line which store you took it to be. "
+             "The first sound is often cut off, so a code can arrive with a letter missing (\"bi phaiv\" may be HB05 or DB05): when more than one store fits, do not guess - list the matching codes from the store master and ask which one, in one line. "
+             "If exactly one store fits, use it and say in one short line which store you took it to be. "
              "Answer in short, plain sentences that read well aloud."
              if ctx.get("via") == "voice" else "")
-    return f"[Context] Today is {today} (IST). Command Center data as of {js_str(ctx['asof'])} (D-1). {where}{quick}{voice}"
+    stores = ctx.get("voice_stores") or ""
+    return f"[Context] Today is {today} (IST). Command Center data as of {js_str(ctx['asof'])} (D-1). {where}{quick}{voice}{stores}"
 
 
 # ── answer dashboard: built ONLY from what the tools returned in this answer ─────────────────
@@ -1335,6 +1386,7 @@ async def handle(request_body, user, question, content_blocks, with_template=Fal
         ctx["mode"] = "quick"
     if get(request_body, "via") == "voice":
         ctx["via"] = "voice"
+        ctx["voice_stores"] = await voice_store_hint(question)
     if attach:
         conv["workbook"] = attach
     conv["updated"] = now_ms()
