@@ -19,7 +19,7 @@ import {
   misColumnValues, misMasterValues, sfInvReportColValues, sfInvReportValues, getSfBinValues,
   getScmValues, getSfVarPoValues, getSfVarPoPendValues,
   getSfDayTrendParams, getSfDayTrendValues, listSfDayTrendReports, listSfTnaReports,
-  getSfTnaParams, getSfTnaValues, getSpLiveReportParams,
+  getSfTnaParams, getSfTnaValues, getSpLiveReportParams, getSfAllocParams, getSfAllocFilterValues,
   listSfVarPoPendReports, getSfVarPoPendParams, listSfVarPoReports, getSfVarPoParams,
   getScmReports, getScmParams,
   getAllocGapParams,
@@ -475,6 +475,32 @@ function TnaFilterValues({ dim, others, value, onChange }) {
     getSfTnaValues({ dim, filters: JSON.parse(key) }, ac.signal)
       .then(({ data }) => setLoaded({ key, values: data.values || [], truncated: !!data.truncated }))
       .catch(() => { /* an empty list still saves: no filter means the whole extract */ })
+      .finally(() => setBusy(false));
+    return () => ac.abort();
+  }, [dim, key]);
+  useNarrowPrune(key, loaded, value, onChange);
+  return (
+    <div>
+      <label className="block text-[11px] font-medium text-gray-600 mb-1">{dim}</label>
+      <MultiCheckDropdown options={keepPicked(loaded?.values, value)} selected={value} onChange={onChange}
+        placeholder={busy ? 'loading…' : 'All'} />
+    </div>
+  );
+}
+
+/* One Optional Filter of the ARS Store × Gen × Colour kind: its values among the latest run's rows
+   the OTHER filters leave - the extract's own columns, or the MIS store master (SM_*) / product
+   master (PM_*) attributes of the stores and gen articles in it. Same cascade as the TNA kind. */
+function AlcGcFilterValues({ dim, others, value, onChange }) {
+  const [loaded, setLoaded] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const key = othersKey(others, dim);
+  useEffect(() => {
+    const ac = new AbortController();
+    setBusy(true);
+    getSfAllocFilterValues({ level: 'ars_gen_clr', dim, filters: JSON.parse(key) }, ac.signal)
+      .then(({ data }) => setLoaded({ key, values: data.values || [], truncated: !!data.truncated }))
+      .catch(() => { /* an empty list still saves: no filter means the whole run */ })
       .finally(() => setBusy(false));
     return () => ac.abort();
   }, [dim, key]);
@@ -1856,7 +1882,9 @@ export default function DumpScheduler() {
       : form.viewKind === STMJ_GAP_VIEW
         ? { base: restCfg.base, withRows: restCfg.withRows !== false }
       : form.viewKind === ALC_GC_VIEW
-        ? { base: restCfg.base, ...(restCfg.level ? { level: restCfg.level } : {}) }
+        ? { base: restCfg.base, ...(restCfg.level ? { level: restCfg.level } : {}),
+            colFilters: Object.fromEntries(Object.entries(restCfg.colFilters || {})
+              .filter(([, v]) => (v || []).length)) }
       : form.viewKind === ALLOC_GAP_VIEW
         ? { base: restCfg.base, reports: restCfg.reports || [],
             ...((restCfg.session || '').trim() ? { session: restCfg.session.trim() } : {}) }
@@ -2171,7 +2199,7 @@ export default function DumpScheduler() {
               </span>)}
           </>)}
           {(vk === BIN_VIEW || vk === PP_VIEW || vk === DAY_TREND_VIEW || vk === TNA_VIEW
-            || vk === SCM_VIEW)
+            || vk === SCM_VIEW || vk === ALC_GC_VIEW)
             && countFilters(c.colFilters) > 0 && (
             <span className="text-sky-600" title={Object.entries(c.colFilters)
               .filter(([, v]) => (v || []).length)
@@ -3369,6 +3397,17 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
   const isAllocGap = form.viewKind === ALLOC_GAP_VIEW;
   const isStMjGap = form.viewKind === STMJ_GAP_VIEW;
   const isAlcGc = form.viewKind === ALC_GC_VIEW;
+  /* Its filter vocabulary - the extract's tick-lists, then the MIS store and product masters - read
+     from the engine's level spec (allFilterGroups) when this kind is chosen, never mirrored here. */
+  const [alcGcOpts, setAlcGcOpts] = useState(null);
+  useEffect(() => {
+    if (!isAlcGc || alcGcOpts) return;
+    getSfAllocParams('ars_gen_clr')
+      .then(({ data }) => setAlcGcOpts(data))
+      .catch(() => setAlcGcOpts({}));
+  }, [isAlcGc, alcGcOpts]);
+  const alcGcDimOpts = useMemo(() => (alcGcOpts?.allFilterGroups || []).flatMap(
+    g => (g.cols || []).map(c => ({ value: c, label: `${c}  ·  ${g.title}` }))), [alcGcOpts]);
   const [gapCat, setGapCat] = useState(null);
   useEffect(() => {
     if (!isAllocGap || gapCat) return;
@@ -3615,6 +3654,8 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
            nothing on the V01 stock report. Leaving or entering this kind starts them over, and
            picking a different REPORT does the same in setScmReport below. */
         ...(vk === SCM_VIEW || f.viewKind === SCM_VIEW ? { columns: [], colFilters: {} } : {}),
+        // ARS Gen × Colour filters (its own columns + SM_* / PM_*) mean nothing to any other kind.
+        ...(vk === ALC_GC_VIEW || f.viewKind === ALC_GC_VIEW ? { colFilters: {}, level: '' } : {}),
         /* The gap kind's `reports` are ITS 27 keys and its `session` is an ARS run id; neither
            means anything to any other kind, and a session carried into, say, an SCM schedule would
            sit in the config as a setting that dump cannot read. Cleared on the way in as well as
@@ -4872,6 +4913,49 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
                 {dtFilterDims.map(d => (
                   <DayTrendFilterValues key={d} dim={d} days={form.config.days ?? 30}
                     latest={dtOpts?.latest} others={form.config.colFilters}
+                    value={form.config.colFilters?.[d] || []}
+                    onChange={vals => setColFilter(d, vals)} />
+                ))}
+                {activeColFilters > 0 && (
+                  <p className="text-[10px] text-amber-600">
+                    Filtered runs write the SAME filenames as an unfiltered dump — give this schedule
+                    its own Dump folder so a filtered file is never mistaken for a full one.
+                  </p>
+                )}
+              </div>
+            </details>
+          )}
+
+          {/* ARS Store × Gen × Colour narrows on the extract's own columns AND the MIS store master /
+              product master attributes (SM_* / PM_*) - same two-step as the TNA block below. */}
+          {isAlcGc && (
+            <details className="bg-gray-50 rounded-lg p-3" open={activeColFilters > 0}>
+              <summary className="text-xs font-medium text-gray-600 cursor-pointer select-none flex items-center gap-1.5">
+                <Filter size={12} className="text-sky-500" />
+                Optional Filters{activeColFilters ? ` (${activeColFilters})` : ''}
+              </summary>
+              <div className="mt-2 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] text-gray-400">
+                    Narrow every run of this schedule — by the run’s own columns, the store master
+                    (SM_*) or the product master (PM_*, matched on the gen article). Leave empty for
+                    the whole run.
+                  </span>
+                  {activeColFilters > 0 && (
+                    <button type="button" onClick={clearNonLevelCf}
+                      className="text-[11px] text-sky-600 hover:underline flex items-center gap-0.5">
+                      <X size={10} /> clear
+                    </button>
+                  )}
+                </div>
+                <div>
+                  <label className={lbl}>Filter on</label>
+                  <MultiCheckDropdown options={alcGcDimOpts}
+                    selected={dtFilterDims} onChange={setFilterDims}
+                    placeholder={alcGcOpts ? 'No filter' : 'loading…'} />
+                </div>
+                {dtFilterDims.map(d => (
+                  <AlcGcFilterValues key={d} dim={d} others={form.config.colFilters}
                     value={form.config.colFilters?.[d] || []}
                     onChange={vals => setColFilter(d, vals)} />
                 ))}

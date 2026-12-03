@@ -122,6 +122,9 @@ from . import sf_var_combined as base
 # SKIP_FAMILY needs — and it already carries the escaping, the code-vs-number rules and the
 # NULL handling that took that page several rounds to get right. One grid menu, one compiler.
 from . import sf_mis_report as _conds
+# The MIS store master / product master vocabularies (SM_* / PM_*), exactly as the TNA Report offers
+# them - one catalogue, so a column added to a master shows up here with no edit.
+from . import sf_tna as _tna
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -145,7 +148,7 @@ class Level:
 
     def __init__(self, key, label, grain, view, meta_tbl, all_cols, text_cols, sum_cols, avg_cols,
                  pool_cols, pct_cols, dead_cols, filter_groups, search_cols, essentials, order_by,
-                 headline, count_dims, breakdowns, derived=None):
+                 headline, count_dims, breakdowns, derived=None, masters=False):
         self.key = key
         self.label = label                # what the tab says
         self.grain = grain                # one row per …, in words
@@ -174,6 +177,10 @@ class Level:
         self.derived = derived or {}      # {name: SQL expression}
         self.measures = sum_cols + avg_cols + list(pool_cols)
         self.known = set(all_cols)
+        # MASTER FILTERS (SM_* on the store, PM_* on the gen article). Filter-only: never columns of
+        # the grid or the file, and never in the one-pass option lists - 148 more DISTINCTs over
+        # millions of rows for every page open. They narrow through _where like any col_filter.
+        self.masters = masters
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -612,7 +619,47 @@ ARS_GEN_CLR = Level(
                  "before allocation was even considered.", "LISTED_REASON")],
     derived={"ALLOC_FAMILY": _ineligible_family_sql("ALLOC_REASON"),
              "SHIPPED": "IFF(COALESCE(\"ALLOC_Q_MACHINE\",0) > 0, 'YES', 'NO')"},
+    masters=True,
 )
+
+# ── the two masters, as filters on a level with masters=True ───────────────────────────────────
+# SM_<attr>: the MIS store master row of the row's ST_CD (one row per store, latest UPDATED_AT).
+# PM_<attr>: the product master's variants of the row's GEN_ART - a gen article passes when ANY of
+# its variants carries a picked value (colour / size attributes therefore mean "has a variant in").
+# Both are semi-joins in the WHERE, not joins: nothing is fanned out and nothing is joined unless a
+# master filter is actually set.
+SM_MAP = dict(_tna.STORE_DIM_MAP)                               # SM_ZONE -> ZONE
+PM_MAP = {k: _tna.PROD_SRC[a] for k, a in _tna.PROD_DIM_MAP.items()}   # PM_DIV -> DIVISION
+_SM_LOOKUP = (f"(SELECT TRIM(ST_CD) ST_CD, {', '.join(_tna.STORE_SRC_COLS)} FROM {base.STORE_TBL} "
+              f"QUALIFY ROW_NUMBER() OVER (PARTITION BY TRIM(ST_CD) "
+              f"ORDER BY UPDATED_AT DESC NULLS LAST) = 1)")
+MASTER_VALUES_CAP = 2_000
+
+
+def _is_master(lvl, c):
+    return lvl.masters and (c in SM_MAP or c in PM_MAP)
+
+
+def _in_vals(expr, clean):
+    lits = [v for v in clean if v != "(blank)"]
+    parts = []
+    if lits:
+        parts.append(f"{expr} IN ({', '.join(base._q(v) for v in lits)})")
+    if "(blank)" in clean:
+        parts.append(f"NVL({expr},'') = ''")
+    return "(" + " OR ".join(parts) + ")"
+
+
+def _master_cond(c, clean):
+    """The row-level predicate for a master filter: its key in the set the master's values pick."""
+    if c in SM_MAP:
+        e = f"TRIM(sm.{SM_MAP[c]}::VARCHAR)"
+        return (f"UPPER(TRIM(\"ST_CD\")) IN (SELECT UPPER(sm.ST_CD) FROM {_SM_LOOKUP} sm "
+                f"WHERE {_in_vals(e, clean)})")
+    e = f"TRIM(v.{PM_MAP[c]}::VARCHAR)"
+    return (f"TRY_TO_NUMBER(\"GEN_ART\") IN (SELECT TRY_TO_NUMBER(v.GEN_ARTICLE_NUMBER) "
+            f"FROM {base.PROD_TBL} v WHERE {_in_vals(e, clean)})")
+
 
 LEVELS = {lv.key: lv for lv in (VAR_ART, GEN_CLR, MAJ_CAT, ARS_GEN_CLR)}
 DEFAULT_LEVEL = VAR_ART.key
@@ -735,6 +782,11 @@ def _spec(lvl):
         "countDims": [{"slot": s, "label": lb, "col": c} for s, lb, c in lvl.count_dims],
         "breakdowns": [{"slot": s, "title": t, "note": n, "col": c}
                        for s, t, n, c in lvl.breakdowns],
+        # Everything a filter may name, grouped - the level's own tick-lists, then (masters=True)
+        # the store and product masters. What the Dump Scheduler's Optional Filters offer.
+        "allFilterGroups": [{"title": t, "cols": cs} for t, cs in lvl.filter_groups]
+        + ([{"title": "Store master", "cols": list(SM_MAP)},
+            {"title": "Product master (gen article)", "cols": list(PM_MAP)}] if lvl.masters else []),
     }
 
 
@@ -796,9 +848,12 @@ def _where(cur, req, lvl, guard=None):
 
     for c, vals in (req.col_filters or {}).items():
         cu = str(c).strip().upper()
+        clean = [str(v) for v in (vals or []) if str(v).strip() != ""]
+        if _is_master(lvl, cu) and clean:
+            conds.append(_master_cond(cu, clean))
+            continue
         if cu not in lvl.filter_cols:
             continue
-        clean = [str(v) for v in (vals or []) if str(v).strip() != ""]
         if not clean:
             continue
         lits = [v for v in clean if v != "(blank)"]
@@ -1121,3 +1176,55 @@ def alloc_values(req: AllocValuesReq):
             "combos": [[base._fmt_str(v) for v in r[:-1]] for r in rows],
             "counts": [int(r[-1] or 0) for r in rows],
             "total": sum(int(r[-1] or 0) for r in rows)}
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# filter-values — one filter's values, narrowed by the OTHER filters (Dump Scheduler)
+# ══════════════════════════════════════════════════════════════════════════════
+class AllocFilterValuesReq(BaseModel):
+    level: Optional[str] = None
+    session: Optional[str] = None        # absent = the latest run
+    dim: str
+    filters: Optional[dict] = None       # {COL: [values]} - this dim's own entry is ignored
+    search: Optional[str] = None
+
+
+@router.post("/filter-values")
+def alloc_filter_values(req: AllocFilterValuesReq):
+    """The values one filter can take, among the rows the OTHER filters leave - the same cascade the
+    TNA dump's filters have (pick a zone, the store list is that zone's stores).
+
+    A master column's values are the master's for the stores / gen articles that occur in the
+    session, so a tick is never offered that could match nothing."""
+    lvl = _lvl(req.level)
+    d = str(req.dim or "").strip().upper()
+    if not (d in lvl.filter_cols or _is_master(lvl, d)):
+        raise HTTPException(400, f"'{req.dim}' cannot be filtered on at level {lvl.key}")
+    others = {k: v for k, v in (req.filters or {}).items() if str(k).strip().upper() != d}
+    conn = base._conn()
+    try:
+        cur = conn.cursor()
+        where, ses = _where(cur, AllocReq(level=lvl.key, session=req.session, col_filters=others), lvl)
+        s = str(req.search or "").strip()
+        like = base._q("%" + s + "%") if s else None
+        if d in SM_MAP:
+            e = f"TRIM(sm.{SM_MAP[d]}::VARCHAR)"
+            sql = (f"SELECT DISTINCT NVL(NULLIF({e},''),'(blank)') FROM {_SM_LOOKUP} sm "
+                   f"WHERE UPPER(sm.ST_CD) IN (SELECT DISTINCT UPPER(TRIM(\"ST_CD\")) FROM {lvl.view}{where})")
+        elif d in PM_MAP and lvl.masters:
+            e = f"TRIM(v.{PM_MAP[d]}::VARCHAR)"
+            sql = (f"SELECT DISTINCT NVL(NULLIF({e},''),'(blank)') FROM {base.PROD_TBL} v "
+                   f"WHERE TRY_TO_NUMBER(v.GEN_ARTICLE_NUMBER) IN "
+                   f"(SELECT DISTINCT TRY_TO_NUMBER(\"GEN_ART\") FROM {lvl.view}{where})")
+        else:
+            e = f"TRIM(TO_VARCHAR({_expr(d, lvl)}))"
+            sql = f"SELECT DISTINCT NVL(NULLIF({e},''),'(blank)') FROM {lvl.view}{where}"
+        if like:
+            # Every branch already has a WHERE (_where always carries the session).
+            sql += f" AND UPPER(NVL({e},'')) LIKE UPPER({like})"
+        cur.execute(f"{sql} ORDER BY 1 LIMIT {MASTER_VALUES_CAP + 1}")
+        vals = [base._fmt_str(r[0]) for r in cur.fetchall()]
+    finally:
+        conn.close()
+    return {"level": lvl.key, "session": ses, "dim": d, "values": vals[:MASTER_VALUES_CAP],
+            "truncated": len(vals) > MASTER_VALUES_CAP, "cap": MASTER_VALUES_CAP}

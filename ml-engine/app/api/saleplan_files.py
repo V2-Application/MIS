@@ -102,7 +102,8 @@ async def majcat_month_export(request: Request, user: dict = Depends(require_aut
 # ── ARS allocation (Node's _proxyAlloc: same reshaping as the pass-throughs, 499 = client left) ──
 for _p, _e in (("/sf-alloc-result", "/sf-ars-alloc/result"), ("/sf-alloc-totals", "/sf-ars-alloc/totals"),
                ("/sf-alloc-summary", "/sf-ars-alloc/summary"), ("/sf-alloc-values", "/sf-ars-alloc/values"),
-               ("/sf-alloc-col-values", "/sf-ars-alloc/col-values")):
+               ("/sf-alloc-col-values", "/sf-ars-alloc/col-values"),
+               ("/sf-alloc-filter-values", "/sf-ars-alloc/filter-values")):
     def _mk(e):
         async def h(request: Request, user: dict = Depends(require_auth)):
             from .engine import call

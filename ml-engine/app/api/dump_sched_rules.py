@@ -594,7 +594,8 @@ def validate_kind(body, mis_book_plan):
         split_cols = ("RDC", "ST_CD", "MAJ_CAT", "SEG", "DIV", "SUB_DIV")
         if level and level not in split_cols:
             return {"ok": False, "error": f"Split by must be one of {', '.join(split_cols)}"}
-        return done({"base": base, **({"level": level} if level else {})})
+        return done({"base": base, **({"level": level} if level else {}),
+                     "colFilters": _col_filters(g("colFilters"))})
 
     if view_kind == "alloc_gap":
         base = trim(or_s(g("base")))

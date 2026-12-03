@@ -22,7 +22,7 @@ PYTHON DUMPS API (the Dump Scheduler calls these; same contract as Node's `dumps
     start_scm(opts)            opts: report, base, columns, colFilters, search, levels, format, packRows
     start_alloc_gap(opts)      opts: base, reports, session
     start_st_mj_gap(opts)      opts: base, withRows
-    start_alloc_gen_clr(opts)  opts: base, level   (latest ARS session, BRONZE.ARS_ST_GEN_CLR)
+    start_alloc_gen_clr(opts)  opts: base, level, colFilters   (latest ARS session, BRONZE.ARS_ST_GEN_CLR)
     start_mis_load(opts)       opts: dateRule, stores
     start_mis_health(opts)     opts: days
     start_var_po_load(opts)    opts: months
@@ -1606,7 +1606,7 @@ ALC_GC_LEVEL = "ars_gen_clr"
 ALC_GC_SPLIT_COLS = ("RDC", "ST_CD", "MAJ_CAT", "SEG", "DIV", "SUB_DIV")
 
 
-def _run_alloc_gen_clr_dump(job_id, *, base, level):
+def _run_alloc_gen_clr_dump(job_id, *, base, level, colFilters=None):
     job = _job(job_id)
     job["status"] = "running"
     job["current"] = "asking which session is loaded"
@@ -1621,7 +1621,8 @@ def _run_alloc_gen_clr_dump(job_id, *, base, level):
     stem = file_head(job, "ARS_ST_GEN_CLR")
 
     def write(extra, suffix):
-        body = {"level": ALC_GC_LEVEL, "session": ses, "col_filters": extra or None}
+        cf = {**(colFilters or {}), **(extra or {})}
+        body = {"level": ALC_GC_LEVEL, "session": ses, "col_filters": cf or None}
         py = mis_post("/sf-ars-alloc/export", body)
         out_path = os.path.join(out_dir, f"{stem}_{mis_safe(ses)}{'__' + suffix if suffix else ''}.csv")
         return _part_write(job, out_path, lambda tmp: pipe_to_file(py, tmp))
@@ -1633,7 +1634,7 @@ def _run_alloc_gen_clr_dump(job_id, *, base, level):
             job["files"] = 1
     else:
         v = mis_post("/sf-ars-alloc/values", {"level": ALC_GC_LEVEL, "session": ses,
-                                              "columns": [level]}).json()
+                                              "columns": [level], "col_filters": colFilters or None}).json()
         combos = v.get("combos") or []
         if not combos:
             job["errors"].append(f"{level}: no values in session {ses} - nothing written")
@@ -1650,8 +1651,11 @@ def start_alloc_gen_clr(opts=None):
     level = trim(_s(_opt(o, "level", None))).upper()
     if level and level not in ALC_GC_SPLIT_COLS:
         raise ValueError(f"Split by must be one of {', '.join(ALC_GC_SPLIT_COLS)}")
-    sig = f"allocgenclr|{base}|{level or '-'}"
-    return start_job(sig, lambda jid: _run_alloc_gen_clr_dump(jid, base=base, level=level or None),
+    # Optional filters: the extract's own tick-lists and the MIS store / product masters (SM_* / PM_*).
+    cf = _norm_obj(_opt(o, "colFilters", None))
+    sig = f"allocgenclr|{base}|{level or '-'}|{js_dumps(cf)}"
+    return start_job(sig, lambda jid: _run_alloc_gen_clr_dump(jid, base=base, level=level or None,
+                                                              colFilters=cf),
                      done=0, total=1)
 
 

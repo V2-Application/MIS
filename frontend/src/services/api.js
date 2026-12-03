@@ -412,6 +412,8 @@ export const getSfAllocTotals  = (d, signal) => api.post('/saleplan/sf-alloc-tot
 export const getSfAllocSummary = (d, signal) => api.post('/saleplan/sf-alloc-summary', d, { signal, timeout: 600000 });
 // One column's own vocabulary, for the header menu's tick-list — fetched when a menu is opened.
 export const getSfAllocColValues = (d, signal) => api.post('/saleplan/sf-alloc-col-values', d, { signal, timeout: 300000 });
+// One filter's values (the extract's own, or SM_* / PM_* master ones), narrowed by the other filters.
+export const getSfAllocFilterValues = (d, signal) => api.post('/saleplan/sf-alloc-filter-values', d, { signal, timeout: 300000 });
 export const exportSfAlloc     = (d, signal) => api.post('/saleplan/sf-alloc-export', d, { responseType: 'blob', signal, timeout: 3600000 });
 // MIS dependencies — the objects behind sale, stock and the KPI windows.
 export const getSfMisLineage    = ()  => api.get('/saleplan/sf-mis-lineage', { timeout: 120000 });
