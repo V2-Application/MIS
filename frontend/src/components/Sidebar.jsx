@@ -8,12 +8,12 @@ import {
   ShieldCheck, Users, X, KeyRound, Eye, EyeOff,
   UploadCloud, FileSpreadsheet, Database, ArrowRightLeft, Gauge, Plus, ListChecks, FileText, Zap,
   GitCompareArrows, Boxes, Play, Table2, DollarSign, LayoutGrid, LineChart, Activity, ClipboardList,
-  ShoppingCart, PackageOpen, Bookmark,
+  ShoppingCart, PackageOpen, Bookmark, Truck,
 } from 'lucide-react';
 import { useAuth } from '../contexts/useAuth';
 import { changePassword, getTablePrefs, saveTablePrefs, listSfMisReports, listSfInvReports,
          listSfDayTrendReports, listSfTnaReports, listSfVarPoReports,
-         listSfVarPoPendReports } from '../services/api';
+         listSfVarPoPendReports, listSfAllocReports } from '../services/api';
 import toast from 'react-hot-toast';
 
 // The nav tree moved to config/navTree.jsx so that Admin → Role Management can
@@ -186,6 +186,27 @@ function useVarPoPendReports(hasPermission) {
   return items;
 }
 
+/* Saved allocation reports - under the Allocation page's own perm, listed last. */
+function useAllocReports(hasPermission) {
+  const [items, setItems] = useState([]);
+  useEffect(() => {
+    if (!hasPermission('sfwg_mis_alloc:view')) return;
+    let alive = true;
+    let me = 'unknown';
+    try { me = JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; } catch { /* default */ }
+    listSfAllocReports(me)
+      .then(({ data }) => {
+        if (!alive) return;
+        setItems((data.reports || []).filter(r => r.showInSidebar !== false).map(r => ({
+          to: `/sf-alloc-reports/${r.slug}`, label: r.name, icon: Truck, perm: 'sfwg_mis_alloc:view',
+        })));
+      })
+      .catch(() => { /* navigation must survive a report list that will not load */ });
+    return () => { alive = false; };
+  }, [hasPermission]);
+  return items;
+}
+
 function useGroupsWithMis(hasPermission) {
   const mis0 = useMisReports(hasPermission);
   const inv = useInvReports(hasPermission);
@@ -193,7 +214,9 @@ function useGroupsWithMis(hasPermission) {
   const tna = useTnaReports(hasPermission);
   const po = useVarPoReports(hasPermission);
   const pend = useVarPoPendReports(hasPermission);
-  const mis = useMemo(() => [...mis0, ...inv, ...dt, ...tna, ...po, ...pend], [mis0, inv, dt, tna, po, pend]);
+  const alc = useAllocReports(hasPermission);
+  const mis = useMemo(() => [...mis0, ...inv, ...dt, ...tna, ...po, ...pend, ...alc],
+    [mis0, inv, dt, tna, po, pend, alc]);
   return useMemo(() => {
     if (!mis.length) return GROUPS;
     // A folder of their own after the MIS sections, just above Dump Scheduler (the MIS pages sit at

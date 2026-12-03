@@ -83,6 +83,7 @@ _fmt_export("/sf-day-trend-export", "/sf-day-trend/export", "DAY_WISE_SALE_STOCK
 _fmt_export("/sf-var-po-export", "/sf-var-po/export", "PO_VARIANT")
 _fmt_export("/sf-var-po-pend-export", "/sf-var-po-pend/export", "PO_PENDING")
 _fmt_export("/sf-tna-export", "/sf-tna/export", "TNA_REPORT")
+_fmt_export("/sf-alloc-report-export", "/sf-alloc-report/export", "ALLOCATION_REPORT")
 _fmt_export("/sf-scm-export", "/sf-scm/export", "SCM_REPORT", default_fmt="csv")
 
 

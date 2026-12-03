@@ -44,6 +44,7 @@ from .routes.sf_var_po_pend import router as sf_var_po_pend_router
 from .routes.sf_var_po_pend_report import router as sf_var_po_pend_report_router
 from .routes.sf_scm import router as sf_scm_router
 from .routes.sf_ars_alloc import router as sf_ars_alloc_router
+from .routes.sf_alloc_report import router as sf_alloc_report_router
 from .routes.sf_alloc_gap import router as sf_alloc_gap_router
 from .routes.sf_stmj_gap import router as sf_stmj_gap_router
 from .routes.sf_mis_monitor import router as sf_mis_monitor_router
@@ -146,6 +147,8 @@ app.include_router(sf_var_po_pend_report_router, prefix="/sf-var-po-pend-report"
 app.include_router(sf_scm_router, prefix="/sf-scm", tags=["sf-scm"])
 # The ARS allocation run, store x variant (grain is a SESSION, not a date range).
 app.include_router(sf_ars_alloc_router, prefix="/sf-ars-alloc", tags=["sf-ars-alloc"])
+# ALLOCATION REPORTS - saved reports over BRONZE.ARS_ST_GEN_CLR, always the latest ARS session.
+app.include_router(sf_alloc_report_router, prefix="/sf-alloc-report", tags=["sf-alloc-report"])
 # The 27 allocation GAP workbooks, filled from the same run the grid above reads.
 app.include_router(sf_alloc_gap_router, prefix="/sf-alloc-gap", tags=["sf-alloc-gap"])
 # ST-MJ line-item GAP dashboard.

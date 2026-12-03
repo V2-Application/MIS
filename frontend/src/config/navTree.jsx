@@ -78,6 +78,7 @@ export const GROUPS = [
           { to: '/sf-mis-var-po-reports', label: 'PO Variant Reports', icon: LayoutGrid, perm: 'sfwg_mis_var_po_reports:view' },
           { to: '/sf-mis-var-po-pend-reports', label: 'PO Pending Reports', icon: LayoutGrid, perm: 'sfwg_mis_var_po_pend_reports:view' },
           { to: '/sf-mis-tna-reports', label: 'TNA Reports', icon: LayoutGrid, perm: 'sfwg_mis_tna_reports:view' },
+          { to: '/sf-alloc-reports', label: 'Allocation Reports', icon: LayoutGrid, perm: 'sfwg_mis_alloc:view' },
         ] },
         { label: 'Sale & Stock', icon: LineChart, defaultOpen: false, children: [
           { to: '/sf-mis-variant-article', label: 'Variant Article Data', icon: Package, perm: 'sfwg_mis_var_kpi:view' },

@@ -42,6 +42,8 @@ const SfVarPoReportView = lazy(() => import('./pages/SfVarPoReports').then(m => 
 const SfVarPoPend = lazy(() => import('./pages/SfVarPoPend'));
 const SfVarPoPendReportManager = lazy(() => import('./pages/SfVarPoPendReports').then(m => ({ default: m.SfVarPoPendReportManager })));
 const SfVarPoPendReportView = lazy(() => import('./pages/SfVarPoPendReports').then(m => ({ default: m.SfVarPoPendReportView })));
+const SfAllocReportManager = lazy(() => import('./pages/SfAllocReports').then(m => ({ default: m.SfAllocReportManager })));
+const SfAllocReportView = lazy(() => import('./pages/SfAllocReports').then(m => ({ default: m.SfAllocReportView })));
 const SfScmReport = lazy(() => import('./pages/SfScmReport'));
 const MisDispVsSale = lazy(() => import('./pages/MisDispVsSale'));
 const MisFestSplit = lazy(() => import('./pages/MisFestSplit'));
@@ -331,6 +333,8 @@ function AppLayout() {
             <Route path='/sf-mis-var-po-pend' element={<ProtectedRoute perm='sfwg_mis_var_po_pend:view'><SfVarPoPend /></ProtectedRoute>} />
             <Route path='/sf-mis-var-po-pend-reports' element={<ProtectedRoute perm='sfwg_mis_var_po_pend_reports:view'><SfVarPoPendReportManager /></ProtectedRoute>} />
             <Route path='/sf-mis-var-po-pend-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_var_po_pend_reports:view'><SfVarPoPendReportView /></ProtectedRoute>} />
+            <Route path='/sf-alloc-reports' element={<ProtectedRoute perm='sfwg_mis_alloc:view'><SfAllocReportManager /></ProtectedRoute>} />
+            <Route path='/sf-alloc-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_alloc:view'><SfAllocReportView /></ProtectedRoute>} />
             {/* SCM REPORT - the seven supply-chain views db-scripts/387 publishes in SILVER
                 (scanning per hours, HU clearance, PRD, inbound in-transit, the Wazirpur dispatch
                 register, V01 stock, picking vs pending). ONE route with the report chosen on the

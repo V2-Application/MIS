@@ -70,6 +70,10 @@ _SIMPLE = [
     ("POST", "/sf-var-po-pend-result", "/sf-var-po-pend/result"),
     ("POST", "/sf-var-po-pend-values", "/sf-var-po-pend/values"),
     ("POST", "/sf-tna-result", "/sf-tna/result"),
+    # Allocation Reports (sf_alloc_report.py) - BRONZE.ARS_ST_GEN_CLR, latest session.
+    ("GET", "/sf-alloc-report-params", "/sf-alloc-report/params"),
+    ("POST", "/sf-alloc-report-result", "/sf-alloc-report/result"),
+    ("POST", "/sf-alloc-report-values", "/sf-alloc-report/values"),
     ("POST", "/sf-tna-values", "/sf-tna/values"),
     ("GET", "/sf-scm-reports", "/sf-scm/reports"),
     ("POST", "/sf-scm-result", "/sf-scm/result"),
@@ -133,7 +137,8 @@ for _p, _e in (("/sf-vert-inv-art-build", "/sf-vert-inv-art/build"), ("/sf-inv-d
 # ── saved-report families: list (?user=), save (body.user), delete (/:id?user=) ──
 for _fam, _e in (("sf-inv-reports", "/sf-inv-report/reports"), ("sf-day-trend-reports", "/sf-day-trend-report/reports"),
                  ("sf-var-po-reports", "/sf-var-po-report/reports"), ("sf-var-po-pend-reports", "/sf-var-po-pend-report/reports"),
-                 ("sf-tna-reports", "/sf-tna-report/reports")):
+                 ("sf-tna-reports", "/sf-tna-report/reports"),
+                 ("sf-alloc-reports", "/sf-alloc-report/reports")):
     def _mk_list(e):
         async def h(request: Request, user: dict = Depends(require_auth)):
             u = _enc(request.query_params.get("user") or _user(user))

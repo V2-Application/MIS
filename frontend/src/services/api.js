@@ -347,6 +347,14 @@ export const exportSfVarPoPend = (d, fmt = 'xlsx') => api.post(`/saleplan/sf-var
 export const listSfVarPoPendReports = (user) => api.get(`/saleplan/sf-var-po-pend-reports?user=${encodeURIComponent(user || '')}`, { timeout: 120000 });
 export const saveSfVarPoPendReport = (d) => api.post('/saleplan/sf-var-po-pend-reports', d, { timeout: 120000 });
 export const deleteSfVarPoPendReport = (id, user) => api.delete(`/saleplan/sf-var-po-pend-reports/${encodeURIComponent(id)}?user=${encodeURIComponent(user || '')}`, { timeout: 120000 });
+// Allocation Reports - saved reports over the ARS allocation run (BRONZE.ARS_ST_GEN_CLR), always the latest session.
+export const getSfAllocReportParams = () => api.get('/saleplan/sf-alloc-report-params', { timeout: 120000 });
+export const getSfAllocReportResult = (d, signal) => api.post('/saleplan/sf-alloc-report-result', d, { signal, timeout: 600000 });
+export const getSfAllocReportValues = (d, signal) => api.post('/saleplan/sf-alloc-report-values', d, { signal, timeout: 300000 });
+export const exportSfAllocReport = (d, fmt = 'xlsx') => api.post(`/saleplan/sf-alloc-report-export?fmt=${fmt}`, d, { responseType: 'blob', timeout: 1800000 });
+export const listSfAllocReports = (user) => api.get(`/saleplan/sf-alloc-reports?user=${encodeURIComponent(user || '')}`, { timeout: 120000 });
+export const saveSfAllocReport = (d) => api.post('/saleplan/sf-alloc-reports', d, { timeout: 120000 });
+export const deleteSfAllocReport = (id, user) => api.delete(`/saleplan/sf-alloc-reports/${encodeURIComponent(id)}?user=${encodeURIComponent(user || '')}`, { timeout: 120000 });
 /* Snowflake MIS > SCM Report - the seven supply-chain views db-scripts/387 publishes in SILVER
    (scanning per hours, HU clearance, PRD, inbound in-transit, the Wazirpur dispatch register, V01
    stock, picking vs pending). ONE set of calls with `report` in the body rather than seven: the
