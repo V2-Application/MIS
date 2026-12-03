@@ -9,6 +9,7 @@ import { pageCan, pageDenyTitle } from '../services/permGate';
 import { ReportListHeader, ReportListEmpty, ReportCard } from '../components/ReportList';
 import { BuilderHeader, BuilderIdentity, BuilderFrame, BuilderCard, BuilderFooter } from '../components/ReportBuilder';
 import { PickList } from './SfMisReports';
+import { currentUsername, isMine } from '../services/api';
 
 /* Snowflake MIS — ALLOCATION REPORTS. Saved reports over the ARS allocation extract
    (BRONZE.ARS_ST_GEN_CLR, ml-engine sf_alloc_report.py), built like the other Report Builders:
@@ -23,7 +24,7 @@ import { PickList } from './SfMisReports';
    colour row - exactly as the Allocation page subtotals them. */
 
 const currentUser = () => {
-  try { return JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; } catch { return 'unknown'; }
+  try { return currentUsername(); } catch { return 'unknown'; }
 };
 const errMsg = (e) => e?.response?.data?.detail || e?.response?.data?.error || e?.message || String(e);
 const nFmt = (v) => (v === null || v === undefined || v === '' ? '–'
@@ -372,7 +373,7 @@ export function SfAllocReportManager() {
               chips={{ title: `Group by · ${(def.group_by || []).length}`, items: def.group_by || [] }}
               facts={[['Measures', (def.measures || []).length], ['Filters', Object.keys(def.filters || {}).length || 'none'],
                       ['Conditions', (def.conditions || []).length || 'none'], ['Run', 'latest ARS session']]}
-              mine={r.createdBy === me} canManage={canManage} denyTitle={pageDenyTitle('manage')}
+              mine={isMine(r.createdBy)} canManage={canManage} denyTitle={pageDenyTitle('manage')}
               view={r.viewName} viewTitle={r.viewName && `Published as ${r.viewName} — reads the latest ARS session on every query. Click to copy`}
               onOpen={() => nav(`/sf-alloc-reports/${r.slug}`)}
               onEdit={() => open(r)} onDuplicate={() => duplicate(r)} onDelete={() => remove(r)} />
@@ -409,7 +410,7 @@ export function SfAllocReportView() {
     <div className="p-4 md:p-6 space-y-4">
       <BuilderHeader listLabel="Allocation Reports" onBack={() => nav('/sf-alloc-reports')} crumb={rep.name}
         title={rep.name} icon={Truck} subtitle={rep.description || `Latest ARS run · published as ${rep.viewName}`}>
-        {rep.createdBy === me && (
+        {isMine(rep.createdBy) && (
           <button type="button" onClick={() => nav('/sf-alloc-reports', { state: { edit: rep.slug } })}
             className="inline-flex items-center gap-1 rounded-lg border border-gray-300 dark:border-gray-600 px-3 py-1.5 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-gray-800"
             title="Edit it from the Allocation Reports list">

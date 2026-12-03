@@ -31,6 +31,7 @@ import RailHeader from './shell/RailHeader';
 import Tooltip from './hud/Tooltip';
 import { navClick } from './shell/shellSound';
 import { openCommandPalette } from './CommandPalette';
+import { currentUsername } from '../services/api';
 
 // ── Recursive visibility check ───────────────────────────────
 // Returns true only if this item (or any descendant) is accessible
@@ -56,7 +57,7 @@ function useMisReports(hasPermission) {
     if (!hasPermission('sfwg_mis_reports:view')) return;
     let alive = true;
     let me = 'unknown';
-    try { me = JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; } catch { /* default */ }
+    try { me = currentUsername(); } catch { /* default */ }
     listSfMisReports(me)
       .then(({ data }) => {
         if (!alive) return;
@@ -83,7 +84,7 @@ function useInvReports(hasPermission) {
     if (!hasPermission('sfwg_mis_inv_reports:view')) return;
     let alive = true;
     let me = 'unknown';
-    try { me = JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; } catch { /* default */ }
+    try { me = currentUsername(); } catch { /* default */ }
     listSfInvReports(me)
       .then(({ data }) => {
         if (!alive) return;
@@ -105,7 +106,7 @@ function useDayTrendReports(hasPermission) {
     if (!hasPermission('sfwg_mis_day_trend_reports:view')) return;
     let alive = true;
     let me = 'unknown';
-    try { me = JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; } catch { /* default */ }
+    try { me = currentUsername(); } catch { /* default */ }
     listSfDayTrendReports(me)
       .then(({ data }) => {
         if (!alive) return;
@@ -127,7 +128,7 @@ function useTnaReports(hasPermission) {
     if (!hasPermission('sfwg_mis_tna_reports:view')) return;
     let alive = true;
     let me = 'unknown';
-    try { me = JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; } catch { /* default */ }
+    try { me = currentUsername(); } catch { /* default */ }
     listSfTnaReports(me)
       .then(({ data }) => {
         if (!alive) return;
@@ -149,7 +150,7 @@ function useVarPoReports(hasPermission) {
     if (!hasPermission('sfwg_mis_var_po_reports:view')) return;
     let alive = true;
     let me = 'unknown';
-    try { me = JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; } catch { /* default */ }
+    try { me = currentUsername(); } catch { /* default */ }
     listSfVarPoReports(me)
       .then(({ data }) => {
         if (!alive) return;
@@ -171,7 +172,7 @@ function useVarPoPendReports(hasPermission) {
     if (!hasPermission('sfwg_mis_var_po_pend_reports:view')) return;
     let alive = true;
     let me = 'unknown';
-    try { me = JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; } catch { /* default */ }
+    try { me = currentUsername(); } catch { /* default */ }
     listSfVarPoPendReports(me)
       .then(({ data }) => {
         if (!alive) return;
@@ -193,7 +194,7 @@ function useAllocReports(hasPermission) {
     if (!hasPermission('sfwg_mis_alloc:view')) return;
     let alive = true;
     let me = 'unknown';
-    try { me = JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; } catch { /* default */ }
+    try { me = currentUsername(); } catch { /* default */ }
     listSfAllocReports(me)
       .then(({ data }) => {
         if (!alive) return;

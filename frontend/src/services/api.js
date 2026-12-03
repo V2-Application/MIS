@@ -7,6 +7,21 @@ const api = axios.create({ baseURL: '/api', withCredentials: true });
 let _accessToken = null;
 export function setApiToken(token) { _accessToken = token; }
 
+/** The signed-in username, read from the access token itself (the server signed it, so it is the
+ *  same name the server records as a report's owner). Pages used to read localStorage 'user',
+ *  which nothing writes - so every saved report said "unknown" (security review 03-Dec-2026). */
+export function currentUsername() {
+  try {
+    const b64 = String(_accessToken || '').split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(b64.padEnd(Math.ceil(b64.length / 4) * 4, '=')))?.username || 'unknown';
+  } catch { return 'unknown'; }
+}
+
+/** Reports saved before 03-Dec-2026 all carry this owner; anyone who may manage reports may edit them. */
+export const LEGACY_OWNER = 'unknown';
+/** A saved report this user may edit or delete: their own, or a legacy "unknown" one. */
+export const isMine = (createdBy) => createdBy === LEGACY_OWNER || createdBy === currentUsername();
+
 /* ── THE TOKEN HAS TO SURVIVE A DEV-SERVER MODULE SWAP ───────────────────────
    `_accessToken` lives in module scope and nowhere else. That is deliberate — it
    keeps the token out of localStorage and sessionStorage, where an XSS could

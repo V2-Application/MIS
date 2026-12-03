@@ -1378,7 +1378,10 @@ def notify_failure(*, scheduleId, runId, label, viewKind, trigger, user=None, or
             log.warning("[dump-sched] %s: FAILED and no creator/owner email on file — mailing the CC list only", label)
         cc = [a for a in FAIL_MAIL_CC if not to or a.lower() != js_str(to["email"]).lower()]
         to_addr = to["email"] if to else (cc.pop(0) if cc else None)
-        app_base = f"http://{origin}" if truthy(origin) else re.sub(r"/+$", "", js_str(os.getenv("APP_URL") or ""))
+        # APP_URL first: `origin` is the request's X-Forwarded-Host / Host, which the browser controls,
+        # so it could point the mailed link at another site (VAPT 03-Dec-2026).
+        env_base = re.sub(r"/+$", "", js_str(os.getenv("APP_URL") or ""))
+        app_base = env_base or (f"http://{origin}" if truthy(origin) else "")
         link = f"{app_base}/sf-dump-scheduler" if app_base else ""
         html = failure_mail_html(to=to, label=label, view_kind=viewKind, trigger=trigger, user=user,
                                  run_id=runId, why=why, link=link, when=locale_en_in(now_ms()))

@@ -913,7 +913,10 @@ async def upload(request: Request, user: dict = Depends(require_permission(PERM)
     f = form.get("file")
     if not isinstance(f, _UF):
         return JsJSONResponse({"error": 'No file uploaded (field name must be "file")'}, status_code=400)
-    buf = await f.read()
+    _cap = 50 * 1024 * 1024                     # a store master is a few hundred KB; never read more than this
+    buf = await f.read(_cap + 1)
+    if len(buf) > _cap:
+        return JsJSONResponse({"error": "File too large (50 MB max)"}, status_code=413)
     file_name = f.filename
     user_name = user.get("username") or None
     started = time.time()

@@ -29,7 +29,10 @@ def _rf(req: Request) -> str:
 
 
 def _user(user) -> str:
-    return user.get("username") or ""
+    """The OWNER of anything saved through this proxy: always the signed-in user from the token.
+    A `user` the browser sends (?user= / body.user) is ignored (security review 03-Dec-2026): it
+    let anyone list, overwrite or delete another person's saved reports by naming them."""
+    return user.get("username") or "unknown"
 
 
 def _int_clamp(v, default, lo, hi):
@@ -94,18 +97,28 @@ _SIMPLE = [
 ]
 
 
-def _simple(method, engine_path):
+# Pass-throughs that WRITE production data (DELETE + INSERT of day-wise facts, a PO reload) need a
+# permission, not just a sign-in (VAPT 03-Dec-2026). The rest of _SIMPLE are reads.
+_SIMPLE_PERM = {
+    "/sf-var-po-load": "sfwg_mis_var_po:sync",
+    "/sf-var-kpi-load": "sfwg_mis_var_kpi:manage",
+    "/sf-var-kpi-store-load": "sfwg_mis_var_kpi:manage",
+}
+
+
+def _simple(method, engine_path, perm=None):
+    guard = require_permission(perm) if perm else require_auth
     if method == "GET":
-        async def h(user: dict = Depends(require_auth)):
+        async def h(user: dict = Depends(guard)):
             return await proxy(engine_path)
     else:
-        async def h(request: Request, user: dict = Depends(require_auth)):
+        async def h(request: Request, user: dict = Depends(guard)):
             return await proxy(engine_path, method, await _body(request))
     return h
 
 
 for _m, _p, _e in _SIMPLE:
-    router.add_api_route(_p, _simple(_m, _e), methods=[_m])
+    router.add_api_route(_p, _simple(_m, _e, _SIMPLE_PERM.get(_p)), methods=[_m])
 
 # ── refresh flag only: ?refresh=1|true -> refresh=1 ───────────────────────────
 for _p, _e in (("/sf-prod-master-params", "/sf-prod-master/params"), ("/sf-var-po-params", "/sf-var-po/params"),
@@ -135,31 +148,36 @@ for _p, _e in (("/sf-vert-inv-art-build", "/sf-vert-inv-art/build"), ("/sf-inv-d
     router.add_api_route(_p, _mk(_e), methods=["POST"])
 
 # ── saved-report families: list (?user=), save (body.user), delete (/:id?user=) ──
+_FAMILY_MANAGE = {   # saving or deleting a saved report needs the family's :manage (VAPT 03-Dec-2026)
+    "sf-inv-reports": "sfwg_mis_inv_reports:manage", "sf-day-trend-reports": "sfwg_mis_day_trend_reports:manage",
+    "sf-var-po-reports": "sfwg_mis_var_po_reports:manage",
+    "sf-var-po-pend-reports": "sfwg_mis_var_po_pend_reports:manage",
+    "sf-tna-reports": "sfwg_mis_tna_reports:manage", "sf-alloc-reports": "sfwg_mis_alloc:manage",
+}
 for _fam, _e in (("sf-inv-reports", "/sf-inv-report/reports"), ("sf-day-trend-reports", "/sf-day-trend-report/reports"),
                  ("sf-var-po-reports", "/sf-var-po-report/reports"), ("sf-var-po-pend-reports", "/sf-var-po-pend-report/reports"),
                  ("sf-tna-reports", "/sf-tna-report/reports"),
                  ("sf-alloc-reports", "/sf-alloc-report/reports")):
     def _mk_list(e):
         async def h(request: Request, user: dict = Depends(require_auth)):
-            u = _enc(request.query_params.get("user") or _user(user))
-            return await proxy(f"{e}?user={u}")
+            return await proxy(f"{e}?user={_enc(_user(user))}")
         return h
 
-    def _mk_save(e):
-        async def h(request: Request, user: dict = Depends(require_auth)):
+    def _mk_save(e, guard):
+        async def h(request: Request, user: dict = Depends(guard)):
             b = await _body(request)
             b = b if isinstance(b, dict) else {}
-            return await proxy(e, "POST", {**b, "user": b.get("user") or user.get("username")})
+            return await proxy(e, "POST", {**b, "user": _user(user)})
         return h
 
-    def _mk_del(e):
-        async def h(id: str, request: Request, user: dict = Depends(require_auth)):
-            u = _enc(request.query_params.get("user") or _user(user))
-            return await proxy(f"{e}/{_enc(id)}?user={u}", "DELETE")
+    def _mk_del(e, guard):
+        async def h(id: str, request: Request, user: dict = Depends(guard)):
+            return await proxy(f"{e}/{_enc(id)}?user={_enc(_user(user))}", "DELETE")
         return h
     router.add_api_route(f"/{_fam}", _mk_list(_e), methods=["GET"])
-    router.add_api_route(f"/{_fam}", _mk_save(_e), methods=["POST"])
-    router.add_api_route(f"/{_fam}/{{id}}", _mk_del(_e), methods=["DELETE"])
+    _guard = require_permission(_FAMILY_MANAGE[_fam])
+    router.add_api_route(f"/{_fam}", _mk_save(_e, _guard), methods=["POST"])
+    router.add_api_route(f"/{_fam}/{{id}}", _mk_del(_e, _guard), methods=["DELETE"])
 
 
 # ── SCM ───────────────────────────────────────────────────────────────────────
@@ -254,12 +272,12 @@ async def mon_health(request: Request, user: dict = Depends(require_auth)):
 
 
 @router.post("/sf-mis-monitor-cache-clear")
-async def mon_cache_clear(user: dict = Depends(require_auth)):
+async def mon_cache_clear(user: dict = Depends(require_permission("sfwg_mis_monitor:manage"))):
     return await proxy("/sf-mis-monitor/cache/clear", "POST", {})
 
 
 @router.post("/sf-mis-monitor-load-gap")
-async def mon_load_gap(request: Request, user: dict = Depends(require_auth)):
+async def mon_load_gap(request: Request, user: dict = Depends(require_permission("sfwg_mis_monitor:manage"))):
     b = await _body(request)
     b = b if isinstance(b, dict) else {}
     stores = b.get("stores")
@@ -271,7 +289,7 @@ async def mon_load_gap(request: Request, user: dict = Depends(require_auth)):
 
 
 @router.post("/sf-mis-lineage-drop-orphans")
-async def lineage_drop(user: dict = Depends(require_auth)):
+async def lineage_drop(user: dict = Depends(require_permission("sfwg_mis_monitor:manage"))):
     return await proxy("/sf-mis-lineage/drop-orphans", "POST", {})
 
 
@@ -283,22 +301,21 @@ async def var_kpi_params(request: Request, user: dict = Depends(require_auth)):
 # ── MIS report builder: saved definitions ─────────────────────────────────────
 @router.get("/sf-mis-reports")
 async def mis_reports(request: Request, user: dict = Depends(require_auth)):
-    u = request.query_params.get("user")
-    return await proxy(f"/sf-mis-report/reports{'?user=' + _enc(u) if u else ''}")
+    return await proxy(f"/sf-mis-report/reports?user={_enc(_user(user))}")
 
 
 @router.post("/sf-mis-reports")
-async def mis_reports_save(request: Request, user: dict = Depends(require_auth)):
+async def mis_reports_save(request: Request, user: dict = Depends(require_permission("sfwg_mis_reports:manage"))):
     b = await _body(request)
-    if str((b or {}).get("slug") or "").lower() == BIN_SLUG if isinstance(b, dict) else False:
+    b = b if isinstance(b, dict) else {}
+    if str(b.get("slug") or "").lower() == BIN_SLUG:
         raise ApiError(400, f'"{BIN_SLUG}" is reserved by the Bin Wise page — pick another URL.')
-    return await proxy("/sf-mis-report/reports", "POST", b)
+    return await proxy("/sf-mis-report/reports", "POST", {**b, "user": _user(user)})
 
 
 @router.delete("/sf-mis-reports/{id}")
-async def mis_reports_delete(id: str, request: Request, user: dict = Depends(require_auth)):
-    u = request.query_params.get("user")
-    return await proxy(f"/sf-mis-report/reports/{_enc(id)}{'?user=' + _enc(u) if u else ''}", "DELETE")
+async def mis_reports_delete(id: str, request: Request, user: dict = Depends(require_permission("sfwg_mis_reports:manage"))):
+    return await proxy(f"/sf-mis-report/reports/{_enc(id)}?user={_enc(_user(user))}", "DELETE")
 
 
 @router.get("/sf-mis-majcat-month-data")

@@ -1,7 +1,7 @@
 """WHERE THIS APP IS SERVED FROM - port of mis-service/src/config/appOrigins.js.
 
 One rule shared by CORS and the mailed password-reset link: any host under a COMPANY DOMAIN
-(COMPANY_DOMAINS, default v2retail.net,v2retail.com - a suffix list matched on the dot boundary)
+(COMPANY_DOMAINS, default v2retail.net - a suffix list matched on the dot boundary)
 is ours over https; private/LAN addresses are ours on any scheme. A reset link is stricter: a
 private origin must be THIS machine, so a forged origin naming another LAN host (an attacker's
 laptop) cannot get a victim mailed a link to it (VAPT, 30-Nov-2026).
@@ -11,7 +11,7 @@ import re
 import socket
 from urllib.parse import urlsplit
 
-DEFAULT_COMPANY_DOMAINS = "v2retail.net,v2retail.com"
+DEFAULT_COMPANY_DOMAINS = "v2retail.net"   # MIS is served at v2pulse.v2retail.net (forecasthub .com removed 03-Dec-2026)
 
 
 def company_domains() -> list[str]:

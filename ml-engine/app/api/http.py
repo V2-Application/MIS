@@ -47,7 +47,23 @@ def install(app) -> None:
         return await request_validation_exception_handler(request, exc)
 
 
+def real_client_ip(peer: str | None, xff: str | None) -> str:
+    """The real client, from the TCP peer and X-Forwarded-For.
+
+    Proxies APPEND to X-Forwarded-For, so its FIRST entry is whatever the browser sent and can be
+    forged (VAPT 03-Dec-2026: a forged first entry dodged the per-IP rate limits and wrote a fake IP
+    into the audit log). Walk it from the RIGHT instead, skipping only hops on this machine (vite
+    preview, cloudflared): the first other address is the one our own proxy saw connect.
+    X-Forwarded-For counts only when the peer itself is on this machine."""
+    from ..local_only import is_local_client
+    peer = (peer or "").strip()
+    if not xff or not is_local_client(peer):
+        return peer[:45]
+    for hop in reversed([h.strip() for h in xff.split(",") if h.strip()]):
+        if not is_local_client(hop):
+            return hop[:45]
+    return peer[:45]
+
+
 def client_ip(request: Request) -> str:
-    """The real client: mis-service forwards X-Forwarded-For (it trusts loopback only)."""
-    xff = request.headers.get("x-forwarded-for") or ""
-    return (xff.split(",")[0].strip() or (request.client.host if request.client else "")) [:45]
+    return real_client_ip(request.client.host if request.client else "", request.headers.get("x-forwarded-for"))

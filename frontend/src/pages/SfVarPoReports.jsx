@@ -6,6 +6,7 @@ import { listSfVarPoReports, saveSfVarPoReport, deleteSfVarPoReport } from '../s
 import { pageCan, pageDenyTitle } from '../services/permGate';
 import { ReportListHeader, ReportListEmpty, ReportCard } from '../components/ReportList';
 import SfVarPo from './SfVarPo';
+import { currentUsername, isMine } from '../services/api';
 
 /* Snowflake MIS — PO VARIANT REPORTS. The saved-report card list over the PO Variant Article page,
    on its own definitions (BRONZE.MIS_VAR_PO_REPORT_DEF, ml-engine sf_var_po_report.py) - PO is its
@@ -18,7 +19,7 @@ import SfVarPo from './SfVarPo';
 
 const currentUser = () => {
   try {
-    return JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown';
+    return currentUsername();
   } catch { return 'unknown'; }
 };
 
@@ -120,7 +121,7 @@ export function SfVarPoReportManager() {
                       ['Dates', WINDOW_TEXT(def.window)],
                       ['Filters', nf || 'none'], ['Conditions', nc || 'none'],
                       ...(def.search ? [['Search', `“${def.search}”`]] : [])]}
-              mine={r.createdBy === me} canManage={canManage} denyTitle={pageDenyTitle('manage')}
+              mine={isMine(r.createdBy)} canManage={canManage} denyTitle={pageDenyTitle('manage')}
               view={r.viewName}
               viewTitle={r.viewName && `Published as ${r.viewName} — dates as at its last publish (rewritten daily). Click to copy`}
               onOpen={() => nav(`/sf-mis-var-po-reports/${r.slug}`)}

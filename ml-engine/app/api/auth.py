@@ -30,9 +30,9 @@ from .common import parallel
 from .env import JWT_SECRET
 from .http import ApiError, client_ip
 from .jsjson import JsJSONResponse, iso_z
-from .origins import is_reset_link_origin, normalize_origin
+from .origins import normalize_origin
 from .security import require_auth
-from .sessiontrack import APP_UA_MARK, mode_of, sid_of_hash
+from .sessiontrack import APP_UA_MARK, end_user_sessions, mode_of, sid_of_hash
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -345,12 +345,30 @@ def change_password(request: Request, body: Any = Body(None), user: dict = Depen
     db.exec_(f"""UPDATE {T['USERS']} SET password_hash = @hash, must_change_password = FALSE,
                         updated_at = CURRENT_TIMESTAMP() WHERE id = @id""",
              {"id": user.get("id"), "hash": hash_password(new_pw)})
+    # Whoever else holds this account (a stolen cookie, an old device) is signed out; this session stays.
+    try:
+        end_user_sessions(user.get("id"), actor=user, ip=client_ip(request), reason="password changed",
+                          keep_sid=user.get("sid"))
+    except Exception:  # noqa: BLE001 - the password IS changed; a failed sign-out must not say otherwise
+        log.exception("[change-password] could not end the other sessions")
     audit(user_id=user.get("id"), username=user.get("username"), action="CHANGE_PASSWORD",
           ip=client_ip(request), status="success")
     return JsJSONResponse({"message": "Password changed successfully"})
 
 
 # ── POST /forgot-password ────────────────────────────────────────────────────
+# ONE reply whatever happened (security review 03-Dec-2026): "not registered", "disabled", "no email on
+# file" and the masked address told anyone which usernames and emails exist - and with 5 wrong
+# passwords per account that was a list to lock everyone out with. Why no mail went out is in the
+# audit log (FORGOT_PASSWORD, status failed). A failed token write or SMTP error still answers an error.
+FORGOT_REPLY = ("If that username or email belongs to an active account with an email address on file, "
+                "a password reset link has been sent to it. The link expires in 1 hour.")
+
+
+def _forgot_reply():
+    return JsJSONResponse({"message": FORGOT_REPLY})
+
+
 def _trusted_reset_hosts() -> set[str]:
     out = set()
     for v in [*(os.getenv("APP_URL_ALLOWED_HOSTS") or "").split(","),
@@ -362,20 +380,26 @@ def _trusted_reset_hosts() -> set[str]:
 
 
 def resolve_app_origin(request: Request, body: dict) -> str:
+    """The base of the mailed reset link. The page's own origin is used only when its host is
+    CONFIGURED (APP_URL / ALLOWED_ORIGINS / APP_URL_ALLOWED_HOSTS); otherwise APP_URL.
+
+    VAPT 03-Dec-2026: any https://*.company-domain origin from the request body used to be accepted,
+    so anyone could have a real reset email sent to a victim whose link carried the token to a
+    company subdomain the attacker controls (or one that logs URLs)."""
     trusted = _trusted_reset_hosts()
     for c in (body.get("origin"), request.headers.get("origin"), request.headers.get("referer")):
         n = normalize_origin(c)
         if not n:
             continue
-        if is_reset_link_origin(n["origin"]) or n["hostname"] in trusted:
+        if n["hostname"] in trusted:
             return n["origin"]
-        log.warning('[forgot-password] ignoring untrusted origin "%s" - it is not under a company domain '
-                    '(COMPANY_DOMAINS); add "%s" to APP_URL_ALLOWED_HOSTS to allow it anyway', n["origin"], n["hostname"])
+        log.warning('[forgot-password] ignoring origin "%s" for the reset link - add "%s" to '
+                    'APP_URL_ALLOWED_HOSTS to allow it', n["origin"], n["hostname"])
     env = normalize_origin(os.getenv("APP_URL"))
     if env:
         return env["origin"]
     via = normalize_origin(f"{request.url.scheme or 'http'}://{request.headers.get('host') or ''}")
-    if via and (is_reset_link_origin(via["origin"]) or via["hostname"] in trusted):
+    if via and via["hostname"] in trusted:
         return via["origin"]
     return "http://localhost:5174"
 
@@ -474,16 +498,15 @@ def forgot_password(request: Request, body: Any = Body(None)):
 
     if not user:
         audit(username=ident[:50], action="FORGOT_PASSWORD", ip=ip, status="failed", details="no such account — no email sent")
-        raise ApiError(404, "This email address is not registered. No reset email was sent." if looks_email
-                       else "No account found with that username. No reset email was sent.")
+        return _forgot_reply()
     if not user["is_active"]:
         audit(user_id=user["id"], username=user["username"], action="FORGOT_PASSWORD", ip=ip, status="failed",
               details="account inactive — no email sent")
-        raise ApiError(403, "This account is disabled. Contact your administrator.")
+        return _forgot_reply()
     if not user["email"]:
         audit(user_id=user["id"], username=user["username"], action="FORGOT_PASSWORD", ip=ip, status="failed",
               details="no email on file — no email sent")
-        raise ApiError(400, "No email address is registered for this account. Contact your administrator.")
+        return _forgot_reply()
 
     raw = secrets.token_hex(32)
     try:
@@ -495,7 +518,7 @@ def forgot_password(request: Request, body: Any = Body(None)):
                      {"uid": user["id"], "hash": _sha256(raw), "ip": ip[:45] or None}, conn=tx)
     except Exception as e:  # noqa: BLE001
         log.exception("[forgot-password] token write failed")
-        raise ApiError(503, f"Could not store the reset token - please try again. ({e})")
+        raise ApiError(503, "Could not store the reset token - please try again.")
 
     app_url = resolve_app_origin(request, b)
     link = f"{app_url}/reset-password?token={raw}"
@@ -504,12 +527,10 @@ def forgot_password(request: Request, body: Any = Body(None)):
                   _reset_html(user["full_name"] or user["username"], link))
     except Exception as e:  # noqa: BLE001
         log.exception("[forgot-password] SMTP error")
-        raise ApiError(500, f"Failed to send reset email: {e}")
+        raise ApiError(500, "The reset email could not be sent - please try again, or contact your administrator.")
     audit(user_id=user["id"], username=user["username"], action="FORGOT_PASSWORD", ip=ip, status="success",
           details=f"link origin {app_url}")
-    masked = mask_email(user["email"])
-    return JsJSONResponse({"message": f"A password reset link has been sent to {masked}. It expires in 1 hour.",
-                           "email": masked})
+    return _forgot_reply()
 
 
 # ── POST /reset-password ─────────────────────────────────────────────────────
@@ -529,6 +550,11 @@ def reset_password(request: Request, body: Any = Body(None)):
     if not rec or not rec["is_active"]:
         raise ApiError(400, "This reset link is invalid or has expired. Please request a new one.")
     new_hash = hash_password(new_pw)
+    # Refresh rows AND live access tokens (the in-transaction UPDATE below alone left them working 8 h).
+    try:
+        end_user_sessions(rec["user_id"], ip=client_ip(request), reason="password reset by email link")
+    except Exception:  # noqa: BLE001
+        log.exception("[reset-password] could not end the sessions")
     with db.transaction() as tx:
         db.exec_(f"""UPDATE {T['USERS']} SET password_hash = @hash, must_change_password = FALSE,
                             failed_attempts = 0, locked_until = NULL, updated_at = CURRENT_TIMESTAMP()

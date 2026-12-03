@@ -24,7 +24,14 @@ from .errtext import explain_error
 from .http import ApiError
 from .jscompat import UNDEF, js_str, to_number, trim, truthy, slice_
 from .jsjson import JsJSONResponse, JsRouter
-from .security import require_auth
+from .security import require_auth, require_permission
+
+# Writes need more than a sign-in (VAPT 03-Dec-2026): a dump-now writes files to the shared report
+# folders, cancel stops everyone's running dumps, a template upload changes the workbook every user
+# and every scheduled dump gets.
+_can_dump = require_permission("dump_sched:sync")
+_can_mis_tpl = require_permission("sfwg_mis_reports:manage")
+_can_inv_tpl = require_permission("sfwg_mis_inv_reports:manage")
 
 router = JsRouter()
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -81,7 +88,7 @@ def dump_status(job_id: str, user: dict = Depends(require_auth)):
 
 
 @router.post("/sf-gandola-report-dump/cancel")
-async def dump_cancel(request: Request, user: dict = Depends(require_auth)):
+async def dump_cancel(request: Request, user: dict = Depends(_can_dump)):
     b = await _body(request)
     job_id = trim(D._s(_g(b, "jobId")))
     if job_id:
@@ -172,7 +179,7 @@ def _undef_free(d):
 
 
 @router.post("/sf-bin-dump-now")
-async def bin_dump_now(request: Request, user: dict = Depends(require_auth)):
+async def bin_dump_now(request: Request, user: dict = Depends(_can_dump)):
     b = await _body(request)
     return _start(D.start_bin, _undef_free({
         "date": _g(b, "date"), "base": _g(b, "base"), "levels": _g(b, "levels"),
@@ -181,7 +188,7 @@ async def bin_dump_now(request: Request, user: dict = Depends(require_auth)):
 
 
 @router.post("/sf-day-trend-dump-now")
-async def day_trend_dump_now(request: Request, user: dict = Depends(require_auth)):
+async def day_trend_dump_now(request: Request, user: dict = Depends(_can_dump)):
     b = await _body(request)
     return _start(D.start_day_trend, _undef_free({
         "base": _g(b, "base"), "days": _g(b, "days"), "groupBy": _g(b, "group_by"),
@@ -190,7 +197,7 @@ async def day_trend_dump_now(request: Request, user: dict = Depends(require_auth
 
 
 @router.post("/sf-tna-dump-now")
-async def tna_dump_now(request: Request, user: dict = Depends(require_auth)):
+async def tna_dump_now(request: Request, user: dict = Depends(_can_dump)):
     b = await _body(request)
     return _start(D.start_tna, _undef_free({
         "base": _g(b, "base"), "groupBy": _g(b, "group_by"), "measures": _g(b, "measures"),
@@ -199,7 +206,7 @@ async def tna_dump_now(request: Request, user: dict = Depends(require_auth)):
 
 
 @router.post("/sf-scm-dump-now")
-async def scm_dump_now(request: Request, user: dict = Depends(require_auth)):
+async def scm_dump_now(request: Request, user: dict = Depends(_can_dump)):
     b = await _body(request)
     return _start(D.start_scm, _undef_free({
         "report": _g(b, "report"), "base": _g(b, "base"), "columns": _g(b, "columns"),
@@ -208,14 +215,14 @@ async def scm_dump_now(request: Request, user: dict = Depends(require_auth)):
 
 
 @router.post("/sf-alloc-gap-dump-now")
-async def alloc_gap_dump_now(request: Request, user: dict = Depends(require_auth)):
+async def alloc_gap_dump_now(request: Request, user: dict = Depends(_can_dump)):
     b = await _body(request)
     return _start(D.start_alloc_gap, _undef_free({
         "base": _g(b, "base"), "reports": _g(b, "reports"), "session": _g(b, "session")}))
 
 
 @router.post("/sf-inv-dump-now")
-async def inv_dump_now(request: Request, user: dict = Depends(require_auth)):
+async def inv_dump_now(request: Request, user: dict = Depends(_can_dump)):
     b = await _body(request)
     if not D.slug_ok(_g(b, "slug")):
         raise ApiError(400, "bad report URL")
@@ -231,7 +238,7 @@ async def inv_dump_now(request: Request, user: dict = Depends(require_auth)):
 
 
 @router.post("/sf-mis-dump-now")
-async def mis_dump_now(request: Request, user: dict = Depends(require_auth)):
+async def mis_dump_now(request: Request, user: dict = Depends(_can_dump)):
     b = await _body(request)
     if not D.slug_ok(_g(b, "slug")):
         raise ApiError(400, "bad report URL")
@@ -285,7 +292,7 @@ async def _read_upload(request: Request, slug: str):
     f = form.get("file") if hasattr(form, "get") else None
     if f is None or isinstance(f, str):
         raise ApiError(400, "No file uploaded")
-    data = await f.read()
+    data = await f.read(UPLOAD_MAX + 1)          # never more than the cap into memory
     if len(data) > UPLOAD_MAX:
         return None, None, None, JsJSONResponse({"error": "File too large", "detail": "File too large"}, status_code=500)
     try:
@@ -306,7 +313,7 @@ def _num_field(form, key, dflt):
 
 @router.post("/sf-mis-template/{slug}")
 @node_errors
-async def mis_template_upload(slug: str, request: Request, user: dict = Depends(require_auth)):
+async def mis_template_upload(slug: str, request: Request, user: dict = Depends(_can_mis_tpl)):
     form, f, data, ws = await _read_upload(request, slug)
     if form is None:
         return ws
@@ -368,7 +375,7 @@ async def mis_template_upload(slug: str, request: Request, user: dict = Depends(
 
 @router.post("/sf-inv-template/{slug}")
 @node_errors
-async def inv_template_upload(slug: str, request: Request, user: dict = Depends(require_auth)):
+async def inv_template_upload(slug: str, request: Request, user: dict = Depends(_can_inv_tpl)):
     form, f, data, ws = await _read_upload(request, slug)
     if form is None:
         return ws

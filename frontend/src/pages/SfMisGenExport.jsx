@@ -9,9 +9,10 @@ import React, { useEffect, useState } from 'react';
 import { Loader2, Upload, X, Download, Database, FileUp } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { exportSfMisGenArts, listSfMisReports } from '../services/api';
+import { currentUsername } from '../services/api';
 
 const currentUser = () => {
-  try { return JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; }
+  try { return currentUsername(); }
   catch { return 'unknown'; }
 };
 

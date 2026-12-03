@@ -75,6 +75,88 @@ def _me(user: dict):
     return {"user_id": user.get("id"), "username": user.get("username")}
 
 
+# ── Grant ceiling (VAPT 03-Dec-2026) ──────────────────────────────────────────
+# admin:manage used to be unlimited: any holder could give themselves SUPER_ADMIN or the PST_PROXY
+# service role, take over a SUPER_ADMIN by changing its email or password, or build a role with
+# permissions they never had. Now an admin can grant only what they hold, and only a SUPER_ADMIN
+# can grant SUPER_ADMIN or change a SUPER_ADMIN's account.
+SA_ROLE, PROXY_ROLE = "SUPER_ADMIN", "PST_PROXY"
+
+
+def _is_sa(user: dict) -> bool:
+    return SA_ROLE in (user.get("roles") or [])
+
+
+def _in(ids: list[int]) -> str:
+    return ",".join(str(int(i)) for i in ids) or "NULL"
+
+
+def _perms_of_ids(pids: list[int]) -> set[str]:
+    if not pids:
+        return set()
+    return {r["p"] for r in db.rows(f"SELECT module || ':' || action AS p FROM {T['PERMISSIONS']} "
+                                     f"WHERE id IN ({_in(pids)})")}
+
+
+def _check_perm_ceiling(user: dict, names: set[str]) -> None:
+    if _is_sa(user):
+        return
+    missing = sorted(set(names) - set(user.get("permissions") or []))
+    if missing:
+        raise ApiError(403, {"error": "You can only grant permissions you hold yourself.", "missing": missing[:25]})
+
+
+def _role_ids_of(uid: int) -> set[int]:
+    return {int(r["role_id"]) for r in db.rows(f"SELECT role_id FROM {T['USER_ROLES']} WHERE user_id = @id", {"id": uid})}
+
+
+def _is_sa_user(uid: int) -> bool:
+    return bool(db.one(f"""SELECT 1 AS x FROM {T['USER_ROLES']} ur JOIN {T['ROLES']} r ON r.id = ur.role_id
+                            WHERE ur.user_id = @id AND r.name = '{SA_ROLE}'""", {"id": uid}))
+
+
+def _guard_target(user: dict, uid: int) -> None:
+    if not _is_sa(user) and _is_sa_user(uid):
+        raise ApiError(403, "Only a SUPER_ADMIN can change a SUPER_ADMIN account.")
+
+
+def _check_role_grant(user: dict, target_id: int | None, new_ids: list[int]) -> None:
+    """Refuse roles the caller may not hand out. Only ADDED roles are checked, so saving a user
+    whose roles are unchanged (the PST service login included) keeps working."""
+    current = _role_ids_of(target_id) if target_id is not None else set()
+    added = [r for r in new_ids if r not in current]
+    if not added:
+        return
+    if target_id is not None and target_id == user.get("id") and not _is_sa(user):
+        raise ApiError(403, "You cannot add roles to your own account - ask another administrator.")
+    roles = db.rows(f"""SELECT r.name, p.module || ':' || p.action AS p FROM {T['ROLES']} r
+                          LEFT JOIN {T['ROLE_PERMS']} rp ON rp.role_id = r.id
+                          LEFT JOIN {T['PERMISSIONS']} p ON p.id = rp.permission_id
+                         WHERE r.id IN ({_in(added)})""")
+    names = {r["name"] for r in roles}
+    if PROXY_ROLE in names:
+        raise ApiError(400, f"{PROXY_ROLE} is the PST service login's role and cannot be assigned here.")
+    if SA_ROLE in names and not _is_sa(user):
+        raise ApiError(403, f"Only a SUPER_ADMIN can grant {SA_ROLE}.")
+    _check_perm_ceiling(user, {r["p"] for r in roles if r["p"]})
+
+
+def _active_sa_count(excluding: int | None = None) -> int:
+    r = db.one(f"""SELECT COUNT(DISTINCT u.id) AS cnt FROM {T['USER_ROLES']} ur
+                     JOIN {T['ROLES']} r ON ur.role_id = r.id JOIN {T['USERS']} u ON ur.user_id = u.id
+                    WHERE r.name = '{SA_ROLE}' AND u.is_active = TRUE AND u.id <> @x""",
+               {"x": -1 if excluding is None else excluding})
+    return int(r["cnt"]) if r else 0
+
+
+def _end_sessions(uid: int, user: dict, request: Request, reason: str) -> None:
+    try:
+        sessiontrack.end_user_sessions(uid, actor=user, ip=client_ip(request), reason=reason)
+    except Exception:  # noqa: BLE001 - the change is made; say so, and log the failed sign-out
+        import logging
+        logging.getLogger(__name__).exception("[admin] could not end the sessions of user %s", uid)
+
+
 # ════════════════════════════ USERS ════════════════════════════
 @router.get("/users")
 def list_users(user: dict = Depends(can_view)):
@@ -144,6 +226,7 @@ def delete_user(uid: str, request: Request, user: dict = Depends(can_manage)):
     target = db.one(f"SELECT username FROM {T['USERS']} WHERE id = @id", {"id": i})
     if not target:
         raise ApiError(404, "User not found")
+    _guard_target(user, i)
     sa = db.one(f"""
       SELECT
         (SELECT COUNT(*) FROM {T['USER_ROLES']} ur JOIN {T['ROLES']} r ON r.id = ur.role_id
@@ -153,6 +236,7 @@ def delete_user(uid: str, request: Request, user: dict = Depends(can_manage)):
           WHERE r.name = 'SUPER_ADMIN' AND u.is_active = TRUE) AS active_sa""", {"id": i})
     if int(sa["is_sa"]) > 0 and int(sa["active_sa"]) <= 1:
         raise ApiError(400, "Cannot delete the last SUPER_ADMIN")
+    _end_sessions(i, user, request, "user deleted")      # before the rows go: their sids are read from them
     with db.transaction() as tx:
         for table in (T["USER_ROLES"], T["REFRESH"], T["RESET"]):
             db.exec_(f"DELETE FROM {table} WHERE user_id = @id", {"id": i}, conn=tx)
@@ -171,9 +255,12 @@ def create_user(request: Request, body: Any = Body(None), user: dict = Depends(c
         raise ApiError(400, "username, email, full_name and password are required")
     if len(str(password)) < 8:
         raise ApiError(400, "Password must be at least 8 characters")
+    uname, mail = str(username).strip().lower(), str(email).strip().lower()
+    if not USERNAME_RE.match(uname):
+        raise ApiError(400, USERNAME_RULE)
+    _check_role_grant(user, None, _ids(role_ids))
     h = hash_password(password)
     new_id = db.next_id(SEQ["USERS"])
-    uname, mail = str(username).strip().lower(), str(email).strip().lower()
     with db.transaction() as tx:
         n = db.exec_(f"""INSERT INTO {T['USERS']} (id, username, email, full_name, password_hash, must_change_password)
                          SELECT @id, @username, @email, @full_name, @hash, @mcp
@@ -187,7 +274,8 @@ def create_user(request: Request, body: Any = Body(None), user: dict = Depends(c
                          {"uid": new_id, "rid": rid}, conn=tx)
     if not n:
         raise ApiError(409, "Username or email already exists")
-    audit(**_me(user), action="CREATE_USER", resource=username, ip=client_ip(request), status="success")
+    audit(**_me(user), action="CREATE_USER", resource=username, ip=client_ip(request), status="success",
+          details=f"role_ids={_ids(role_ids)}")
     return JsJSONResponse({"id": new_id, "message": "User created successfully"}, status_code=201)
 
 
@@ -195,9 +283,18 @@ def create_user(request: Request, body: Any = Body(None), user: dict = Depends(c
 def update_user(uid: str, request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
     b = _body(body)
     i = _id(uid)
-    current = db.one(f"SELECT username FROM {T['USERS']} WHERE id = @id", {"id": i})
+    current = db.one(f"SELECT username, email, is_active FROM {T['USERS']} WHERE id = @id", {"id": i})
     if not current:
         raise ApiError(404, "User not found")
+    _guard_target(user, i)
+    old_roles = _role_ids_of(i)
+    new_roles = _ids(b["role_ids"]) if isinstance(b.get("role_ids"), list) else None
+    if new_roles is not None:
+        _check_role_grant(user, i, new_roles)
+        sa_row = db.one(f"SELECT id FROM {T['ROLES']} WHERE name = '{SA_ROLE}'")
+        sa_id = int(sa_row["id"]) if sa_row else None
+        if sa_id in old_roles and sa_id not in new_roles and _active_sa_count(excluding=i) < 1:
+            raise ApiError(400, "Cannot remove SUPER_ADMIN from the last active SUPER_ADMIN")
 
     new_username = None
     username = b.get("username")
@@ -221,13 +318,9 @@ def update_user(uid: str, request: Request, body: Any = Body(None), user: dict =
     if is_active is False or (type(is_active) in (int, float) and is_active == 0):
         sa = db.one(f"""SELECT 1 AS is_sa FROM {T['USER_ROLES']} ur JOIN {T['ROLES']} r ON ur.role_id = r.id
                          WHERE ur.user_id = @id AND r.name = 'SUPER_ADMIN'""", {"id": i})
-        if sa and user.get("id") != i:
-            cnt = db.one(f"""SELECT COUNT(*) AS cnt FROM {T['USER_ROLES']} ur
-                               JOIN {T['ROLES']} r ON ur.role_id = r.id
-                               JOIN {T['USERS']} u ON ur.user_id = u.id
-                              WHERE r.name = 'SUPER_ADMIN' AND u.is_active = TRUE""")
-            if int(cnt["cnt"]) <= 1:
-                raise ApiError(400, "Cannot deactivate the last SUPER_ADMIN")
+        # Also when it is your own account: the last SUPER_ADMIN deactivating themselves locks everyone out.
+        if sa and _active_sa_count(excluding=i) < 1:
+            raise ApiError(400, "Cannot deactivate the last SUPER_ADMIN")
 
     fields, params = [], {"id": i}
     new_email = str(b["email"]).strip().lower() if b.get("email") is not None else None
@@ -257,15 +350,11 @@ def update_user(uid: str, request: Request, body: Any = Body(None), user: dict =
     with db.transaction() as tx:
         if len(fields) > 1:
             ok = bool(db.exec_(f"UPDATE {T['USERS']} SET {', '.join(fields)} WHERE id = @id{guard}", params, conn=tx))
-        if ok:
-            if new_username or pw_hash:
-                db.exec_(f"UPDATE {T['REFRESH']} SET revoked_at = CURRENT_TIMESTAMP() WHERE user_id = @uid AND revoked_at IS NULL",
-                         {"uid": i}, conn=tx)
-            if isinstance(b.get("role_ids"), list):
-                db.exec_(f"DELETE FROM {T['USER_ROLES']} WHERE user_id = @id", {"id": i}, conn=tx)
-                for rid in _ids(b["role_ids"]):
-                    db.exec_(f"INSERT INTO {T['USER_ROLES']} (user_id, role_id) SELECT @uid, @rid",
-                             {"uid": i, "rid": rid}, conn=tx)
+        if ok and new_roles is not None:
+            db.exec_(f"DELETE FROM {T['USER_ROLES']} WHERE user_id = @id", {"id": i}, conn=tx)
+            for rid in new_roles:
+                db.exec_(f"INSERT INTO {T['USER_ROLES']} (user_id, role_id) SELECT @uid, @rid",
+                         {"uid": i, "rid": rid}, conn=tx)
     if not ok:
         raise ApiError(409, "Username or email already exists")
 
@@ -274,10 +363,24 @@ def update_user(uid: str, request: Request, body: Any = Body(None), user: dict =
         changed.append(f"username {current['username']} -> {new_username}")
     if pw_hash:
         changed.append("password set by admin")
+    deactivated = "is_active" in b and not bool(is_active) and bool(current.get("is_active"))
+    if deactivated:
+        changed.append("deactivated")
+    if new_email and new_email != str(current.get("email") or "").lower():
+        changed.append(f"email {current.get('email')} -> {new_email}")
+    roles_removed = new_roles is not None and bool(old_roles - set(new_roles))
+    if new_roles is not None and set(new_roles) != old_roles:
+        changed.append(f"role_ids {sorted(old_roles)} -> {sorted(set(new_roles))}")
+    # Signed out at once - refresh rows AND the access tokens they already hold (those used to keep
+    # working for up to 8 h after a deactivation or a role being taken away).
+    signed_out = bool(new_username or pw_hash or deactivated or roles_removed)
+    if signed_out:
+        _end_sessions(i, user, request, "; ".join(changed))
     audit(**_me(user), action="UPDATE_USER", resource=f"user:{i}", ip=client_ip(request), status="success",
           details="; ".join(changed) if changed else None)
     return JsJSONResponse({
-        "message": f"User updated ({'; '.join(changed)}). Existing sessions were signed out." if changed else "User updated",
+        "message": (f"User updated ({'; '.join(changed)}). Existing sessions were signed out." if signed_out
+                    else f"User updated ({'; '.join(changed)})." if changed else "User updated"),
         "username": new_username or current["username"],
     })
 
@@ -288,8 +391,12 @@ def admin_reset_password(uid: str, request: Request, body: Any = Body(None), use
     pw = _body(body).get("new_password")
     if not pw or len(str(pw)) < 8:
         raise ApiError(400, "Password must be at least 8 characters")
+    if i is None or not db.one(f"SELECT id FROM {T['USERS']} WHERE id = @id", {"id": i}):
+        raise ApiError(404, "User not found")
+    _guard_target(user, i)
     db.exec_(f"""UPDATE {T['USERS']} SET password_hash = @hash, must_change_password = TRUE, updated_at = CURRENT_TIMESTAMP()
                   WHERE id = @id""", {"id": i, "hash": hash_password(pw)})
+    _end_sessions(i, user, request, "password reset by an administrator")
     audit(**_me(user), action="RESET_PASSWORD", resource=f"user:{'NaN' if i is None else i}", ip=client_ip(request),
           status="success")
     return JsJSONResponse({"message": "Password reset. User must change on next login."})
@@ -343,8 +450,9 @@ def create_role(request: Request, body: Any = Body(None), user: dict = Depends(c
     name, description = b.get("name"), b.get("description")
     if not name:
         raise ApiError(400, "Role name is required")
-    new_id = db.next_id(SEQ["ROLES"])
     pids = _ids(b.get("permission_ids", []))
+    _check_perm_ceiling(user, _perms_of_ids(pids))
+    new_id = db.next_id(SEQ["ROLES"])
     with db.transaction() as tx:
         created = _insert_role(tx, new_id, name, description or None)
         if created:
@@ -390,6 +498,9 @@ def clone_role(rid: str, request: Request, body: Any = Body(None), user: dict = 
     src = db.one(f"SELECT name FROM {T['ROLES']} WHERE id = @id", {"id": i}) if i is not None else None
     if not src:
         raise ApiError(404, "Source role not found")
+    _check_perm_ceiling(user, {r["p"] for r in db.rows(
+        f"""SELECT p.module || ':' || p.action AS p FROM {T['ROLE_PERMS']} rp
+              JOIN {T['PERMISSIONS']} p ON p.id = rp.permission_id WHERE rp.role_id = @id""", {"id": i})})
     new_id = db.next_id(SEQ["ROLES"])
     with db.transaction() as tx:
         created = _insert_role(tx, new_id, name, description or f"Cloned from {src['name']}")
@@ -414,6 +525,13 @@ def set_role_permissions(rid: str, request: Request, body: Any = Body(None), use
     if not role:
         raise ApiError(404, "Role not found")
     ids = _ids(pids)
+    if role["name"] in (SA_ROLE, PROXY_ROLE) and not _is_sa(user):
+        raise ApiError(403, f"Only a SUPER_ADMIN can change the permissions of {role['name']}.")
+    before = {r["p"] for r in db.rows(
+        f"""SELECT p.module || ':' || p.action AS p FROM {T['ROLE_PERMS']} rp
+              JOIN {T['PERMISSIONS']} p ON p.id = rp.permission_id WHERE rp.role_id = @id""", {"id": i})}
+    after = _perms_of_ids(ids)
+    _check_perm_ceiling(user, after - before)          # only what is ADDED must be the caller's own
     if role["name"] == "SUPER_ADMIN":
         need = db.rows(f"SELECT id, action FROM {T['PERMISSIONS']} WHERE module = 'admin' AND action IN ('view','manage')")
         missing = [f"admin:{p['action']}" for p in need if int(p["id"]) not in ids]
@@ -423,7 +541,8 @@ def set_role_permissions(rid: str, request: Request, body: Any = Body(None), use
         db.exec_(f"DELETE FROM {T['ROLE_PERMS']} WHERE role_id = @id", {"id": i}, conn=tx)
         _grant(tx, i, ids)
     audit(**_me(user), action="UPDATE_ROLE_PERMS", resource=f"role:{i} ({role['name']})", ip=client_ip(request),
-          status="success", details=f"{len(ids)} permission(s)")
+          status="success", details=(f"{len(ids)} permission(s); added {sorted(after - before)}; "
+                                     f"removed {sorted(before - after)}")[:4000])
     return JsJSONResponse({"message": "Role permissions updated", "count": len(ids)})
 
 

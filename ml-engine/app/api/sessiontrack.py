@@ -68,6 +68,33 @@ def revoke(sid: str) -> None:
             _revoked.pop(k, None)
 
 
+def end_user_sessions(user_id, *, actor: dict | None = None, ip: str | None = None, reason: str = "",
+                      keep_sid: str | None = None) -> int:
+    """Sign a user out everywhere NOW: revoke their refresh rows AND refuse their live access tokens.
+
+    Revoking only the refresh rows (what deactivate / delete / role change / password change did up to
+    03-Dec-2026) left every access token the user already held working for up to 8 h. Each session is
+    written to the audit log as SESSION_REVOKE, so the refusal also survives a restart.
+    keep_sid: the caller's own session (changing your own password keeps you signed in here)."""
+    if user_id is None:
+        return 0
+    live = db.rows(f"SELECT id, token_hash FROM {T['REFRESH']} WHERE user_id = @u AND revoked_at IS NULL",
+                   {"u": user_id})
+    ended = 0
+    for r in live:
+        sid = sid_of_hash(r.get("token_hash"))
+        if keep_sid and sid == keep_sid:
+            continue
+        db.exec_(f"UPDATE {T['REFRESH']} SET revoked_at = CURRENT_TIMESTAMP() WHERE id = @id AND revoked_at IS NULL",
+                 {"id": r["id"]})
+        if sid:
+            revoke(sid)
+            db.audit(user_id=(actor or {}).get("id"), username=(actor or {}).get("username"), action=REVOKE_ACTION,
+                     resource=sid, ip=ip, status="success", details=f"user {user_id}: {reason}"[:500])
+        ended += 1
+    return ended
+
+
 def _load_recent() -> None:
     try:
         rows = db.rows(f"""SELECT resource, created_at FROM {T['AUDIT']}

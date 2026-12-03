@@ -15,6 +15,7 @@ import { ReportListHeader, ReportListEmpty, ReportCard } from '../components/Rep
 import { BuilderHeader, BuilderIdentity, BuilderFrame, BuilderCard, BuilderFooter } from '../components/ReportBuilder';
 import { condsToDef, condsFromDef, IN_OP } from '../lib/misConds';
 import SfVertInvArt from './SfVertInvArt';
+import { currentUsername, isMine } from '../services/api';
 
 /* Snowflake MIS — INVENTORY REPORTS. The MIS -> Reports card list and builder (SfMisReports.jsx),
    the UI the users already know, over the Vertical Inventory (Article) slice instead of the day-wise
@@ -31,7 +32,7 @@ const same = (v) => v;
 
 const currentUser = () => {
   try {
-    return JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown';
+    return currentUsername();
   } catch { return 'unknown'; }
 };
 
@@ -315,7 +316,7 @@ export function SfInvReportManager() {
                         ? `${def.plan_measures.join(', ')} · ${(def.plan_months || []).join(', ')}` : 'none'],
                       ['Filters · Conditions', `${nf || 'none'} · ${nc || 'none'}`],
                       ['Units', def.units === 'raw' ? 'pcs / Rs' : 'K · Lakh']]}
-              mine={r.createdBy === me} canManage={canManage} denyTitle={pageDenyTitle('manage')}
+              mine={isMine(r.createdBy)} canManage={canManage} denyTitle={pageDenyTitle('manage')}
               onOpen={() => nav(`/sf-mis-inv-reports/${r.slug}`)}
               onEdit={() => openEditor(r)} onDuplicate={() => duplicate(r)} onDelete={() => remove(r)}
               onSelect={() => togglePick(r)} selected={picked.includes(r.slug)} selIndex={picked.indexOf(r.slug)}

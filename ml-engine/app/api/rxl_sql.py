@@ -364,7 +364,7 @@ STOCKS = [
 TRENDS = ['ACT_L3M_V', 'ACT_L3M_LY_V', 'ACT_L6M_V', 'ACT_L6M_LY_V']
 SUMS = [*FLOWS, *STOCKS, *TRENDS]
 
-GAP_BAND = 0.3            # forecasthub's GAP REVIEW rule (sf_monthly.py _gap_rem)
+GAP_BAND = 0.3            # Sale Plan's GAP REVIEW rule (sf_monthly.py _gap_rem)
 STR_LOW, STR_HIGH = 15, 90
 
 MONTH_ABBR = {'JAN': 1, 'FEB': 2, 'MAR': 3, 'APR': 4, 'MAY': 5, 'JUN': 6, 'JUL': 7, 'AUG': 8,

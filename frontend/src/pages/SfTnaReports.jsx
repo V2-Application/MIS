@@ -6,6 +6,7 @@ import { listSfTnaReports, saveSfTnaReport, deleteSfTnaReport } from '../service
 import { pageCan, pageDenyTitle } from '../services/permGate';
 import { ReportListHeader, ReportListEmpty, ReportCard } from '../components/ReportList';
 import SfTnaReport from './SfTnaReport';
+import { currentUsername, isMine } from '../services/api';
 
 /* Snowflake MIS — TNA REPORTS. The MIS Reports card list, the UI the users already know, over the
    TNA Report page. A report is a definition - grain, measures, stages, stage columns, filters,
@@ -19,7 +20,7 @@ import SfTnaReport from './SfTnaReport';
 
 const currentUser = () => {
   try {
-    return JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown';
+    return currentUsername();
   } catch { return 'unknown'; }
 };
 
@@ -109,7 +110,7 @@ export function SfTnaReportManager() {
                       ['Dates', `${def.date_basis || 'DELIVERY_DATE'} · ${WINDOW_TEXT(def.window)}`],
                       ['Filters', nf || 'none'], ['Conditions', nc || 'none'],
                       ...(def.search ? [['Search', `“${def.search}”`]] : [])]}
-              mine={r.createdBy === me} canManage={canManage} denyTitle={pageDenyTitle('manage')}
+              mine={isMine(r.createdBy)} canManage={canManage} denyTitle={pageDenyTitle('manage')}
               onOpen={() => nav(`/sf-mis-tna-reports/${r.slug}`)}
               onEdit={() => open(r)} onDuplicate={() => duplicate(r)} onDelete={() => remove(r)} />
           );

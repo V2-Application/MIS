@@ -53,6 +53,7 @@ const WEEK_OPTS = Array.from({ length: 53 }, (_, i) => ({ value: String(i + 1), 
 // ml-engine's sf_monthly.FY_MONTHS and FY_MONTHS in routes/dumpScheduler.js. The D-Monthly views'
 // period picker offers these instead of week numbers.
 import { ownsViewKind, DEFAULT_VIEW_KIND } from '../config/appModule';
+import { currentUsername } from '../services/api';
 const FY_MONTHS = ['APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC', 'JAN', 'FEB', 'MAR'];
 const MONTH_OPTS = FY_MONTHS.map(m => ({ value: m, label: m }));
 // The report kinds a schedule can dump. 'plan'/'gap' are the D-Report / D-Gap dump and
@@ -3224,7 +3225,7 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
   useEffect(() => {
     if (!isDayTrend || dtReports) return;
     let me = '';
-    try { me = JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; } catch { /* default */ }
+    try { me = currentUsername(); } catch { /* default */ }
     listSfDayTrendReports(me)
       .then(({ data }) => setDtReports(data.reports || []))
       .catch(() => setDtReports([]));
@@ -3278,7 +3279,7 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
   useEffect(() => {
     if (!isTna || tnaReports) return;
     let me = '';
-    try { me = JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; } catch { /* default */ }
+    try { me = currentUsername(); } catch { /* default */ }
     listSfTnaReports(me)
       .then(({ data }) => setTnaReports(data.reports || []))
       .catch(() => setTnaReports([]));
@@ -3297,7 +3298,7 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
     if (!isVpp || vppReports[form.viewKind]) return;
     const vk = form.viewKind;
     let me = '';
-    try { me = JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; } catch { /* default */ }
+    try { me = currentUsername(); } catch { /* default */ }
     (vk === VAR_PO_RPT_VIEW ? listSfVarPoReports(me) : listSfVarPoPendReports(me))
       .then(({ data }) => setVppReports(r => ({ ...r, [vk]: data.reports || [] })))
       .catch(() => setVppReports(r => ({ ...r, [vk]: [] })));
@@ -3442,7 +3443,7 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
   useEffect(() => {
     if (!isMis || misReports.length) return;
     let me = 'unknown';
-    try { me = JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; } catch { /* default */ }
+    try { me = currentUsername(); } catch { /* default */ }
     listSfMisReports(me)
       .then(({ data }) => setMisReports(data.reports || []))
       .catch(() => { /* the picker shows "none yet" and the save is refused server-side */ });
@@ -3488,7 +3489,7 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
   useEffect(() => {
     if (!isInv || invReports.length) return;
     let me = 'unknown';
-    try { me = JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown'; } catch { /* default */ }
+    try { me = currentUsername(); } catch { /* default */ }
     listSfInvReports(me)
       .then(({ data }) => setInvReports(data.reports || []))
       .catch(() => { /* the picker shows "none yet" and the save is refused server-side */ });

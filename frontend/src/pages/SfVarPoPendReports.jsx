@@ -6,6 +6,7 @@ import { listSfVarPoPendReports, saveSfVarPoPendReport, deleteSfVarPoPendReport 
 import { pageCan, pageDenyTitle } from '../services/permGate';
 import { ReportListHeader, ReportListEmpty, ReportCard } from '../components/ReportList';
 import SfVarPoPend from './SfVarPoPend';
+import { currentUsername, isMine } from '../services/api';
 
 /* Snowflake MIS — VARIANT ARTICLE PO PENDING REPORTS. Saved reports over the PO Pending tab, on
    their own definitions (BRONZE.MIS_VAR_PO_PEND_REPORT_DEF, ml-engine sf_var_po_pend_report.py) -
@@ -16,7 +17,7 @@ import SfVarPoPend from './SfVarPoPend';
 
 const currentUser = () => {
   try {
-    return JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown';
+    return currentUsername();
   } catch { return 'unknown'; }
 };
 
@@ -108,7 +109,7 @@ export function SfVarPoPendReportManager() {
               facts={[['To date', WINDOW_TEXT(def.window)], ['Months', MONTHS_TEXT(def.months)],
                       ['Filters', nf || 'none'], ['Conditions', nc || 'none'],
                       ...(def.search ? [['Search', `“${def.search}”`]] : [])]}
-              mine={r.createdBy === me} canManage={canManage} denyTitle={pageDenyTitle('manage')}
+              mine={isMine(r.createdBy)} canManage={canManage} denyTitle={pageDenyTitle('manage')}
               view={r.viewName}
               viewTitle={r.viewName && `Published as ${r.viewName} — dates as at its last publish (rewritten daily). Click to copy`}
               onOpen={() => nav(`/sf-mis-var-po-pend-reports/${r.slug}`)}

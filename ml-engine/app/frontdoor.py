@@ -9,7 +9,7 @@ process answers the browser on :3101 itself (the last step of the Node -> Python
    (app/api/origins.py, the same rule the reset-password link uses). Credentials allowed.
    A request from any other Origin answers 403 {"error": "Forbidden"}, as Node's did.
 3. Rate limits (VAPT, 30-Nov-2026), in-memory fixed windows like express-rate-limit's store:
-   sign-in 20 / 15 min per username tried; forgot/reset 20 / 15 min per IP and 5 / 15 min per
+   sign-in 20 / 15 min per username tried and 60 / 15 min per IP; forgot/reset 20 / 15 min per IP and 5 / 15 min per
    identifier; every other /api call 1000 / min per bearer token (hash), else per IP.
 4. JSON bodies over 50 MB answer 413.
 5. GET /health -> {"status": "ok", "service": "mis-service"} (restart-mis.ps1 probes it).
@@ -80,6 +80,9 @@ class _Window:
 
 
 LOGIN = _Window(20, 15 * 60, "Too many sign-in attempts for this account. Wait 15 minutes and try again.")
+# Per address too (VAPT 03-Dec-2026): the per-account window alone let one client walk the user list
+# and lock every account out with a handful of tries each.
+LOGIN_IP = _Window(60, 15 * 60, "Too many sign-in attempts from this address. Wait 15 minutes and try again.")
 RESET_IP = _Window(20, 15 * 60, "Too many password-reset requests. Wait 15 minutes and try again.")
 RESET_ID = _Window(5, 15 * 60, "Too many password-reset requests for this account. Wait 15 minutes and try again.")
 API = _Window(1000, 60, "Too many requests - slow down and try again in a minute.")
@@ -140,16 +143,16 @@ class FrontDoor:
 
         # 4 + 3. Body-reading limits only for the three sign-in routes; the rest stream untouched.
         if path.startswith("/api"):
+            from .api.http import real_client_ip   # rightmost hop, not the forgeable first one
             peer = scope.get("client")[0] if scope.get("client") else ""
-            xff = headers.get("x-forwarded-for", "").split(",")[0].strip()
-            ip = xff if xff and _loopback(peer) else peer
+            ip = real_client_ip(peer, headers.get("x-forwarded-for"))
             ip_key = _ip_key(ip or "")
             if method == "POST" and path in ("/api/auth/login", "/api/auth/forgot-password", "/api/auth/reset-password"):
                 body, receive = await _buffer(receive)
                 if len(body) > _JSON_LIMIT:
                     return await reply(413, {"error": "Payload too large"})
                 ident = _ident(body)
-                checks = ([(LOGIN, f"login:{ident or ip_key}")] if path == "/api/auth/login"
+                checks = ([(LOGIN_IP, f"lip:{ip_key}"), (LOGIN, f"login:{ident or ip_key}")] if path == "/api/auth/login"
                           else [(RESET_IP, f"rip:{ip_key}"), (RESET_ID, f"rid:{ident or ip_key}")])
                 for win, key in checks:
                     ok, rl = win.hit(key)
@@ -175,11 +178,6 @@ class FrontDoor:
             await send(msg)
 
         return await self.app(scope, receive, send_wrapped)
-
-
-def _loopback(host: str) -> bool:
-    from .local_only import is_local_client
-    return is_local_client(host)
 
 
 def _cors(origin):

@@ -4890,6 +4890,16 @@ def _who(u):
     return (str(u or "").strip() or "unknown")[:120]
 
 
+# Reports saved before 03-Dec-2026 carry CREATED_BY 'unknown' (the browser never sent a real name).
+# They stay editable, and listed, for everyone who may manage reports; new ones belong to their
+# real author (the API now always passes the signed-in user - security review 03-Dec-2026).
+LEGACY_OWNER = "unknown"
+
+
+def _may_edit(owner, me) -> bool:
+    return owner == me or owner == LEGACY_OWNER
+
+
 def _row_to_def(r):
     raw = r[4]
     return {"reportId": r[0], "slug": r[1], "name": r[2], "description": r[3],
@@ -4919,7 +4929,7 @@ def mis_list(user: Optional[str] = None):
                                IS_SHARED, CREATED_BY, CREATED_AT, UPDATED_AT, SHOW_IN_SIDEBAR
                           FROM {DEF_TBL}
                          WHERE IS_DELETED = FALSE
-                           AND (IS_SHARED = TRUE OR CREATED_BY = {base._q(me)})
+                           AND (IS_SHARED = TRUE OR CREATED_BY IN ({base._q(me)}, 'unknown'))
                          ORDER BY NAME""")
         return {"reports": [_row_to_def(r) for r in cur.fetchall()]}
     finally:
@@ -5097,7 +5107,7 @@ def mis_save(req: SaveReq):
             if not row:
                 raise HTTPException(404, "report not found")
             old_slug = row[1]
-            if row[0] != me:
+            if not _may_edit(row[0], me):
                 raise HTTPException(403, f"'{row[0]}' created this report; only they can change it")
             cur.execute(f"""UPDATE {DEF_TBL}
                                SET NAME = {base._q(name)}, SLUG = {base._q(slug)},
@@ -5138,7 +5148,7 @@ def mis_delete(report_id: str, user: Optional[str] = None):
         row = cur.fetchone()
         if not row:
             raise HTTPException(404, "report not found")
-        if row[0] != me:
+        if not _may_edit(row[0], me):
             raise HTTPException(403, f"'{row[0]}' created this report; only they can delete it")
         # Soft delete: a shared report someone has bookmarked should stop appearing without its
         # definition evaporating, and a mis-click should be recoverable.
@@ -5910,7 +5920,7 @@ def mis_gen_export(req: GenExportReq):
     try:
         cur.execute(f"""SELECT SLUG, NAME FROM {DEF_TBL}
                          WHERE IS_DELETED = FALSE AND LOWER(SLUG) = LOWER({base._q(req.slug)})
-                           AND (IS_SHARED = TRUE OR CREATED_BY = {base._q(me)})""")
+                           AND (IS_SHARED = TRUE OR CREATED_BY IN ({base._q(me)}, 'unknown'))""")
         row = cur.fetchone()
         if not row:
             raise HTTPException(404, f"Report {req.slug} not found")

@@ -93,11 +93,11 @@ export default defineConfig({
   preview: {
     port: 5174,
     host: true,     // LAN + Cloudflare reach the production server on this port
-    /* Which Host headers this server will answer to. DERIVED, not a baked hostname: a
-       leading dot is Vite's "this domain and any subdomain", so dfs.v2retail.net,
-       forecasthub.v2retail.com and whatever goes up next all work with no edit here.
-       VITE_ALLOWED_HOSTS overrides it for a deployment on another domain. */
-    allowedHosts: (process.env.VITE_ALLOWED_HOSTS || '.v2retail.net,.v2retail.com')
+    /* Which Host headers this server will answer to. A leading dot is Vite's "this domain and any
+       subdomain": production is https://v2pulse.v2retail.net. IP addresses (the LAN,
+       http://192.168.149.119:5174) and localhost are always allowed by Vite. forecasthub.v2retail.com
+       and the rest of v2retail.com were removed 03-Dec-2026. VITE_ALLOWED_HOSTS overrides this. */
+    allowedHosts: (process.env.VITE_ALLOWED_HOSTS || '.v2retail.net')
       .split(',').map(h => h.trim()).filter(Boolean),
     proxy: proxyRoutes,
     // Explicitly empty: without it `vite preview` inherits server.headers (the dev no-store above),

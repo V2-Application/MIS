@@ -49,6 +49,7 @@ import math
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -261,8 +262,34 @@ def fs_open_write(p, mode="wb"):
         raise _fs_err(e, "open", p) from e
 
 
+# Where a dump may write (VAPT 03-Dec-2026). The folder comes from the request body ("base") or a
+# schedule's CONFIG_JSON and was used as given: any signed-in user could make this service write files
+# to any local folder, or connect to \\their-own-host\x, which hands the service account's NTLM hash
+# to that host. The defaults are every root the saved schedules use (checked 03-Dec-2026);
+# DUMP_ALLOWED_ROOTS (comma-separated) replaces them. DUMP_UNLOAD_DIR is always allowed.
+_DEFAULT_DUMP_ROOTS = (r"\\mis\01-MIS", r"\\file\01-CENTRAL- REPORTS", r"\\192.168.151.21\01-central- reports")
+
+
+def _dump_roots() -> list[str]:
+    raw = os.getenv("DUMP_ALLOWED_ROOTS")
+    roots = [r.strip() for r in raw.split(",")] if raw and raw.strip() else list(_DEFAULT_DUMP_ROOTS)
+    if (os.getenv("DUMP_UNLOAD_DIR") or "").strip():
+        roots.append(os.getenv("DUMP_UNLOAD_DIR").strip())
+    return [os.path.normcase(os.path.normpath(r)).rstrip("\\/") for r in roots if r]
+
+
+def out_dir_allowed(out_dir: str) -> bool:
+    if not out_dir or "\x00" in out_dir:
+        return False
+    p = os.path.normcase(os.path.normpath(out_dir))           # also folds away any ..\ segments
+    return any(p == r or p.startswith(r + os.sep) for r in _dump_roots())
+
+
 def ensure_out_dir(out_dir: str) -> str:
     """_ensureOutDir: mkdir -p, with an access-denied on a UNC share explained."""
+    if not out_dir_allowed(out_dir):
+        raise Exception(f"'{out_dir}' is not an allowed dump folder. Dumps may write only under: "
+                        + "; ".join(_dump_roots()) + " (DUMP_ALLOWED_ROOTS in ml-engine/.env).")
     try:
         os.makedirs(out_dir, exist_ok=True)
         return out_dir
@@ -608,7 +635,9 @@ def new_job_id() -> str:
     global _dump_seq
     with _reg:
         _dump_seq += 1
-        return f"dump_{int(time.time() * 1000)}_{_dump_seq}"
+        # A random tail: the id is the only key to a finished workbook download (/sf-mis-book-file/<id>),
+        # and time + counter alone could be guessed (VAPT 03-Dec-2026).
+        return f"dump_{int(time.time() * 1000)}_{_dump_seq}_{secrets.token_hex(8)}"
 
 
 def _release_slot():

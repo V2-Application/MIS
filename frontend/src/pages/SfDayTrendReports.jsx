@@ -14,6 +14,7 @@ import { dayTrendMeasConds } from '../lib/dayTrendConds';
 import { pageCan, pageDenyTitle } from '../services/permGate';
 import { PickList, V2rPlantPicker } from './SfMisReports';
 import SfMisDayTrend, { FilterPanel } from './SfMisDayTrend';
+import { currentUsername, isMine } from '../services/api';
 
 /* Snowflake MIS — DAY WISE TREND REPORTS. The Inventory Reports card list and builder
    (SfInvReports.jsx), the UI the users already know, over the Day Wise Sale & Stock Trend. A
@@ -25,7 +26,7 @@ import SfMisDayTrend, { FilterPanel } from './SfMisDayTrend';
 
 const currentUser = () => {
   try {
-    return JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown';
+    return currentUsername();
   } catch { return 'unknown'; }
 };
 
@@ -213,7 +214,7 @@ export function SfDayTrendReportManager() {
                         ['Stock tags', (def.stock_tags || []).join(', ') || 'none'],
                         ['Sale measures', (def.measures || []).length || 'none'],
                         ['Filters · Conditions', `${nf || 'none'} · ${nc || 'none'}`]]}
-                mine={r.createdBy === me} canManage={canManage} denyTitle={pageDenyTitle('manage')}
+                mine={isMine(r.createdBy)} canManage={canManage} denyTitle={pageDenyTitle('manage')}
                 onOpen={() => nav(`/sf-mis-day-trend-reports/${r.slug}`)}
                 onEdit={() => openEditor(r)} onDuplicate={() => duplicate(r)} onDelete={() => remove(r)}
                 view={r.viewName}

@@ -390,8 +390,19 @@ def mask(sql: str) -> str:
 _F = re.I | re.A
 BANNED_WORDS = re.compile(r"\b(INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|CALL|EXECUTE|EXEC|COPY|PUT|GET"
                           r"|REMOVE|UNDROP|USE|SET|UNSET|BEGIN|COMMIT|ROLLBACK|DESCRIBE|DESC" + S + r"+TABLE|SHOW|LIST)\b", _F)
-BANNED_FUNCS = re.compile(r"\b(RESULT_SCAN|IDENTIFIER|TABLE|SYSTEM|GETVARIABLE|EXTERNAL_FUNCTION|INFER_SCHEMA|VALIDATE)"
+BANNED_FUNCS = re.compile(r"\b(RESULT_SCAN|IDENTIFIER|TABLE|SYSTEM|GETVARIABLE|EXTERNAL_FUNCTION|INFER_SCHEMA|VALIDATE"
+                          # Metadata / file functions (VAPT 03-Dec-2026): GET_DDL('DATABASE','V2RETAIL') returned
+                          # the DDL of every object in the account - its arguments are string literals, so the
+                          # dotted-name allowlist below never saw them.
+                          r"|GET_DDL|GET_OBJECT_REFERENCES|GET_LINEAGE|GET_PRESIGNED_URL|GET_STAGE_LOCATION"
+                          r"|GET_ABSOLUTE_PATH|GET_RELATIVE_PATH|BUILD_SCOPED_FILE_URL|BUILD_STAGE_FILE_URL"
+                          r"|TO_FILE|POLICY_CONTEXT|SYSTIMESTAMP_FROM_QUERY)"
                           + S + r"*[($]", _F)
+# A quoted name called as a function ("GET_DDL"(...)) would slip past the word lists above.
+_QUOTED_CALL = re.compile(r'"Q*"' + S + r"*\(")
+# db..object is db.PUBLIC.object to Snowflake, but the dotted-name check below sees no 3-part name in
+# it (VAPT 03-Dec-2026: WITH V2RETAIL AS (...) SELECT * FROM V2RETAIL..ANY_TABLE got through).
+_EMPTY_PART = re.compile(r"\." + S + r"*\.")
 IDENT = r'[A-Za-z_][A-Za-z0-9_$]*|"Q*"'
 # A FROM list stays open through its JOIN ... ON parts (a comma there is a comma-join, checked as a
 # table); only these words end it.
@@ -440,6 +451,10 @@ def check_sql(raw):
     bf = BANNED_FUNCS.search(m)
     if bf:
         raise _err(f"{_up(bf.group(1))}() is not allowed.")
+    if _QUOTED_CALL.search(m):
+        raise SqlError("Quoted function names are not allowed.")
+    if _EMPTY_PART.search(m):
+        raise SqlError("Names with an empty part (db..table) are not allowed - write V2RETAIL.SCHEMA.TABLE in full.")
 
     # Every dotted name of 3+ parts (db.schema.object, also inside expressions) must be allowlisted.
     for hit in _DOTTED.findall(m):

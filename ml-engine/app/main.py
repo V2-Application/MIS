@@ -22,7 +22,8 @@ from fastapi.middleware.cors import CORSMiddleware
 # sub-level, AKASH mirror ...) and everything on SQL Server were removed; they live in
 # the Sale Plan app. Every router below reads Snowflake through app/sfdb.py.
 from .routes.health import router as health_router
-from .routes.parse import router as parse_router
+# /parse/excel (routes/parse.py) is no longer mounted (VAPT 03-Dec-2026): it read ANY file path it was
+# given, and its only caller, the Node upload.js, was deleted with mis-service on 02-Dec-2026.
 from .routes.sf_gandola import router as sf_gandola_router
 from .routes.sf_var_combined import router as sf_var_combined_router
 from .routes.sf_mis_report import router as sf_mis_report_router
@@ -114,7 +115,6 @@ async def _local_callers_only(request, call_next):
 
 
 app.include_router(health_router, tags=["health"])
-app.include_router(parse_router, prefix="/parse", tags=["parse"])
 # Only /params, /report-split-levels and /warehouse-size are called by MIS (FY list, split levels).
 app.include_router(sf_gandola_router, prefix="/sf-gandola", tags=["sf-gandola"])
 # Snowflake > MIS "Variant Article Data": the SALE and STOCK variant tables joined on a UNION base.

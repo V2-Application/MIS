@@ -77,6 +77,16 @@ def _who(u):
     return str(u or "").strip() or "unknown"
 
 
+# Reports saved before 03-Dec-2026 carry CREATED_BY 'unknown' (the browser never sent a real name).
+# They stay editable, and listed, for everyone who may manage reports; new ones belong to their
+# real author (the API now always passes the signed-in user - security review 03-Dec-2026).
+LEGACY_OWNER = "unknown"
+
+
+def _may_edit(owner, me) -> bool:
+    return owner == me or owner == LEGACY_OWNER
+
+
 def _clean_def(d, cur):
     """Keep only what this report kind understands, in a stable shape."""
     d = d or {}
@@ -277,7 +287,7 @@ def inv_list(user: Optional[str] = None):
         cur = conn.cursor()
         _ensure(cur)
         cur.execute(f"SELECT {_COLS} FROM {DEF_TBL} WHERE IS_DELETED = FALSE "
-                    f"AND (IS_SHARED = TRUE OR CREATED_BY = {_q(_who(user))}) ORDER BY UPPER(NAME)")
+                    f"AND (IS_SHARED = TRUE OR CREATED_BY IN ({_q(_who(user))}, 'unknown')) ORDER BY UPPER(NAME)")
         return {"reports": [_row(r) for r in cur.fetchall()]}
     finally:
         conn.close()
@@ -319,7 +329,7 @@ def inv_save(req: SaveReq):
             if not r:
                 raise HTTPException(404, "Report not found")
             old_slug = r[1]
-            if r[0] != user:
+            if not _may_edit(r[0], user):
                 raise HTTPException(403, f"Only {r[0]} can edit this report - Duplicate it to make your own")
             cur.execute(f"""UPDATE {DEF_TBL} SET SLUG = {_q(slug)}, NAME = {_q(name)},
                                DESCRIPTION = {_q(req.description or '')}, DEF_JSON = PARSE_JSON({dj}),
@@ -352,7 +362,7 @@ def inv_delete(report_id: str, user: Optional[str] = None):
         r = cur.fetchone()
         if not r:
             raise HTTPException(404, "Report not found")
-        if r[0] != _who(user):
+        if not _may_edit(r[0], _who(user)):
             raise HTTPException(403, f"Only {r[0]} can delete this report")
         cur.execute(f"UPDATE {DEF_TBL} SET IS_DELETED = TRUE, UPDATED_BY = {_q(_who(user))}, "
                     f"UPDATED_AT = {_now()} WHERE REPORT_ID = {_q(report_id)}")

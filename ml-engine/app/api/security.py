@@ -95,7 +95,7 @@ def _acting_user(request: Request, proxy_user: dict) -> dict:
     if method not in READ_METHODS:
         call = f"{method} {url}"
         if not found and call not in PROXY_READER_WRITES:
-            raise ApiError(403, "Read-only: this email has no active forecasthub account")
+            raise ApiError(403, "Read-only: this email has no active MIS account")
         if call not in PROXY_WRITES:
             raise ApiError(403, "The PST proxy may not make this change")
     ceiling = proxy_user.get("permissions") or []

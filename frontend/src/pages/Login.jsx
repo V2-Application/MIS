@@ -155,9 +155,9 @@ export default function Login() {
                       <div>
                         <p className="font-hud text-sm font-semibold uppercase tracking-[0.18em] text-content">Check your email</p>
                         <p className="mt-2 text-sm leading-relaxed text-content-secondary">
-                          A password reset link has been sent to{' '}
-                          <span className="font-medium text-content">{fpMaskedEmail || 'your registered email address'}</span>.
-                          It expires in 1 hour.
+                          {/* The server answers the same for every name (it never says whether an account
+                              exists), so this is its neutral message, not "sent to <address>". */}
+                          {fpMaskedEmail || 'If that username or email belongs to an active account, a password reset link has been sent to its email address. It expires in 1 hour.'}
                         </p>
                       </div>
                       <button
@@ -178,8 +178,8 @@ export default function Login() {
                         const id = fpUsername.trim();
                         setFpError('');
                         // Cheap checks first — a malformed address should not cost a round trip.
-                        // An UNKNOWN account is the server's call (it owns the user table) and
-                        // comes back as a 404 that lands in fpError below; no mail is sent.
+                        // An unknown, disabled or email-less account gets the SAME reply as a real one
+                        // (security review 03-Dec-2026) - the server never says which names exist.
                         if (!id) return setFpError('Enter your username or email address.');
                         if (id.includes('@') && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(id)) {
                           return setFpError('Enter a valid email address (e.g. name@company.com).');
@@ -187,7 +187,7 @@ export default function Login() {
                         setFpLoading(true);
                         try {
                           const { data } = await forgotPassword(id);
-                          setFpMaskedEmail(data?.email || '');
+                          setFpMaskedEmail(data?.message || '');   // the server's neutral wording
                           setFpSent(true);
                         } catch (err) {
                           setFpError(err.response?.data?.error || 'Failed to send reset email. Please try again.');

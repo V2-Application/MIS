@@ -37,6 +37,7 @@ import { sheetRow, sheetsProblem } from '../lib/misBook';
 import ColumnMenu from '../components/ColumnMenu';
 import TreeGrid from '../components/TreeGrid';
 import { ReportToolbar, RowsByChips, fullCls } from '../components/ReportToolbar';
+import { currentUsername, isMine } from '../services/api';
 
 const PAGE_SIZE = 200;
 /* THE ONE DIMENSION THE REPORT PAGE CAN FILTER ON WITHOUT THE REPORT CARRYING IT.
@@ -814,7 +815,7 @@ function LayoutToggle({ value, onChange, title }) {
 
 const currentUser = () => {
   try {
-    return JSON.parse(localStorage.getItem('user') || '{}')?.username || 'unknown';
+    return currentUsername();
   } catch { return 'unknown'; }
 };
 
@@ -1926,7 +1927,7 @@ export function SfMisReportManager() {
               facts={[['Sale', `${(def.windows || []).length} window × ${(def.measures || []).length} measure`],
                       ['Stock tags', (def.stock_tags || []).length || 'none'],
                       ['Other KPIs', blocksOf(def)]]}
-              mine={r.createdBy === me}
+              mine={isMine(r.createdBy)}
               onOpen={() => nav(`/sf-mis/${r.slug}`)}
               onEdit={() => openEditor({ ...r, from: IST_YDAY(), to: IST_YDAY() })}
               onDuplicate={() => duplicate(r)} onDelete={() => remove(r)}
