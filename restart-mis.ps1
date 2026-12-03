@@ -94,16 +94,20 @@ Start-Process cmd.exe -ArgumentList '/k', "title MIS frontend && cd /d `"$fe`" &
 Write-Host "  opened two windows: 'MIS app' and 'MIS frontend' - leave them open."
 
 $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+# HTTPS on the LAN address (03-Dec-2026): vite preview serves https when deploy\tls\make-lan-cert.py
+# has made the certificate (frontend\vite.config.js). -k: this check only asks "is it up".
+$tlsDir = if ($env:MIS_TLS_DIR) { $env:MIS_TLS_DIR } else { 'C:\ProgramData\V2MIS\tls' }
+$feScheme = if ((Test-Path (Join-Path $tlsDir 'mis-lan.crt')) -and (Test-Path (Join-Path $tlsDir 'mis-lan.key'))) { 'https' } else { 'http' }
 $checks = @(
     @{ Name = 'MIS app (3101)';     Url = 'http://127.0.0.1:3101/health' },
-    @{ Name = 'Frontend (5174)';    Url = 'http://127.0.0.1:5174/' }
+    @{ Name = 'Frontend (5174)';    Url = "$($feScheme)://127.0.0.1:5174/" }
 )
 Write-Host "  checking each service (up to 3 min each)..."
 foreach ($c in $checks) {
     Write-Host ("  ...  {0}" -f $c.Name) -ForegroundColor DarkGray
     $up = $false
     foreach ($i in 1..60) {
-        $code = & $curl -s -o NUL -w '%{http_code}' --max-time 5 $c.Url
+        $code = & $curl -s -k -o NUL -w '%{http_code}' --max-time 5 $c.Url
         if ($code -match '^2') { $up = $true; break }
         Start-Sleep -Seconds 3
     }
@@ -111,7 +115,7 @@ foreach ($c in $checks) {
     else     { Write-Host ("  FAIL {0} - look at its console window" -f $c.Name) -ForegroundColor Red }
 }
 
-Write-Host "`nDone. Open http://localhost:5174 and refresh with Ctrl+F5." -ForegroundColor Green
+Write-Host "`nDone. Open $($feScheme)://localhost:5174 (LAN: $($feScheme)://192.168.149.119:5174) and refresh with Ctrl+F5." -ForegroundColor Green
 if ($NoPause) {
     Write-Host "This window closes in 20 seconds."
     Start-Sleep -Seconds 20

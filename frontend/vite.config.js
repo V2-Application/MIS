@@ -1,5 +1,22 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import fs from 'node:fs';
+import path from 'node:path';
+
+/* HTTPS for the LAN address (03-Dec-2026): https://192.168.149.119:5174. `vite preview` serves https
+   when the certificate made by deploy/tls/make-lan-cert.py exists on THIS machine
+   (C:\ProgramData\V2MIS\tls, or MIS_TLS_DIR); anywhere else it stays plain http as before.
+   Office PCs trust it once they trust V2-MIS-Root-CA.crt (deploy/tls/README.md). */
+const TLS_DIR = process.env.MIS_TLS_DIR || 'C:\\ProgramData\\V2MIS\\tls';
+const lanHttps = () => {
+  const cert = path.join(TLS_DIR, 'mis-lan.crt');
+  const key = path.join(TLS_DIR, 'mis-lan.key');
+  try {
+    return fs.existsSync(cert) && fs.existsSync(key)
+      ? { cert: fs.readFileSync(cert), key: fs.readFileSync(key) }
+      : undefined;
+  } catch { return undefined; }     // unreadable (not elevated): plain http rather than no server
+};
 
 // Straight to the ml-engine (the whole backend since 02-Dec-2026): there is no api-gateway in the MIS app (removed 30-Nov-2026).
 // When this build was made - shown as the version in the mobile Ask app's menu (import.meta.env.VITE_BUILT_AT).
@@ -93,6 +110,7 @@ export default defineConfig({
   preview: {
     port: 5174,
     host: true,     // LAN + Cloudflare reach the production server on this port
+    https: lanHttps(),
     /* Which Host headers this server will answer to. A leading dot is Vite's "this domain and any
        subdomain": production is https://v2pulse.v2retail.net. IP addresses (the LAN,
        http://192.168.149.119:5174) and localhost are always allowed by Vite. forecasthub.v2retail.com
