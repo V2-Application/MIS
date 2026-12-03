@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowUp, ChevronRight, Languages, LogOut, MessageSquarePlus, Mic, Moon, MoreVertical, PlusSquare, Share, Smartphone, Square, Sun, WifiOff, X,
+  ArrowUp, Check, ChevronRight, Languages, LogOut, MessageSquarePlus, Mic, Moon, MoreVertical, PlusSquare, RefreshCw, Share, Smartphone, Square, Sun, WifiOff, X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/useAuth';
 import { useTheme } from '../contexts/useTheme';
@@ -118,6 +118,51 @@ export default function MobileAsk() {
     try { return isStandalone() || Number(localStorage.getItem(INSTALL_HIDE_KEY) || 0) > Date.now(); } catch { return isStandalone(); }
   });
   const hideInstall = () => { setInstallHidden(true); try { localStorage.setItem(INSTALL_HIDE_KEY, String(Date.now() + 7 * 864e5)); } catch { /* fine */ } };
+  // ── Updates (03-Dec-2026) ── The installed app has no browser reload button. The page is fetched
+  // network-first on every open (sw.js), but a phone keeps the app alive in the background for days.
+  // So: the app compares its own build (the hashed /assets/index-*.js it was loaded with) with the one
+  // the server has now - on open and whenever it comes back to the foreground, at most once a minute -
+  // and offers "Update"; and the menu has "Reload app" for anyone who wants to force it.
+  const [newVersion, setNewVersion] = useState(false);
+  const [reloading, setReloading] = useState(false);
+  useEffect(() => {
+    const mine = document.querySelector('script[type="module"][src*="/assets/index-"]')?.getAttribute('src');
+    if (!mine) return undefined;   // dev server: no hashed build to compare
+    let last = 0;
+    const check = async () => {
+      if (document.visibilityState !== 'visible' || Date.now() - last < 60000 || !navigator.onLine) return;
+      last = Date.now();
+      try {
+        // Own address + no-store: sw.js lets it through to the server (an older sw.js caches /m).
+        const html = await (await fetch('/m?version-check=1', { cache: 'no-store', credentials: 'same-origin' })).text();
+        const live = html.match(/\/assets\/index-[\w-]+\.js/)?.[0];
+        if (live && !mine.endsWith(live)) setNewVersion(true);
+      } catch { /* offline - try next time */ }
+    };
+    check();
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('focus', check);
+    return () => { document.removeEventListener('visibilitychange', check); window.removeEventListener('focus', check); };
+  }, []);
+  // Hard refresh: newest service worker, drop the app's cached files, load again from the server.
+  // Sign-in and the saved conversation are kept (cookie / localStorage, not these caches).
+  const hardRefresh = async () => {
+    setReloading(true);
+    buzz(10);
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      await reg?.update();
+      const keys = (await window.caches?.keys()) || [];
+      await Promise.all(keys.filter((k) => k.startsWith('ask-')).map((k) => window.caches.delete(k)));
+    } catch { /* reload anyway */ }
+    window.location.reload();
+  };
+  const builtAt = (() => {
+    const d = new Date(import.meta.env.VITE_BUILT_AT || '');
+    return Number.isNaN(d.getTime()) ? null
+      : d.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+  })();
+
   const installKind = installHidden ? null
     : (typeof window !== 'undefined' && !window.isSecureContext) ? 'insecure'
       : installEvt ? 'prompt' : isIos() ? 'ios' : null;
@@ -129,9 +174,31 @@ export default function MobileAsk() {
   const sendRef = useRef(null);
   const firstName = (user?.full_name || user?.username || '').split(/\s+/)[0];
 
-  // Push to talk: what was heard is sent the moment the user lets go.
-  const onDone = useCallback((heard) => sendRef.current?.(heard), []);
-  const { voiceOk, listening, lang, setLang, voiceMsg, setVoiceMsg, start, finish, stopVoice, releaseMic } = useAskVoice({ text, setText, onDone });
+  // Voice never sends by itself (03-Dec-2026: speech recognition gets words wrong, and a wrong question
+  // went straight to the assistant). What was heard lands in the box for a look: fix a word, then Send.
+  const [review, setReview] = useState(false);
+  const silenceRef = useRef(null);
+  const handsFree = useRef(false);
+  const [hfUi, setHfUi] = useState(false);   // mirrors handsFree for the hint text
+  const setHF = (v) => { handsFree.current = v; setHfUi(v); };
+  const onDone = useCallback(() => { clearTimeout(silenceRef.current); setReview(true); buzz(10); }, []);
+  // Hands-free (tapped) listening ends by itself after a pause; held listening ends when let go.
+  const finishRef = useRef(null);
+  const onSpeech = useCallback(() => {
+    clearTimeout(silenceRef.current);
+    if (handsFree.current) silenceRef.current = setTimeout(() => finishRef.current?.(), 2200);
+  }, []);
+  const {
+    voiceOk, listening, lang, setLang, relang, voiceMsg, setVoiceMsg, start, finish, cancel, stopVoice, releaseMic,
+  } = useAskVoice({ text, setText, onDone, onSpeech, continuous: true, keepStream: false });
+  finishRef.current = finish;
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (!listening) { setElapsed(0); return undefined; }
+    const t0 = Date.now();
+    const iv = setInterval(() => setElapsed(Math.floor((Date.now() - t0) / 1000)), 500);
+    return () => clearInterval(iv);
+  }, [listening]);
 
   useEffect(() => { save(convId, msgs); }, [convId, msgs, save]);
 
@@ -199,6 +266,7 @@ export default function MobileAsk() {
     if (!message || busy || !online) return;
     buzz(10);
     stopVoice();
+    setReview(false);
     taRef.current?.blur();
     setMsgs((m) => [...m, { role: 'user', text: message, at: timeNow() }]);
     setText(''); setBusySince(Date.now());
@@ -226,43 +294,62 @@ export default function MobileAsk() {
   sendRef.current = send;
   const stop = () => abortRef.current?.abort();
 
-  // ── Push to talk ──
-  // Press and hold: listen. Let go: stop, and what was heard is sent (onDone above). A quick tap only
-  // shows how to use it. The first press may show the browser's microphone prompt - if it was let go
-  // while that was open, nothing is recorded and the user is told the mic is ready.
+  // ── Voice ──
+  // TAP the mic: hands-free - it listens through short pauses and stops by itself ~2 s after you stop
+  //   speaking (or tap ✓). HOLD the mic: it listens while held; let go to finish, SLIDE LEFT to cancel.
+  // Either way the words go into the box for review (onDone above) - nothing is sent until Send.
+  // Cancel (✕) throws the words away at any time.
   const holding = useRef(false);
   const pressedAt = useRef(0);
-  const pressStart = async () => {
-    if (!voiceOk || busy || holding.current) return;
+  const startX = useRef(0);
+  const [cancelArmed, setCancelArmed] = useState(false);
+  const pressStart = async (x = 0) => {
+    if (!voiceOk || busy) return;
+    if (listening) { buzz(8); clearTimeout(silenceRef.current); finish(); return; }   // ✓ while hands-free
+    if (holding.current) return;
     holding.current = true;
+    setHF(false);
     pressedAt.current = Date.now();
+    startX.current = x;
+    setCancelArmed(false);
+    setReview(false);
     buzz(15);
     setText('');
-    const r = await start();
+    const r = await start({ fresh: true });
     if (!r.started) { holding.current = false; return; }
-    if (!holding.current) {   // let go before the microphone opened
-      stopVoice();
-      setVoiceMsg(r.waitedMs > 600
-        ? { kind: 'info', text: 'Microphone ready - now hold the mic while you speak.' }
-        : { kind: 'info', text: 'Hold the mic while you speak, then let go to send.' });
-    }
+    // Let go while the microphone was opening (or the permission prompt was up): carry on hands-free.
+    // Nothing heard in 8 s ends the session (useAskVoice).
+    if (!holding.current) setHF(true);
+  };
+  const pressMove = (x) => {
+    if (!holding.current || handsFree.current) return;
+    const armed = startX.current - x > 70;
+    if (armed !== cancelArmed) { buzz(armed ? 20 : 5); setCancelArmed(armed); }
+  };
+  const doCancel = () => {
+    clearTimeout(silenceRef.current);
+    holding.current = false; setHF(false);
+    setCancelArmed(false); setReview(false);
+    buzz(20);
+    cancel();
   };
   const pressEnd = () => {
     if (!holding.current) return;
     holding.current = false;
-    if (Date.now() - pressedAt.current < 350) {
-      stopVoice();
-      setVoiceMsg({ kind: 'info', text: 'Hold the mic while you speak, then let go to send.' });
+    if (cancelArmed) { doCancel(); return; }
+    if (Date.now() - pressedAt.current < 350) {   // a tap: keep listening, hands-free
+      setHF(true);
       return;
     }
     buzz(8);
     finish();
   };
+  const clearText = () => { setText(''); setReview(false); stopVoice(); taRef.current?.focus(); };
 
   const newChat = () => {
     if (busy) stop();
     if (convId) resetCcChat(convId).catch(() => {});
-    setConvId(null); setMsgs([]); setText(''); stopVoice();
+    setConvId(null); setMsgs([]); setText(''); stopVoice(); setReview(false);
     buzz();
   };
   const signOut = async () => { releaseMic(); setSheet(false); await logout(); navigate('/login', { replace: true }); };
@@ -301,6 +388,17 @@ export default function MobileAsk() {
         </div>
         <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-[2px] bg-brand" />
       </header>
+
+      {newVersion && (
+        <div role="status" className="ma-fade flex shrink-0 items-center gap-2 border-b border-brand/20 bg-brand-soft px-4 py-2 text-[13.5px] text-content">
+          <RefreshCw size={15} className="shrink-0 text-brand" aria-hidden="true" />
+          <span className="flex-1">A new version of the app is ready.</span>
+          <button type="button" onClick={hardRefresh} disabled={reloading}
+                  className="min-h-[34px] rounded-full bg-brand px-3.5 text-[13px] font-semibold text-white disabled:opacity-60">
+            {reloading ? 'Updating…' : 'Update'}
+          </button>
+        </div>
+      )}
 
       {!online && (
         <div className="flex shrink-0 items-center gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2 text-[13px] text-content">
@@ -349,8 +447,8 @@ export default function MobileAsk() {
               </p>
               {/* Plain text, not a button-like icon: the only mic to press is the one in the composer below. */}
               <div className="mt-8 flex flex-col items-center gap-1 text-[13.5px] text-content-muted">
-                <span><b className="text-content">Hold the mic</b> below and speak - let go to send</span>
-                <span>or type your question</span>
+                <span><b className="text-content">Tap the mic</b> below and speak - or hold it while you talk</span>
+                <span>You check the words before anything is sent. Or just type.</span>
                 <span aria-hidden="true" className="mt-2 text-[18px] text-brand">↓</span>
               </div>
             </section>
@@ -386,23 +484,69 @@ export default function MobileAsk() {
 
       <footer className="relative z-20 shrink-0 border-t border-line bg-card/95 px-3 pb-[max(0.6rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur">
         <div className="mx-auto w-full max-w-[720px]">
-          {(voiceMsg || listening) && (
-            <div role="status" className={`mb-2 flex items-center gap-2 rounded-xl px-3 py-2 text-[13.5px] ${voiceMsg?.kind === 'error' ? 'bg-danger/10 text-danger' : 'bg-brand-soft text-content'}`}>
-              {listening
-                ? <span aria-hidden="true" className="ma-wave shrink-0"><i /><i /><i /><i /></span>
-                : <Mic size={15} className="shrink-0" aria-hidden="true" />}
-              <span className="flex-1">{listening ? 'Listening… let go to send' : voiceMsg.text}</span>
-              {!listening && <button type="button" onClick={() => setVoiceMsg(null)} aria-label="Dismiss" className="-m-1 p-1"><X size={14} /></button>}
+          {listening ? (
+            /* While listening: what it is doing, how long, the language (switchable mid-sentence) and how to stop. */
+            <div role="status" aria-live="polite"
+                 className={`mb-2 rounded-2xl px-3 py-2 transition-colors duration-fast ${cancelArmed ? 'bg-danger/10 text-danger' : 'bg-brand-soft text-content'}`}>
+              <div className="flex items-center gap-2 text-[13.5px]">
+                {cancelArmed
+                  ? <X size={15} className="shrink-0" aria-hidden="true" />
+                  : <span aria-hidden="true" className="ma-wave shrink-0"><i /><i /><i /><i /></span>}
+                <span className="font-semibold">{cancelArmed ? 'Let go to cancel' : 'Listening'}</span>
+                <span className="tabular-nums text-content-muted">{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}</span>
+                <span className="flex-1" />
+                <div role="radiogroup" aria-label="Voice language" className="flex rounded-full border border-line bg-card p-0.5 text-[12px]">
+                  {[['hi-IN', 'Hinglish'], ['en-IN', 'English']].map(([k, l]) => (
+                    <button key={k} type="button" role="radio" aria-checked={lang === k}
+                            onClick={() => { if (lang !== k) { buzz(); relang(k); } }}
+                            className={`min-h-[30px] rounded-full px-2.5 font-medium ${lang === k ? 'bg-brand text-white' : 'text-content-secondary'}`}>{l}</button>
+                  ))}
+                </div>
+              </div>
+              <div className="mt-1 text-[12px] text-content-muted">
+                {cancelArmed ? 'Your words will be thrown away.'
+                  : hfUi ? 'Speak - it stops by itself when you pause. Tap ✓ when done, ✕ to cancel.'
+                    : 'Let go when done · slide ← to cancel'}
+              </div>
+            </div>
+          ) : review && hasText ? (
+            <div role="status" className="mb-2 flex items-center gap-2 rounded-xl bg-brand-soft px-3 py-2 text-[13.5px] text-content">
+              <Check size={15} className="shrink-0 text-brand" aria-hidden="true" />
+              <span className="flex-1">Is this what you said? Fix any word, then send.</span>
+              <button type="button" onClick={() => { pressStart(); pressEnd(); }} disabled={!voiceOk || busy || !online}
+                      className="-my-1 flex min-h-[34px] items-center gap-1 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-medium text-content-secondary">
+                <Mic size={13} aria-hidden="true" /> Again
+              </button>
+            </div>
+          ) : voiceMsg && (
+            <div role="status" className={`mb-2 flex items-center gap-2 rounded-xl px-3 py-2 text-[13.5px] ${voiceMsg.kind === 'error' ? 'bg-danger/10 text-danger' : 'bg-brand-soft text-content'}`}>
+              <Mic size={15} className="shrink-0" aria-hidden="true" />
+              <span className="flex-1">{voiceMsg.text}</span>
+              <button type="button" onClick={() => setVoiceMsg(null)} aria-label="Dismiss" className="-m-1 p-1"><X size={14} /></button>
             </div>
           )}
 
-          <div className={`flex items-end gap-1.5 rounded-[26px] border bg-card py-1 pl-4 pr-1 transition-[border-color,box-shadow] duration-fast ${listening ? 'border-brand shadow-glow-violet' : 'border-line-strong focus-within:border-brand/60 focus-within:ring-2 focus-within:ring-brand/15'}`}>
+          <div className={`flex items-end gap-1.5 rounded-[26px] border bg-card py-1 pr-1 transition-[border-color,box-shadow] duration-fast ${listening ? 'pl-1' : 'pl-4'} ${listening
+            ? (cancelArmed ? 'border-danger' : 'border-brand shadow-glow-violet')
+            : 'border-line-strong focus-within:border-brand/60 focus-within:ring-2 focus-within:ring-brand/15'}`}>
+            {listening && (
+              <button type="button" onClick={doCancel} aria-label="Cancel - throw these words away"
+                      className={`grid h-12 w-12 shrink-0 place-items-center rounded-full transition-colors duration-fast ${cancelArmed ? 'bg-danger text-white' : 'bg-subtle text-content-secondary active:bg-raised'}`}>
+                <X size={20} strokeWidth={2.25} />
+              </button>
+            )}
             <textarea ref={taRef} value={text} onChange={(e) => setText(e.target.value)} rows={1} readOnly={listening}
                       enterKeyHint="send" autoComplete="off" autoCorrect="on" spellCheck
                       onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
                       aria-label="Your question"
-                      placeholder={listening ? 'Listening…' : 'Type your question…'}
-                      className="max-h-[132px] min-h-[46px] flex-1 resize-none bg-transparent py-3 text-[16px] leading-[22px] text-content placeholder:text-content-muted focus:outline-none" />
+                      placeholder={listening ? 'Speak now…' : 'Type your question…'}
+                      className={`max-h-[132px] min-h-[46px] flex-1 resize-none bg-transparent py-3 text-[16px] leading-[22px] text-content placeholder:text-content-muted focus:outline-none ${cancelArmed ? 'line-through opacity-50' : ''}`} />
+            {hasText && (
+              <button type="button" onClick={clearText} aria-label="Clear"
+                      className="grid h-12 w-9 shrink-0 place-items-center text-content-muted active:text-content">
+                <X size={18} />
+              </button>
+            )}
             {hasText ? (
               <button type="button" onClick={() => send()} disabled={busy || !online} aria-label="Send"
                       className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-brand text-white shadow-glow-1 transition-transform duration-fast active:scale-95 disabled:opacity-40">
@@ -410,20 +554,27 @@ export default function MobileAsk() {
               </button>
             ) : (
               <button type="button" disabled={!voiceOk || busy || !online}
-                      onPointerDown={(e) => { e.preventDefault(); e.currentTarget.setPointerCapture?.(e.pointerId); pressStart(); }}
+                      onPointerDown={(e) => { e.preventDefault(); e.currentTarget.setPointerCapture?.(e.pointerId); pressStart(e.clientX); }}
+                      onPointerMove={(e) => pressMove(e.clientX)}
                       onPointerUp={pressEnd} onPointerCancel={pressEnd} onContextMenu={(e) => e.preventDefault()}
-                      onKeyDown={(e) => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); pressStart(); } }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape' && listening) { e.preventDefault(); doCancel(); return; }
+                        if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); pressStart(); }
+                      }}
                       onKeyUp={(e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); pressEnd(); } }}
-                      aria-label="Hold to talk" aria-pressed={listening}
-                      title={voiceOk ? 'Hold to talk' : 'Voice needs Chrome or Safari on the HTTPS address'}
+                      aria-label={listening ? (hfUi ? 'Done speaking' : 'Listening - let go when done') : 'Speak - tap, or hold while you talk'}
+                      aria-pressed={listening}
+                      title={voiceOk ? 'Tap to speak, or hold while you talk' : 'Voice needs Chrome or Safari on the HTTPS address'}
                       className={`ma-ptt grid h-12 w-12 shrink-0 place-items-center rounded-full transition-transform duration-fast disabled:opacity-40 ${listening
-                        ? `scale-110 bg-brand text-white ${motionOK ? 'ma-ring' : ''}` : 'bg-brand text-white shadow-glow-1'}`}>
-                <Mic size={22} strokeWidth={2} />
+                        ? `bg-brand text-white ${hfUi ? '' : 'scale-110'} ${motionOK && !cancelArmed ? 'ma-ring' : ''}` : 'bg-brand text-white shadow-glow-1'}`}>
+                {listening && hfUi ? <Check size={22} strokeWidth={2.5} /> : <Mic size={22} strokeWidth={2} />}
               </button>
             )}
           </div>
           <div className="mt-1.5 text-center text-[11.5px] text-content-muted">
-            {voiceOk ? 'Hold the mic to talk · or type' : 'Type your question - voice needs the HTTPS address'}
+            {!voiceOk ? 'Type your question - voice needs the HTTPS address'
+              : listening ? '✕ cancels · nothing is sent until you press Send'
+                : 'Tap the mic to speak, or hold it · or type'}
           </div>
         </div>
       </footer>
@@ -457,6 +608,16 @@ export default function MobileAsk() {
                 <ChevronRight size={16} className="text-content-muted" />
               </button>
             )}
+            <button type="button" onClick={hardRefresh} disabled={reloading} className={`${row} text-content`}>
+              <RefreshCw size={18} className={`text-content-secondary ${reloading && motionOK ? 'animate-spin' : ''}`} />
+              <span className="flex-1">
+                <span className="block">{reloading ? 'Reloading…' : 'Reload app'}</span>
+                <span className="block text-[12px] text-content-muted">
+                  {newVersion ? 'A new version is ready' : 'Get the latest version'}{builtAt ? ` · this one: ${builtAt}` : ''}
+                </span>
+              </span>
+              {newVersion && <span className="h-2 w-2 rounded-full bg-brand" aria-hidden="true" />}
+            </button>
             <button type="button" onClick={signOut} className={`${row} text-danger`}>
               <LogOut size={18} /><span className="flex-1">Sign out</span>
             </button>

@@ -2,6 +2,8 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 // Straight to the ml-engine (the whole backend since 02-Dec-2026): there is no api-gateway in the MIS app (removed 30-Nov-2026).
+// When this build was made - shown as the version in the mobile Ask app's menu (import.meta.env.VITE_BUILT_AT).
+process.env.VITE_BUILT_AT = process.env.VITE_BUILT_AT || new Date().toISOString();
 const BACKEND = process.env.VITE_BACKEND_URL || 'http://localhost:3101';
 const proxyRoutes = {
   '/api': {

@@ -18,6 +18,18 @@ const WORDS = {
   'टारगेट': 'target', 'बजट': 'budget', 'परसेंट': 'percent', 'प्रतिशत': 'percent', 'करोड़': 'crore', 'लाख': 'lakh',
   'मंथ': 'month', 'वीक': 'week', 'ईयर': 'year', 'लास्ट': 'last', 'यस्टरडे': 'yesterday', 'टुडे': 'today',
   'एक्शन': 'action', 'इनसाइट': 'insight', 'फाइल': 'file', 'एक्सेल': 'Excel', 'शीट': 'sheet', 'सबसे': 'sabse',
+  // English words people use when asking the MIS (03-Dec-2026: these came out letter-by-letter, e.g. "sho")
+  'शो': 'show', 'कंपेयर': 'compare', 'कंपेयरिंग': 'comparing', 'कंपैरिजन': 'comparison', 'टोटल': 'total',
+  'एवरेज': 'average', 'ट्रेंड': 'trend', 'प्रॉफिट': 'profit', 'रेवेन्यू': 'revenue', 'वैल्यू': 'value',
+  'क्वांटिटी': 'quantity', 'आर्टिकल': 'article', 'आर्टिकल्स': 'articles', 'ब्रांड': 'brand', 'ब्रांड्स': 'brands',
+  'एरिया': 'area', 'सिटी': 'city', 'स्टेट': 'state', 'ब्रांच': 'branch', 'हाईएस्ट': 'highest', 'लोएस्ट': 'lowest',
+  'बेस्ट': 'best', 'वर्स्ट': 'worst', 'परफॉर्मेंस': 'performance', 'परफॉर्मिंग': 'performing', 'वाइज': 'wise',
+  'वाइज़': 'wise', 'बाय': 'by', 'डे': 'day', 'डेज': 'days', 'वीकली': 'weekly', 'मंथली': 'monthly', 'डेली': 'daily',
+  'कल': 'kal', 'आज': 'aaj', 'पिछले': 'pichhle', 'पिछला': 'pichhla', 'इस': 'is', 'महीने': 'mahine', 'हफ्ते': 'hafte',
+  'जनवरी': 'January', 'फरवरी': 'February', 'मार्च': 'March', 'अप्रैल': 'April', 'मई': 'May', 'जून': 'June',
+  'जुलाई': 'July', 'अगस्त': 'August', 'सितंबर': 'September', 'अक्टूबर': 'October', 'नवंबर': 'November', 'दिसंबर': 'December',
+  'फुटफॉल': 'footfall', 'कन्वर्जन': 'conversion', 'बिल': 'bill', 'बिल्स': 'bills', 'एटीवी': 'ATV', 'एएसपी': 'ASP',
+  'इन्वेंटरी': 'inventory', 'एजिंग': 'ageing', 'सेल-थ्रू': 'sell-through', 'रिटर्न': 'return', 'रिटर्न्स': 'returns',
   // common Hindi words whose Hinglish spelling the phonetic rules would miss
   'में': 'mein', 'है': 'hai', 'हैं': 'hain', 'नहीं': 'nahi', 'क्यों': 'kyon', 'क्या': 'kya', 'कौन': 'kaun',
   'कौनसा': 'kaunsa', 'कौनसे': 'kaunse', 'ज़्यादा': 'zyada', 'ज्यादा': 'zyada', 'यह': 'yeh', 'वह': 'woh',
