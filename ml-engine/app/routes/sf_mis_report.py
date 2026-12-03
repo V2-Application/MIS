@@ -1756,24 +1756,54 @@ ALC_DIMS = ({"ST_CD", "MAJ_CAT", "DT", "GEN_ART_NUMBER", "NEW_COLOR_CODE"} | set
 ALC_NOTE = ("Allocation is the LATEST ARS run (BRONZE.ARS_ST_GEN_CLR, newest session), read at "
             "store x gen article x NEW_COLOR_CODE - the same on every DATE row. Only the row's own "
             "quantities, so they add up at any grain. It fills the rows other measures produce: pick "
-            "at least one other measure. Group by NEW_COLOR_CODE (not COLOR); anything finer "
-            "(variant, size, vendor, ART_TYPE ...) blanks these columns.")
+            "at least one other measure. Group by NEW_COLOR_CODE (not COLOR). With GEN_ART_NUMBER and "
+            "NEW_COLOR_CODE in the rows, article attributes (GEN_ART_DESC, MRP, REG_SEG, vendor, M_ "
+            "attributes, an ART_TYPE filter ...) are fine: the quantity sits once per gen x colour "
+            "(and store, if grouped), so totals stay right. Anything else outside these "
+            "(variant, size, COLOR ...) blanks these columns.")
 
 
 def _alc_cols(defn):
     return [f"Q_{ALC_PERIOD}__{m}" for m in (defn.get("alc_measures") or [])]
 
 
+# ARTICLE DESCRIPTORS ON A GEN x COLOUR ROW (asked 03-Dec-2026 for DC-MJ-GEN-CLR, whose rows are gen
+# article x NEW_COLOR_CODE but also carry MRP, REG_SEG, vendor, the M_ attributes ...). None of them
+# is in the extract, and before this any one of them blanked the Allocation columns. When the report
+# is AT LEAST gen article x colour, they are product-master attributes riding on that key: the block
+# is read at the key the extract does resolve and joined on that key alone.
+#
+# COUNTED ONCE PER KEY. The master is per VARIANT, so a gen x colour can still split across rows -
+# measured 03-Dec-2026 on the latest run: 6,742 of 56,669 gen x colour keys carry more than one
+# RANGE_SEGMENT, 36 more than one MRP. Repeating the run's quantity on each of those rows would
+# overstate every total above them, so it sits on ONE row per key (ordered by the descriptors) and
+# the others read blank. Filters on a descriptor (ART_TYPE ...) are not re-applied inside the block:
+# it only fills rows the other measures produced, which those filters have already narrowed.
+#
+# Only at gen x colour or finer: below that (say MAJ_CAT x REG_SEG) one row per key would hand a whole
+# category's allocation to whichever segment sorts first - that is still blank.
+ALC_ATTR_DIMS = set(base.PROD_ATTRS) | {"GEN_ART_DESC"}
+
+
 def _alc_block(defn, dims):
-    """(sql | None, null_sel): the latest ARS session grouped to `dims` (never DT), or NULL columns
-    when the report groups / filters on something the extract cannot resolve."""
+    """(sql | None, null_sel, once_by): the latest ARS session grouped to the dims the extract
+    resolves (never DT), or NULL columns when the report groups / filters on something it cannot.
+    once_by: the article descriptors in `dims` (ALC_ATTR_DIMS) - non-empty means the block is keyed
+    on the other dims only and must be placed once per key (see ALC_ATTR_DIMS)."""
     cols = _alc_cols(defn)
     if not cols:
-        return None, []
+        return None, [], []
     dconds = defn.get("dim_filters") or []
     used = set(dims) | set(defn["filters"]) | {f["col"] for f in dconds}
-    if used - ALC_DIMS:
-        return None, [f'CAST(NULL AS FLOAT) AS "{c}"' for c in cols]
+    extra = used - ALC_DIMS
+    if extra and not (extra <= ALC_ATTR_DIMS and {"GEN_ART_NUMBER", "NEW_COLOR_CODE"} <= set(dims)):
+        return None, [f'CAST(NULL AS FLOAT) AS "{c}"' for c in cols], []
+    # At gen x colour the hierarchy is a descriptor too: the row takes SEG / DIV / SUB_DIV / SSN off
+    # the variant, the block off the category (MIN per MAJ_CAT), and 103 of 55,279 keys disagree on
+    # SSN (03-Dec-2026) - joined on, they would lose their allocation. Filters on them still apply.
+    desc = extra | (set(LIVE_HIER_DIMS) if extra else set())
+    once_by = [c for c in dims if c in desc]
+    dims = [c for c in dims if c not in desc]
 
     def e(c):
         if c in ("ST_CD", "MAJ_CAT", "GEN_ART_NUMBER", "NEW_COLOR_CODE") or c in LIVE_HIER_DIMS:
@@ -1784,14 +1814,15 @@ def _alc_block(defn, dims):
 
     w = []
     for k, vals in defn["filters"].items():
-        if k == "DT":
+        if k == "DT" or k in extra:
             continue
         if not vals:
             w.append("FALSE")
         else:
             lits = ", ".join(base._q(str(v).strip().upper()) for v in vals)
             w.append(f"UPPER(TRIM(TO_VARCHAR({e(k)}))) IN ({lits})")
-    w += _dim_where([f for f in dconds if f["col"] != "DT"], e, ALC_DIMS - {"DT"})
+    w += _dim_where([f for f in dconds if f["col"] != "DT" and f["col"] not in extra], e,
+                    ALC_DIMS - {"DT"})
     meas = defn.get("alc_measures") or []
     hier = ", ".join(f"cm.{c}" for c in LIVE_HIER_DIMS)
     # The category under the master's spelling where the master knows it (as GND), so the key meets
@@ -1807,10 +1838,10 @@ def _alc_block(defn, dims):
     grp_d = ", ".join(e(c) for c in dims)
     sql = (f"SELECT {sel_d + ', ' if dims else ''}"
            + ", ".join(f'ROUND(SUM(f."{m}"),4) AS "Q_{ALC_PERIOD}__{m}"' for m in meas)
-           + f" FROM {src} f{_plan_joins(used)}"
+           + f" FROM {src} f{_plan_joins(used - extra)}"
            + ((" WHERE " + " AND ".join(w)) if w else "")
            + (f" GROUP BY {grp_d}" if dims else ""))
-    return sql, []
+    return sql, [], once_by
 
 
 RXL_TBL = "V2RETAIL.AKS_GOLD.VW_STORE_DAY_RXL_SALE"
@@ -4493,11 +4524,12 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
     gnd_sel = [f'{"jg" if _GND_MEAS_SRC[c.split("__")[1]][0] == "g" else "jf"}."{c}"'
                for c in _gnd_cols(defn)] if (gnd_g or gnd_f) else []
     # ALLOCATION - enrich only, like GND (see ALC_MEASURES): the latest ARS run grouped to the dims.
-    alc_blk, alc_null = _alc_block(defn, dims)
+    alc_blk, alc_null, alc_once = _alc_block(defn, dims)
+    alc_keys = [c for c in dims if c not in alc_once]
     if not parts and _alc_cols(defn):
         raise HTTPException(400, "The Allocation columns fill the rows other measures produce - pick "
                                  "at least one other measure (a sale window, a stock tag ...) beside them.")
-    alc_sel = [f'alc."{c}"' for c in _alc_cols(defn)] if alc_blk else []
+    alc_sel = [f'alc."{c}" AS "{c}"' for c in _alc_cols(defn)] if alc_blk else []
     if not parts:
         raise HTTPException(400, "Every column in this report is a plan column the plan cannot "
                                  "resolve at this grouping, so there is nothing to read. "
@@ -4617,13 +4649,22 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
         else:
             frm += f" CROSS JOIN ({blk}) {al}"
     # ALLOCATION, LEFT JOINed the same way as GND: text keys UPPER / TRIM, never DT (one run).
+    # Article descriptors in the grouping (alc_once, see ALC_DIMS): joined on the extract's own key
+    # only, and the value kept on ONE row of each key (per day in a by-DATE run) - the rest blank.
     if alc_blk:
-        if dims:
+        if alc_keys:
             on = " AND ".join(f"EQUAL_NULL(UPPER(TRIM(TO_VARCHAR({_coal(prior, c)}))), "
-                              f"UPPER(TRIM(TO_VARCHAR(alc.{c}))))" for c in dims)
+                              f"UPPER(TRIM(TO_VARCHAR(alc.{c}))))" for c in alc_keys)
             frm += f" LEFT JOIN ({alc_blk}) alc ON {on}"
         else:
             frm += f" CROSS JOIN ({alc_blk}) alc"
+        if alc_once:
+            part = ", ".join(f"alc.{c}" for c in alc_keys)
+            if by_day and "DT" in join_keys:
+                part += f", {_coal(prior, 'DT')}"
+            order = ", ".join(f"{_coal(prior, c)} NULLS LAST" for c in alc_once)
+            first = f"ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {order}) = 1"
+            alc_sel = [f'CASE WHEN {first} THEN alc."{c}" END AS "{c}"' for c in _alc_cols(defn)]
     # ARTICLE H/V on (generic[, store][, day]) - hv_sql is one row per key, so it only adds columns.
     # A variant row finds its generic through the product master.
     if ahv_on:
