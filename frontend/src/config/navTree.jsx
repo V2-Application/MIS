@@ -33,7 +33,7 @@ import {
   GitCompareArrows, Boxes, Play, Table2, LayoutGrid, LineChart, Activity, Share2,
   SlidersHorizontal, ListOrdered, Map as MapIcon,
   Truck, ClipboardList, PackageSearch, GraduationCap, Scale, ShoppingCart, PackageOpen, Workflow,
-  MonitorSmartphone,
+  MonitorSmartphone, Palette,
 } from 'lucide-react';
 
 export const GROUPS = [
@@ -160,6 +160,10 @@ export const GROUPS = [
           // are one report zoomed, sharing the session, the filters and the export - and because
           // three links to the same path would all light up as the active route.
           { to: '/sf-alloc-report', label: 'Allocation', icon: Truck, perm: 'sfwg_mis_alloc:view' },
+          // ARS Store x Gen x Colour (03-Dec-2026) - BRONZE.ARS_ST_GEN_CLR, the raw ARS extract with
+          // its own column names, on the latest session loaded. Asked for as its own entry, so it is
+          // the Allocation page locked to that grain at its own path (no shared active route).
+          { to: '/sf-alloc-gen-clr', label: 'ARS Gen × Colour', icon: Palette, perm: 'sfwg_mis_alloc:view' },
           // The 27 gap workbooks over the same run — its own nav item and not a tab of the page
           // above, because it answers a different question. That page is "what did the run decide";
           // this one is "which of the 27 things we check went wrong today", and it opens on a

@@ -173,11 +173,15 @@ function Breakdown({ title, rows, note, limit = 8 }) {
   );
 }
 
-export default function SfAllocReport() {
+/* Grains that have their OWN nav item (passed in as `fixedLevel`) rather than a tab on this page:
+   ars_gen_clr is the raw BRONZE.ARS_ST_GEN_CLR extract, asked for as a separate Allocation entry. */
+const OWN_PAGE_LEVELS = new Set(['ars_gen_clr']);
+
+export default function SfAllocReport({ fixedLevel = null, title = 'Allocation' } = {}) {
   const [sp, setSp] = useSearchParams();
   // The grain lives in the URL, so a link to "the category gap on this run" is a link, not a
   // screenshot and an instruction.
-  const level = sp.get('level') || 'var_art';
+  const level = fixedLevel || sp.get('level') || 'var_art';
   const [meta, setMeta] = useState(null);
   const [session, setSession] = useState('');
   const [conds, setConds] = useState({});         // {COL: {op, vals|v1|v2}} — one per column
@@ -519,7 +523,7 @@ export default function SfAllocReport() {
       <div>
         <h1 className="flex items-center gap-2 text-xl sm:text-2xl font-bold text-gray-800 dark:text-gray-100">
           <Truck className="text-teal-500 shrink-0" size={24} />
-          Snowflake MIS — Allocation
+          Snowflake MIS — {title}
         </h1>
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400 max-w-5xl">
           What the ARS run decided. Pick a <span className="font-semibold">session</span> — a run is
@@ -558,9 +562,9 @@ export default function SfAllocReport() {
 
       {/* The three grains. Same run, same filters underneath — this is a zoom control, not three
           reports, which is why it sits above the session picker rather than in the nav. */}
-      <div className="-mx-1 overflow-x-auto px-1 pb-1">
+      {!fixedLevel && <div className="-mx-1 overflow-x-auto px-1 pb-1">
         <div className="flex gap-1 w-max">
-          {(meta?.levels || []).map(lv => (
+          {(meta?.levels || []).filter(lv => !OWN_PAGE_LEVELS.has(lv.key)).map(lv => (
             <button key={lv.key} onClick={() => switchLevel(lv.key)}
               title={`${lv.grain} — ${lv.view}`}
               className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold border transition ${
@@ -572,7 +576,7 @@ export default function SfAllocReport() {
           ))}
           {!meta && <span className="text-xs text-gray-400 py-1.5">loading grains…</span>}
         </div>
-      </div>
+      </div>}
 
       <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-2">
         <div className="flex flex-wrap items-end gap-2">

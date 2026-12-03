@@ -1722,6 +1722,97 @@ def _gnd_blocks(defn, dims):
     return g_sql, f_sql, []
 
 
+# ── ALLOCATION (ARS): the LATEST ARS run, store x gen article x colour ─────────────────────────
+#
+# Asked 03-Dec-2026 ("always pick latest version"): V2RETAIL.BRONZE.ARS_ST_GEN_CLR - the ARS
+# allocation extract the Allocation > ARS Gen x Colour page reads (sf_ars_alloc.ARS_GEN_CLR) - as
+# columns beside the report's sale and stock. ALWAYS THE NEWEST SESSION_ID in the table: an
+# allocation run is one decision at one instant, so there is no window or month axis, and a by-DATE
+# report repeats the latest run on every day (like GND).
+#
+# ONLY THE ROW'S OWN QUANTITIES are offered - they add up at any grain. The roll-up blocks (ALC_QTY,
+# the RNG_SEG / MVGR / FIT blocks, ALC_TTL, the MSA pool) are repeated onto every gen x colour row
+# under their key and would be counted once per row here; read them on the Allocation page, which
+# dedups them. Every column is TEXT in the bronze load and is cast with TRY_TO_DOUBLE.
+#
+# ENRICH ONLY, as GND: LEFT JOINed onto the rows the other measures produce. Resolves the store
+# (ST_CD, its master attributes, ST_TYP), the category and its master SEG / DIV / SUB_DIV / SSN,
+# GEN_ART_NUMBER and NEW_COLOR_CODE (the extract's CLR is the master's NEW_COLOR_CODE: 56,031 of
+# 58,307 gen x colour pairs, against 24,778 for COLOR_CODE and 121 for COLOR - 03-Dec-2026).
+# Anything finer or other (variant, COLOR, size, vendor, ART_TYPE ...) blanks the columns.
+ALC_SRC_TBL = "V2RETAIL.BRONZE.ARS_ST_GEN_CLR"
+ALC_PERIOD = "ALC"
+ALC_MEASURE_GROUPS = {
+    "Before / after the run": ["OPT_MBQ", "BEFORE_ST_TTL", "AFTER_STK_TTL_Q", "OPT_REQ",
+                               "VAR_SHORT_BU", "PD_SALE"],
+    "Allocated / hold": ["ALLOC_Q_MACHINE", "HOLD_QTY", "FROM_HOLD_QTY", "HOLD_Q_INIT",
+                         "HOLD_Q_CLS"],
+    "Warehouse / sizes": ["OPT_MBQ_WH", "OPT_REQ_WH", "BGT_SZ_COUNT", "SZ_COUNT_WITH_MSA",
+                          "SZ_COUNT_AFTER_ALC"],
+}
+ALC_MEASURES = [m for g in ALC_MEASURE_GROUPS.values() for m in g]
+ALC_DIMS = ({"ST_CD", "MAJ_CAT", "DT", "GEN_ART_NUMBER", "NEW_COLOR_CODE"} | set(base.STORE_ATTRS)
+            | {base.PLANT_COL} | set(LIVE_HIER_DIMS))
+ALC_NOTE = ("Allocation is the LATEST ARS run (BRONZE.ARS_ST_GEN_CLR, newest session), read at "
+            "store x gen article x NEW_COLOR_CODE - the same on every DATE row. Only the row's own "
+            "quantities, so they add up at any grain. It fills the rows other measures produce: pick "
+            "at least one other measure. Group by NEW_COLOR_CODE (not COLOR); anything finer "
+            "(variant, size, vendor, ART_TYPE ...) blanks these columns.")
+
+
+def _alc_cols(defn):
+    return [f"Q_{ALC_PERIOD}__{m}" for m in (defn.get("alc_measures") or [])]
+
+
+def _alc_block(defn, dims):
+    """(sql | None, null_sel): the latest ARS session grouped to `dims` (never DT), or NULL columns
+    when the report groups / filters on something the extract cannot resolve."""
+    cols = _alc_cols(defn)
+    if not cols:
+        return None, []
+    dconds = defn.get("dim_filters") or []
+    used = set(dims) | set(defn["filters"]) | {f["col"] for f in dconds}
+    if used - ALC_DIMS:
+        return None, [f'CAST(NULL AS FLOAT) AS "{c}"' for c in cols]
+
+    def e(c):
+        if c in ("ST_CD", "MAJ_CAT", "GEN_ART_NUMBER", "NEW_COLOR_CODE") or c in LIVE_HIER_DIMS:
+            return f"f.{c}"
+        if c == base.PLANT_COL:
+            return base.PLANT_FILT_EXPR
+        return f"sm.{c}"
+
+    w = []
+    for k, vals in defn["filters"].items():
+        if k == "DT":
+            continue
+        if not vals:
+            w.append("FALSE")
+        else:
+            lits = ", ".join(base._q(str(v).strip().upper()) for v in vals)
+            w.append(f"UPPER(TRIM(TO_VARCHAR({e(k)}))) IN ({lits})")
+    w += _dim_where([f for f in dconds if f["col"] != "DT"], e, ALC_DIMS - {"DT"})
+    meas = defn.get("alc_measures") or []
+    hier = ", ".join(f"cm.{c}" for c in LIVE_HIER_DIMS)
+    # The category under the master's spelling where the master knows it (as GND), so the key meets
+    # the MAJ_CAT the sale side displays; the hierarchy off the master, one fixed row per category.
+    src = (f"(SELECT UPPER(TRIM(a.ST_CD)) AS ST_CD, COALESCE(cm.MAJ_CAT, a.MAJ_CAT) AS MAJ_CAT, "
+           f"{hier}, TRY_TO_NUMBER(a.GEN_ART) AS GEN_ART_NUMBER, "
+           f"NVL(NULLIF(TRIM(a.CLR), ''), 'NA') AS NEW_COLOR_CODE, "
+           + ", ".join(f'TRY_TO_DOUBLE(a."{m}") AS "{m}"' for m in meas)
+           + f" FROM {ALC_SRC_TBL} a LEFT JOIN {_gnd_cat_map(False)} cm "
+           f"ON cm.K = UPPER(TRIM(a.MAJ_CAT)) "
+           f"WHERE a.SESSION_ID = (SELECT MAX(SESSION_ID) FROM {ALC_SRC_TBL}))")
+    sel_d = ", ".join(f"{e(c)} AS {c}" for c in dims)
+    grp_d = ", ".join(e(c) for c in dims)
+    sql = (f"SELECT {sel_d + ', ' if dims else ''}"
+           + ", ".join(f'ROUND(SUM(f."{m}"),4) AS "Q_{ALC_PERIOD}__{m}"' for m in meas)
+           + f" FROM {src} f{_plan_joins(used)}"
+           + ((" WHERE " + " AND ".join(w)) if w else "")
+           + (f" GROUP BY {grp_d}" if dims else ""))
+    return sql, []
+
+
 RXL_TBL = "V2RETAIL.AKS_GOLD.VW_STORE_DAY_RXL_SALE"
 RXL_WIN_MEASURES = ["RXL_SALE_V", "RXL_PSF"]
 RXL_CM_MEASURES = ["RXL_FM_V", "RXL_REM_V"]
@@ -2081,6 +2172,8 @@ def _clean_def(d):
     gnd = [m for m in GND_MEASURES if m in want_j]
     want_e = {str(x).strip().upper() for x in (d.get("ahv_measures") or [])}
     ahv = [m for m in AHV_MEASURES if m in want_e]
+    want_q = {str(x).strip().upper() for x in (d.get("alc_measures") or [])}
+    alc = [m for m in ALC_MEASURES if m in want_q]
     if rxl_win and not wins:
         raise HTTPException(400, "RXL Sale V and RXL PSF need at least one window - each is summed "
                                  "over one window's days. Full Month and Remaining Month need none.")
@@ -2160,7 +2253,7 @@ def _clean_def(d):
         raise HTTPException(400, "Windows and Measures go together - a sale column is one measure "
                                  "of one window. Pick at least one of each, or clear both for a "
                                  "stock-only report.")
-    if not wins and not meas and not tags and not ref and not plan and not mmeas and not po and not pvm             and not live and not dvs and not dtw and not asg and not aus and not vnd and not yrn and not fit and not clr and not rxl and not ach and not gnd and not flf and not ahv:
+    if not wins and not meas and not tags and not ref and not plan and not mmeas and not po and not pvm             and not live and not dvs and not dtw and not asg and not aus and not vnd and not yrn and not fit and not clr and not rxl and not ach and not gnd and not flf and not ahv and not alc:
         raise HTTPException(400, "This report would have no measures at all. Pick some windows and "
                                  "measures, some stock tags, some Day Ref measures, some Sale "
                                  "Plan measures, some GRC measures, a Month Plan month and "
@@ -2307,6 +2400,7 @@ def _clean_def(d):
             "gnd_measures": gnd,
             "flf_measures": flf,
             "ahv_measures": ahv,
+            "alc_measures": alc,
             "v2r_rdc_split": bool(d.get("v2r_rdc_split")),
             # Only tags the report also picks - a split of a column the report does not show
             # would be an orphan.
@@ -2389,6 +2483,8 @@ def _cols_for(defn):
     cols += _flf_cols(defn)
     # Article H/V after it, same rule.
     cols += _ahv_cols(defn)
+    # Allocation (latest ARS run) last of all, same rule.
+    cols += _alc_cols(defn)
     return cols
 
 
@@ -4396,6 +4492,12 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
                                  "one other measure (a sale window, a stock tag ...) beside it.")
     gnd_sel = [f'{"jg" if _GND_MEAS_SRC[c.split("__")[1]][0] == "g" else "jf"}."{c}"'
                for c in _gnd_cols(defn)] if (gnd_g or gnd_f) else []
+    # ALLOCATION - enrich only, like GND (see ALC_MEASURES): the latest ARS run grouped to the dims.
+    alc_blk, alc_null = _alc_block(defn, dims)
+    if not parts and _alc_cols(defn):
+        raise HTTPException(400, "The Allocation columns fill the rows other measures produce - pick "
+                                 "at least one other measure (a sale window, a stock tag ...) beside them.")
+    alc_sel = [f'alc."{c}"' for c in _alc_cols(defn)] if alc_blk else []
     if not parts:
         raise HTTPException(400, "Every column in this report is a plan column the plan cannot "
                                  "resolve at this grouping, so there is nothing to read. "
@@ -4427,11 +4529,12 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
         sel = ", ".join([f'{a}."{c}"' for a, _s, cs in parts for c in cs]
                         + plan_null + mplan_null + po_null + live_null + dvs_null + dtw_null
                         + pv_null + asg_null + aus_null + vnd_null + yrn_null + fit_null + clr_null + rxl_null + ach_null + [f'gd."V_{PV_PERIOD}__{m}"' for m in gd_meas]
-                        + gnd_sel + gnd_null + flf_null + ahv_null)
+                        + gnd_sel + gnd_null + flf_null + ahv_null + alc_sel + alc_null)
         frm = ", ".join([f"({s}) {a}" for a, s, _cs in parts]
                         + ([f"({gd_block}) gd"] if gd_block else [])
                         + ([f"({gnd_g}) jg"] if gnd_g else [])
-                        + ([f"({gnd_f}) jf"] if gnd_f else []))
+                        + ([f"({gnd_f}) jf"] if gnd_f else [])
+                        + ([f"({alc_blk}) alc"] if alc_blk else []))
         return _finish(f"{with_sql}SELECT {sel} FROM {frm}", keys, cols, defn, saved_conds, d1)
 
     # FULL OUTER, not LEFT: only ~30% of keys carry both sale and stock, so either side alone would
@@ -4513,6 +4616,14 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
             frm += f" LEFT JOIN ({blk}) {al} ON {on}"
         else:
             frm += f" CROSS JOIN ({blk}) {al}"
+    # ALLOCATION, LEFT JOINed the same way as GND: text keys UPPER / TRIM, never DT (one run).
+    if alc_blk:
+        if dims:
+            on = " AND ".join(f"EQUAL_NULL(UPPER(TRIM(TO_VARCHAR({_coal(prior, c)}))), "
+                              f"UPPER(TRIM(TO_VARCHAR(alc.{c}))))" for c in dims)
+            frm += f" LEFT JOIN ({alc_blk}) alc ON {on}"
+        else:
+            frm += f" CROSS JOIN ({alc_blk}) alc"
     # ARTICLE H/V on (generic[, store][, day]) - hv_sql is one row per key, so it only adds columns.
     # A variant row finds its generic through the product master.
     if ahv_on:
@@ -4584,7 +4695,7 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
                     + dtw_sel + dtw_null + pv_null + asg_null + aus_null + vnd_null + yrn_null + fit_null + clr_null
                     + rxl_null + ach_null
                     + [f'gd."V_{PV_PERIOD}__{m}"' for m in gd_meas]
-                    + gnd_sel + gnd_null + flf_sel + flf_null + ahv_sel)
+                    + gnd_sel + gnd_null + flf_sel + flf_null + ahv_sel + alc_sel + alc_null)
     return _finish(f"{with_sql}SELECT {sel} FROM {frm}", keys, cols, defn, saved_conds, d1)
 
 
@@ -4707,6 +4818,9 @@ def _mis_catalogue_body():
         "ahvMeasures": {"Generic article vs category GP-PSF": [AHV_HV],
                         "Store x variant markdown (ZDISC_ARTL)": [AHV_CART]},
         "ahvNote": AHV_NOTE,
+        # ALLOCATION - the latest ARS run, store x gen article x colour, enrich-only.
+        "alcMeasures": ALC_MEASURE_GROUPS,
+        "alcNote": ALC_NOTE,
     }
 
 
@@ -5173,6 +5287,7 @@ def _resolve(cur, req):
                             "gnd_measures": defn.get("gnd_measures") or [],
                             "flf_measures": defn.get("flf_measures") or [],
                             "ahv_measures": defn.get("ahv_measures") or [],
+                            "alc_measures": defn.get("alc_measures") or [],
                             "filters": req.filters})["filters"]
         # A saved filter and a run filter on the same column INTERSECT rather than replace: the
         # report's own scope is part of what it means, and a viewer must not be able to widen it.

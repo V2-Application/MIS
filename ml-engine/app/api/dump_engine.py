@@ -49,7 +49,7 @@ MIS_VIEW_KINDS = (
     "mis_report", "inv_report", "vert_inv_build",
     "mis_day_load", "mis_health_check", "mis_var_po_load", "mis_month_stock_load", "mis_cc_rebuild",
     "bin_wise", "day_trend", "tna", "var_po_pend", "var_po_report", "scm_report",
-    "alloc_gap", "stmj_gap",
+    "alloc_gap", "stmj_gap", "alloc_gen_clr",
 )
 _MIS_SET = set(MIS_VIEW_KINDS)
 
@@ -1478,7 +1478,8 @@ def _dispatch(view_kind, config):
         return dm.start_inv(_defined(merged))
     simple = {"vert_inv_build": "start_vert_inv_build", "bin_wise": "start_bin", "day_trend": "start_day_trend",
               "tna": "start_tna", "var_po_pend": "start_var_po_pend", "var_po_report": "start_var_po_report",
-              "scm_report": "start_scm", "alloc_gap": "start_alloc_gap", "stmj_gap": "start_stmj_gap"}
+              "scm_report": "start_scm", "alloc_gap": "start_alloc_gap", "stmj_gap": "start_stmj_gap",
+              "alloc_gen_clr": "start_alloc_gen_clr"}
     if view_kind in simple:
         fn = getattr(dm, simple[view_kind], None)
         if fn is None and view_kind == "stmj_gap":

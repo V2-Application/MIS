@@ -242,6 +242,22 @@ export const LEVEL_HELP = {
         + 'store × category × article × colour keys by season. A store total double-counts those.'],
     ],
   },
+  ars_gen_clr: {
+    blurb: 'One row per store × major category × gen article × colour, straight from the ARS extract '
+      + '(BRONZE.ARS_ST_GEN_CLR) with ARS’s own column names. Opens on the latest session loaded.',
+    points: [
+      ['Allocated Q is ALLOC Q MACHINE.', 'That is what shipped to THIS store row. ALC QTY is the '
+        + 'store × major category block and ALC TTL the DC’s total per RDC × gen article × colour — '
+        + 'both repeat onto every row beneath their key, so both are subtotalled once per key.'],
+      ['Five roll-up blocks ride along on every row.', 'Store × maj-cat, then per merged range '
+        + 'segment, range segment, MVGR 1 and fit. Each is counted once per key, never added down '
+        + 'the grid.'],
+      ['Fill rate % is a percent here, not a fraction.', 'The extract stores 0–100, so it is shown '
+        + 'and averaged as it stands.'],
+      ['No after-run shortfall is published.', 'The extract carries the requirement before the run '
+        + '(OPT REQ) but not what is still short after it, so the strip has no gap-closed figure.'],
+    ],
+  },
   maj_cat: {
     blurb: 'One row per store × major category — the balance sheet the run works from: what the '
       + 'category should hold, what it held, what moved and what is still missing.',

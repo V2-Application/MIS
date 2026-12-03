@@ -152,6 +152,9 @@ const VIEW_LABELS = {
   // The ST-MJ line-item GAP dashboard workbook (store / category / region sheets + the counted
   // rows), always for the latest stock day at the moment it fires.
   stmj_gap: 'ST-MJ Gap Dashboard',
+  // BRONZE.ARS_ST_GEN_CLR - the Allocation > ARS Gen × Colour page's CSV, always the latest ARS
+  // session when it fires, optionally one file per RDC / store / category.
+  alloc_gen_clr: 'ARS Store × Gen × Colour',
 };
 // The one kind that produces no output files. Everything about the form and the run row that talks
 // about files/levels/formats is hidden for it, rather than shown with values that do nothing.
@@ -211,7 +214,7 @@ const PICKER_GROUPS = [
   { title: 'Weekly plans', views: ['plan', 'gap', 'flr_segment', 'flr_rev_division', 'flr_rev_subdivision', 'wk_purchase_plan'] },
   { title: 'Monthly plans', views: ['monthly_plan', 'monthly_gap', 'month_plan', 'month_sublevel',
     'month_flr_segment', 'month_flr_rev_division', 'month_flr_rev_subdivision', 'gandola_report'] },
-  { title: 'MIS reports', views: ['mis_report', 'inv_report', 'bin_wise', 'day_trend', 'tna', 'var_po_pend', 'var_po_report', 'scm_report', 'alloc_gap', 'stmj_gap'] },
+  { title: 'MIS reports', views: ['mis_report', 'inv_report', 'bin_wise', 'day_trend', 'tna', 'var_po_pend', 'var_po_report', 'scm_report', 'alloc_gap', 'stmj_gap', 'alloc_gen_clr'] },
   { title: 'Morning chain · no files', views: ['aks_open_stock_load', 'aks_day_ref_load', 'aks_auto_sale_daily'] },
   { title: 'Loaders & checks · no files', views: ['month_kpi_load', 'month_art_kpi_load', 'mis_day_load',
     'mis_month_stock_load', 'aks_day_var_ref_load', 'aks_ajay_pipeline', 'mis_cc_rebuild', 'mis_health_check', 'vert_inv_build'] },
@@ -255,7 +258,7 @@ const TYPE_FAMILY = {
   mis_report: 'MIS Report', day_trend: 'MIS Day Wise Trend', inv_report: 'Inventory Report',
   tna: 'MIS TNA Report', scm_report: 'MIS SCM Report', bin_wise: 'MIS Bin Wise',
   var_po_pend: 'MIS PO Pending Report', var_po_report: 'MIS PO Variant Report',
-  alloc_gap: 'Allocation Gap Reports', stmj_gap: 'ST-MJ Gap Dashboard', wk_purchase_plan: 'Weekly Purchase Plan',
+  alloc_gap: 'Allocation Gap Reports', stmj_gap: 'ST-MJ Gap Dashboard', alloc_gen_clr: 'ARS Store × Gen × Colour', wk_purchase_plan: 'Weekly Purchase Plan',
   gandola_report: 'Gandola Report (SP Live)',
   month_kpi_load: 'Loaders & checks (no files)', month_art_kpi_load: 'Loaders & checks (no files)',
   vert_inv_build: 'Loaders & checks (no files)', mis_day_load: 'Loaders & checks (no files)',
@@ -537,6 +540,15 @@ const ALLOC_GAP_VIEW = 'alloc_gap';
 /* The ST-MJ GAP dashboard. Mirrors STMJ_GAP_VIEW in routes/dumpScheduler.js: a folder and whether
    to include the counted-rows sheet - no period (latest stock day at firing), no filters. */
 const STMJ_GAP_VIEW = 'stmj_gap';
+/* ARS Store × Gen × Colour (BRONZE.ARS_ST_GEN_CLR). Mirrors alloc_gen_clr in dump_sched_rules.py: a
+   folder and an optional split column - no period, no session (always the latest run at firing). */
+const ALC_GC_VIEW = 'alloc_gen_clr';
+const ALC_GC_SPLITS = [
+  { value: '', label: 'One file (whole run)' }, { value: 'RDC', label: 'One file per RDC' },
+  { value: 'ST_CD', label: 'One file per store' }, { value: 'MAJ_CAT', label: 'One file per major category' },
+  { value: 'SEG', label: 'One file per segment' }, { value: 'DIV', label: 'One file per division' },
+  { value: 'SUB_DIV', label: 'One file per sub-division' },
+];
 const PP_VIEW = 'wk_purchase_plan';
 /* Space Plan > Gandola Report. Mirrors GR_VIEW / GR_FORMATS / GR_LEVELS in routes/dumpScheduler.js.
    Report-shaped like D-Monthly (FY + months, filters, month-wise split) but with its OWN levels -
@@ -819,6 +831,7 @@ const FILTER_KEYS_BY_VIEW = {
      the four above. */
   [ALLOC_GAP_VIEW]: [],
   [STMJ_GAP_VIEW]: [],
+  [ALC_GC_VIEW]: [],
 };
 const countFilters = (f) => Object.values(f || {}).reduce((n, v) => n + ((v || []).length ? 1 : 0), 0);
 
@@ -1842,6 +1855,8 @@ export default function DumpScheduler() {
          failure the rolling anchors elsewhere on this page exist to avoid. */
       : form.viewKind === STMJ_GAP_VIEW
         ? { base: restCfg.base, withRows: restCfg.withRows !== false }
+      : form.viewKind === ALC_GC_VIEW
+        ? { base: restCfg.base, ...(restCfg.level ? { level: restCfg.level } : {}) }
       : form.viewKind === ALLOC_GAP_VIEW
         ? { base: restCfg.base, reports: restCfg.reports || [],
             ...((restCfg.session || '').trim() ? { session: restCfg.session.trim() } : {}) }
@@ -2056,6 +2071,8 @@ export default function DumpScheduler() {
            is spelled out rather than shown as 0, which would read as a broken schedule. */
         : vk === STMJ_GAP_VIEW
           ? 'Store + Category + Region sheets'
+        : vk === ALC_GC_VIEW
+          ? (ALC_GC_SPLITS.find(o => o.value === (c.level || ''))?.label || c.level)
         : vk === ALLOC_GAP_VIEW
           ? ((c.reports || []).length ? `${(c.reports || []).length} gap report(s)` : 'All 27 gap reports')
         : ((c.levels || []).map(l => levelOpts.find(o => o.value === l)?.label || l).join(', ') || '—');
@@ -2073,6 +2090,8 @@ export default function DumpScheduler() {
               {(c.columns || []).length ? ` · ${(c.columns || []).length} column(s)` : ' · default columns'}
               {(c.levels || []).length ? ' · file per value' : ''}
             </>
+          ) : vk === ALC_GC_VIEW ? (
+            <>csv · latest ARS run when it fires</>
           ) : vk === STMJ_GAP_VIEW ? (
             <>xlsx · latest stock day when it fires{c.withRows === false ? '' : ' · with ST-MJ-DATA rows'}</>
           ) : vk === ALLOC_GAP_VIEW ? (
@@ -3349,6 +3368,7 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
      better outcome than a form that refuses to save because a catalogue call timed out. */
   const isAllocGap = form.viewKind === ALLOC_GAP_VIEW;
   const isStMjGap = form.viewKind === STMJ_GAP_VIEW;
+  const isAlcGc = form.viewKind === ALC_GC_VIEW;
   const [gapCat, setGapCat] = useState(null);
   useEffect(() => {
     if (!isAllocGap || gapCat) return;
@@ -4261,6 +4281,19 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
                   </div>
                 </>)}
               </div>
+            ) : isAlcGc ? (
+              /* Only how to split it: the run is always the latest session at firing. */
+              <div>
+                <label className={lbl}>Split</label>
+                <select value={form.config.level || ''} onChange={e => setCfg('level', e.target.value)}
+                  className={inp}>
+                  {ALC_GC_SPLITS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
+                <p className="text-[10px] text-gray-400 mt-0.5">
+                  CSV of BRONZE.ARS_ST_GEN_CLR, every column, for the latest ARS session loaded when it
+                  fires — the same file as the Allocation › ARS Gen × Colour page’s Export.
+                </p>
+              </div>
             ) : isStMjGap ? (
               /* Nothing to pick but whether the 138k counted rows ride along: the period is the
                  latest stock day at firing, and the runner waits for the day's build if needed. */
@@ -4343,7 +4376,7 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
                 snapshot, and the day trend carries a width resolved at fire time. All three fell
                 through to the general "Weeks" picker, which offered a fiscal-week list that their
                 validate() never reads — a control that looked like a setting and was ignored. */}
-            {isMisHealth || isVarPoLoad || isMonthStk || isDayVarRef || isAjayPipe || isCcRebuild || isChain || isVpp || isTna || isDayTrend || isVib || isStMjGap ? null : isAllocGap ? (
+            {isMisHealth || isVarPoLoad || isMonthStk || isDayVarRef || isAjayPipe || isCcRebuild || isChain || isVpp || isTna || isDayTrend || isVib || isStMjGap || isAlcGc ? null : isAllocGap ? (
               /* WHICH RUN, and normally the answer is "whichever is latest when this fires".
                  Pinning one is for deliberately re-cutting an old run; on a nightly schedule it
                  freezes the job on the session that happened to be current the day it was saved,
@@ -4656,7 +4689,7 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
               tick-list of the store-report's raw/stock/sale. */}
           {/* Day Wise Trend and TNA have their own Format + Split by above (same `levels` field), so
               the store-report Level / Format / Week-wise split / Parallel are hidden for them too. */}
-          {!isKpi && !isMis && !isInv && !isVib && !isMisLoad && !isMisHealth && !isVarPoLoad && !isMonthStk && !isDayVarRef && !isAjayPipe && !isCcRebuild && !isChain && !isVpp && !isBin && !isScm && !isAllocGap && !isStMjGap && !isDayTrend && !isTna && (
+          {!isKpi && !isMis && !isInv && !isVib && !isMisLoad && !isMisHealth && !isVarPoLoad && !isMonthStk && !isDayVarRef && !isAjayPipe && !isCcRebuild && !isChain && !isVpp && !isBin && !isScm && !isAllocGap && !isStMjGap && !isAlcGc && !isDayTrend && !isTna && (
           <div className={`grid ${isStorePlan ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'} gap-3`}>
             {!isStorePlan && (
               <div>
@@ -4729,7 +4762,7 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
               nothing. */}
           {/* isScm has neither: no period to split on, and its runner builds no Excel workbooks
               per store, so a thread count would be a control that does nothing. */}
-          {!isStorePlan && !isKpi && !isMis && !isInv && !isVib && !isMisLoad && !isMisHealth && !isVarPoLoad && !isMonthStk && !isDayVarRef && !isAjayPipe && !isCcRebuild && !isChain && !isVpp && !isBin && !isScm && !isAllocGap && !isStMjGap && !isDayTrend && !isTna && (
+          {!isStorePlan && !isKpi && !isMis && !isInv && !isVib && !isMisLoad && !isMisHealth && !isVarPoLoad && !isMonthStk && !isDayVarRef && !isAjayPipe && !isCcRebuild && !isChain && !isVpp && !isBin && !isScm && !isAllocGap && !isStMjGap && !isAlcGc && !isDayTrend && !isTna && (
             <div className={`grid ${isPp ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'} gap-3 items-start`}>
               <label className="flex items-start gap-2 text-xs text-gray-600 pt-1">
                 <input type="checkbox" checked={!!form.config.weekSplit}
@@ -5115,6 +5148,9 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
               {isStMjGap
                 ? <>Files land in a subfolder named for the stock day:{' '}
                     <span className="font-mono">&lt;folder&gt;/ST-MJ-GAP_&lt;YYYY-MM-DD&gt;/</span></>
+                : isAlcGc
+                ? <>Files land in a subfolder named for the ARS run:{' '}
+                    <span className="font-mono">&lt;folder&gt;/ALC-GEN-CLR_&lt;session&gt;/</span></>
                 : isAllocGap
                 /* NOT a dated subfolder, and the difference matters. Two firings between two
                    allocation runs are the same numbers; filing them under two dates would say the

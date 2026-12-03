@@ -507,7 +507,114 @@ MAJ_CAT = Level(
                  "grid is filtered to them.", "C07_SEG")],
 )
 
-LEVELS = {lv.key: lv for lv in (VAR_ART, GEN_CLR, MAJ_CAT)}
+# ══════════════════════════════════════════════════════════════════════════════
+# ars_gen_clr — BRONZE.ARS_ST_GEN_CLR, the ARS store x gen article x colour extract as loaded
+# ══════════════════════════════════════════════════════════════════════════════
+# Asked 03-Dec-2026: its own entry under Allocation, and in the report builder and Dump Scheduler.
+# The same run as gen_clr above, but the RAW extract with ARS's own column names (103 columns, no
+# C-numbers) rather than the SILVER gap view. EVERY column is TEXT in the bronze load, so the source
+# is a derived table that casts the measures with TRY_TO_DOUBLE once - every endpoint above then sums
+# and sorts numbers, not strings. Measured on 20261202_163401_044: every measure parses (0 bad
+# values), 3,627,097 rows over 3,625,051 store x maj-cat x gen x colour keys.
+#
+# FILL RATE % IS A PERCENT HERE (max 116), not a fraction - so it is averaged, not listed in pct_cols.
+# THE ROLL-UP BLOCKS are the same five as gen_clr, measured constant per key except FIT (2,745 of its
+# store x maj-cat x fit keys disagree; deduped on MAX all the same). ALLOC_Q_MACHINE is the row's own
+# allocation (321,827 units on that session); ALC_QTY is the store x maj-cat block (18.1M naive).
+ARS_GC_TBL = "V2RETAIL.BRONZE.ARS_ST_GEN_CLR"
+_AG_TEXT = ["ST_CD", "RDC", "SEG", "DIV", "SUB_DIV", "MAJ_CAT", "SIZE_APPLICABLE", "SSN", "GEN_ART",
+            "GEN_ART_DESC", "CLR", "RNG_SEG", "M_RNG_SEG", "FAB_MAIN_MVGR_1", "FAB_MAIN_MVGR_2",
+            "FAB", "FIT", "ALC_GRID", "ART_TYPE", "ART_TYPE_FINAL", "LISTED_REASON",
+            "ALLOC_REASON", "ALLOC_REMARKS"]
+_AG_BLOCKS = [
+    (("ST_CD", "MAJ_CAT"),
+     ["BGT_DISP_Q", "BGT_MBQ", "MAJ_CAT_EXCESS", "BEFORE_ALC_ST_TTL_STK_Q", "AFTER_ALC_ST_TTL_STK_Q",
+      "ST_MJ_REQ", "ALC_QTY", "REQ_REM_Q", "BGT_OPT_CNT"]),
+    (("ST_CD", "MAJ_CAT", "M_RNG_SEG"),
+     ["BGT_MERGE_RNG_SEG_DISP_Q", "BGT_MERGE_RNG_SEG_MBQ", "MERGE_SEG_EXCESS",
+      "BEFORE_ALC_MERGE_RNG_SEG_STK_Q", "AFTER_ALC_MERGE_RNG_SEG_STK_Q", "ST_MERGE_RNG_SEG_REQ",
+      "ALC_MERGE_RNG_SEG_QTY", "ST_MERGE_RNG_SEG_REQ_REM_Q", "MERGE_RNG_SEG_BGT_OPT_CNT"]),
+    (("ST_CD", "MAJ_CAT", "RNG_SEG"),
+     ["BGT_RNG_SEG_DISP_Q", "BGT_RNG_SEG_MBQ", "RNG_SEG_EXCESS", "BEFORE_ALC_RNG_SEG_STK_TTL",
+      "AFTER_ALC_RNG_SEG_STK_Q", "ST_RNG_SEG_REQ", "ALC_RNG_SEG_QTY", "ST_RNG_SEG_REQ_REM_Q",
+      "RNG_SEG_BGT_OPT_CNT"]),
+    (("ST_CD", "MAJ_CAT", "FAB_MAIN_MVGR_1"),
+     ["BGT_FAB_MVGR_1_DISP_Q", "BGT_FAB_MVGR_1_MBQ", "FAB_MVGR_1_EXCESS",
+      "BEFORE_ALC_FAB_MVGR_1_STK_TTL", "AFTER_ALC_MVGR_1_STK_Q", "ST_MVGR_1_REQ", "ALC_MVGR_1_QTY",
+      "ST_MVGR_1_REQ_REM_Q", "MVGR_1_BGT_OPT_CNT"]),
+    (("ST_CD", "MAJ_CAT", "FIT"),
+     ["BGT_FIT_DISP_Q", "BGT_FIT_MBQ", "FIT_EXCESS", "BEFORE_ALC_FIT_STK_TTL", "AFTER_ALC_FIT_STK_Q",
+      "ST_FIT_REQ", "ALC_FIT_QTY", "ST_FIT_REQ_REM_Q", "FIT_BGT_OPT_CNT"]),
+]
+_AG_POOL = {c: (k, "sum") for k, cs in _AG_BLOCKS for c in cs}
+for _c in ("EXTRA_MSA_QTY", "OP_MSA_QTY"):
+    _AG_POOL[_c] = (("RDC", "MAJ_CAT", "GEN_ART", "CLR"), "sum")
+for _c in ("ALC_TTL", "HOLD_TTL", "FROM_HOLD_TTL"):
+    _AG_POOL[_c] = (("RDC", "GEN_ART", "CLR"), "sum")
+_AG_SUM = ["OPT_MBQ", "OPT_MBQ_WH", "SZ_MBQ_BU", "HOLD_MBQ_BU", "BEFORE_ST_TTL", "AFTER_STK_TTL_Q",
+           "VAR_SHORT_BU", "PD_SALE", "OPT_REQ", "OPT_REQ_WH", "ALLOC_Q_MACHINE", "HOLD_QTY",
+           "HOLD_Q_INIT", "HOLD_Q_CLS", "FROM_HOLD_QTY", "BGT_SZ_COUNT", "SZ_COUNT_WITH_MSA",
+           "SZ_COUNT_AFTER_ALC"]
+_AG_AVG = ["MRP", "ACC_DENSISTY", "ALC_DAYS", "FIRST_AGING", "MAX_I_ROD", "ALC_I_ROD",
+           "BEFORE_FILL_RATE_PCT", "AFTER_FILL_RATE_PCT"]
+# Every number column, cast once. Everything else passes through as text.
+ARS_GC_NUM = _AG_SUM + _AG_AVG + list(_AG_POOL)
+# The extract's own order (ordinal position), so the grid lines up with the ARS sheet.
+_AG_ORDER = ["ST_CD", "RDC", "SEG", "DIV", "SUB_DIV", "MAJ_CAT", "SIZE_APPLICABLE", "ACC_DENSISTY",
+             "ALC_DAYS", "SSN", "GEN_ART", "GEN_ART_DESC", "CLR", "MRP", "RNG_SEG", "M_RNG_SEG",
+             "FAB_MAIN_MVGR_1", "FAB_MAIN_MVGR_2", "FAB", "FIT", "ALC_GRID", "ART_TYPE",
+             "ART_TYPE_FINAL", "FIRST_AGING", "MAX_I_ROD", "ALC_I_ROD", "OPT_MBQ", "OPT_MBQ_WH",
+             "BEFORE_ST_TTL", "AFTER_STK_TTL_Q", "VAR_SHORT_BU", "PD_SALE", "OPT_REQ", "OPT_REQ_WH",
+             "ALLOC_Q_MACHINE", "BEFORE_FILL_RATE_PCT", "AFTER_FILL_RATE_PCT", "HOLD_QTY", "ALC_TTL",
+             "HOLD_TTL", "HOLD_Q_INIT", "HOLD_Q_CLS", "FROM_HOLD_QTY", "FROM_HOLD_TTL",
+             "EXTRA_MSA_QTY", "OP_MSA_QTY", "BGT_SZ_COUNT", "SZ_COUNT_WITH_MSA",
+             "SZ_COUNT_AFTER_ALC"] + [c for _k, cs in _AG_BLOCKS for c in cs] + [
+             "HOLD_MBQ_BU", "SZ_MBQ_BU", "SHIPPED", "ALLOC_FAMILY", "LISTED_REASON",
+             "ALLOC_REASON", "ALLOC_REMARKS"]
+ARS_GC_SRC = ("(SELECT SESSION_ID, "
+              + ", ".join(f'TRY_TO_DOUBLE("{c}") AS "{c}"' if c in ARS_GC_NUM else f'"{c}"'
+                          for c in _AG_ORDER if c not in ("SHIPPED", "ALLOC_FAMILY"))
+              + f" FROM {ARS_GC_TBL})")
+
+ARS_GEN_CLR = Level(
+    key="ars_gen_clr", label="ARS Store × Gen × Colour",
+    grain="one row per store × major category × gen article × colour (ARS extract, as loaded)",
+    view=ARS_GC_SRC,
+    meta_tbl=ARS_GC_TBL,
+    all_cols=_AG_ORDER,
+    text_cols=_AG_TEXT,
+    sum_cols=_AG_SUM, avg_cols=_AG_AVG, pool_cols=_AG_POOL,
+    pct_cols=[],
+    dead_cols=["ART_TYPE_FINAL"],
+    filter_groups=[
+        ("The run", ["SHIPPED", "ALLOC_FAMILY", "LISTED_REASON"]),
+        ("Store", ["RDC", "ST_CD"]),
+        ("Article", ["MAJ_CAT", "SEG", "DIV", "SUB_DIV", "SSN", "SIZE_APPLICABLE", "RNG_SEG",
+                     "M_RNG_SEG", "FAB_MAIN_MVGR_1", "FAB_MAIN_MVGR_2", "FIT", "ALC_GRID",
+                     "ART_TYPE", "CLR"]),
+    ],
+    search_cols=["ST_CD", "GEN_ART", "GEN_ART_DESC", "CLR", "MAJ_CAT"],
+    essentials=["ST_CD", "RDC", "MAJ_CAT", "SSN", "GEN_ART", "GEN_ART_DESC", "CLR", "OPT_MBQ",
+                "BEFORE_ST_TTL", "AFTER_STK_TTL_Q", "OPT_REQ", "ALLOC_Q_MACHINE",
+                "AFTER_FILL_RATE_PCT", "HOLD_QTY", "SHIPPED", "ALLOC_FAMILY", "LISTED_REASON"],
+    order_by=["ST_CD", "GEN_ART", "CLR"],
+    # No short / excess columns in the extract: OPT_REQ is the requirement before the run, and
+    # what is still short after it is not published - so those slots stay empty.
+    headline={"mbq": "OPT_MBQ", "stockBefore": "BEFORE_ST_TTL", "stockAfter": "AFTER_STK_TTL_Q",
+              "shortBefore": "OPT_REQ", "shortAfter": None, "excessBefore": None,
+              "excessAfter": None, "allocated": "ALLOC_Q_MACHINE", "hold": "HOLD_QTY"},
+    count_dims=[("stores", "stores", "ST_CD"), ("variants", "gen articles", "GEN_ART")],
+    breakdowns=[("byStatus", "Did it ship", "DERIVED: YES where the machine allocated anything.",
+                 "SHIPPED"),
+                ("bySkip", "Why it did not ship", "The allocation reason with its parameters cut "
+                 "off.", "ALLOC_FAMILY"),
+                ("byWave", "Listing gates it passed", "Which eligibility rules the row cleared "
+                 "before allocation was even considered.", "LISTED_REASON")],
+    derived={"ALLOC_FAMILY": _ineligible_family_sql("ALLOC_REASON"),
+             "SHIPPED": "IFF(COALESCE(\"ALLOC_Q_MACHINE\",0) > 0, 'YES', 'NO')"},
+)
+
+LEVELS = {lv.key: lv for lv in (VAR_ART, GEN_CLR, MAJ_CAT, ARS_GEN_CLR)}
 DEFAULT_LEVEL = VAR_ART.key
 
 
@@ -892,8 +999,10 @@ def _summary_body(req: AllocReq, guard):
     # How much of the shortfall the run actually closed. Reported from the shortfall columns
     # rather than from what was allocated: a unit sent to a store that was already at MBQ closes
     # no gap, and this is the number the run is judged on.
-    sb, sa = head.get("shortBefore") or 0, head.get("shortAfter") or 0
-    head["gapClosedPct"] = None if not sb else round((sb - sa) / sb, 4)
+    # A level that publishes no after-run shortfall (ars_gen_clr) has no gap-closed figure - not 100%.
+    sb, sa = head.get("shortBefore") or 0, head.get("shortAfter")
+    head["gapClosedPct"] = (None if not sb or not lvl.headline.get("shortAfter")
+                            else round((sb - (sa or 0)) / sb, 4))
     return {"level": lvl.key, "session": ses, "headline": head, "breakdowns": out}
 
 

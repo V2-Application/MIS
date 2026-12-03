@@ -268,6 +268,9 @@ function AppLayout() {
                 is another read of the same warehouse, and gating it separately would mean a
                 second permission nobody has been granted. */}
             <Route path='/sf-alloc-report' element={<ProtectedRoute perm='sfwg_mis_alloc:view'><SfAllocReport /></ProtectedRoute>} />
+            {/* ARS Gen × Colour - BRONZE.ARS_ST_GEN_CLR as loaded, latest session first. The same page
+                locked to that one grain (sf_ars_alloc.py ARS_GEN_CLR), its own Allocation nav entry. */}
+            <Route path='/sf-alloc-gen-clr' element={<ProtectedRoute perm='sfwg_mis_alloc:view'><SfAllocReport fixedLevel='ars_gen_clr' title='ARS Store × Gen × Colour' /></ProtectedRoute>} />
             {/* The 27 gap workbooks over the SAME run the grid above reads, behind the SAME
                 permission. Deliberately not its own: it is the identical subject at a different
                 zoom — anyone who may see what the run decided may see what it left behind — and a

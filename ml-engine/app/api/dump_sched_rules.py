@@ -586,6 +586,16 @@ def validate_kind(body, mis_book_plan):
             return {"ok": False, "error": "Dump folder is required"}
         return done({"base": base, "withRows": g("withRows") is not False})
 
+    if view_kind == "alloc_gen_clr":
+        base = trim(or_s(g("base")))
+        if not base:
+            return {"ok": False, "error": "Dump folder is required"}
+        level = trim(or_s(g("level"))).upper()
+        split_cols = ("RDC", "ST_CD", "MAJ_CAT", "SEG", "DIV", "SUB_DIV")
+        if level and level not in split_cols:
+            return {"ok": False, "error": f"Split by must be one of {', '.join(split_cols)}"}
+        return done({"base": base, **({"level": level} if level else {})})
+
     if view_kind == "alloc_gap":
         base = trim(or_s(g("base")))
         if not base:

@@ -72,7 +72,8 @@ const isMetric = (c) => (c.startsWith('S_') || c.startsWith('K_') || c.startsWit
                          || c.startsWith('P_') || c.startsWith('M_') || c.startsWith('G_')
                          || c.startsWith('O_') || c.startsWith('L_') || c.startsWith('D_')
                          || c.startsWith('W_') || c.startsWith('V_') || c.startsWith('A_') || c.startsWith('U_') || c.startsWith('N_') || c.startsWith('Y_') || c.startsWith('T_') || c.startsWith('C_')
-                         || c.startsWith('X_') || c.startsWith('H_') || c.startsWith('J_') || c.startsWith('Z_'))
+                         || c.startsWith('X_') || c.startsWith('H_') || c.startsWith('J_') || c.startsWith('Z_')
+                         || c.startsWith('Q_'))
                          && c.includes('__') && !isPvDate(c);
 /* A count of DAYS, never of pieces or rupees - so the K/L divisor must leave it alone. Sale has
    three (SAL_DAYS, GM_DAYS, DATA_DAYS) and GRC has one, and all four are spelled the same way. */
@@ -160,6 +161,9 @@ const isAchCol = (c) => c.startsWith('H_') && c.includes('__');
    and J_NOW__FLR_INSTALLED_FIX / _FL_AREA (fixtures / sq ft of the division's space-plan floors,
    each store x floor counted once). Current snapshots - counts, fixtures and area, never K/L. */
 const isGndCol = (c) => c.startsWith('J_') && c.includes('__');
+/* An ALLOCATION column: Q_ALC__<measure> - the LATEST ARS run (BRONZE.ARS_ST_GEN_CLR, newest
+   session) at store x gen article x NEW_COLOR_CODE, the row's own quantities summed. Units, never K/L. */
+const isAlcCol = (c) => c.startsWith('Q_') && c.includes('__');
 /* A STORE FLOOR FAMILY column: Z_<window>__<kpi> - what the ST-FLR-TR day trend report
    (VW_DT_ST_FLR_TR, store x floor) shows for the floor the row sits on, repeated on every row of
    that floor. Like W_: _Q / _V averages meet the K/L divisor; area, PSF, STR and the NOW snapshot
@@ -613,6 +617,7 @@ function headLabel(c) {
   const tag = c.slice(2, i), meas = c.slice(i + 2);
   // The measure's own name and nothing else - "MTD SALE ACH QTY%" already says MTD.
   if (isAchCol(c) || isGndCol(c)) return MEAS_LABEL[meas] || meas;
+  if (isAlcCol(c)) return `ALC · ${meas}`;
   if (isFlfCol(c) && MEAS_LABEL[c.slice(2)]) return MEAS_LABEL[c.slice(2)];
   if (isFlfCol(c)) return `FLR · ${tag} · ${MEAS_LABEL[meas] || meas}`;
   if (c.startsWith('K_') && STOCK_HEAD_OVERRIDE[tag]?.[meas]) return STOCK_HEAD_OVERRIDE[tag][meas];
@@ -656,7 +661,7 @@ function fmtCell(c, v, scaled) {
   if (isRefPct(c)) return `${(n * 100).toFixed(2)}%`;
   if (isDvsPct(c)) return `${n.toFixed(1)}%`;
   if (isAchCol(c) || isFlfPct(c)) return `${n.toLocaleString('en-IN', { maximumFractionDigits: 1 })}%`;
-  if (isGndCol(c)) return n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  if (isGndCol(c) || isAlcCol(c)) return n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
   if (!scaled || isDayCount(c) || isCountCol(c)
       || (isMonthCol(c) && MONTH_PLAIN.has(monthMeasOf(c)))
       || (isLiveCol(c) && LIVE_PLAIN.has(monthMeasOf(c))) || isDvsPlain(c) || isDtwPlain(c) || isFlfPlain(c) || isRxlPlain(c)) {
@@ -959,6 +964,11 @@ function ResultGrid({ res, busy, scaled, onSort, sortCol, sortDir, conds, onCond
                       + '≤170% H, ≤200% HH, >200% G; otherwise NA. With ST_CD grouped: the generic in that store '
                       + 'vs that store’s category; without: across all stores. Blank unless grouped by '
                       + 'GEN_ART_NUMBER or ARTICLE_NUMBER (plus article / store attributes only).'
+                    : isAlcCol(c)
+                      ? `${headLabel(c)}  —  the LATEST ARS allocation run (BRONZE.ARS_ST_GEN_CLR, newest `
+                      + 'session), this row’s store × gen article × NEW_COLOR_CODE quantities summed. The same '
+                      + 'run on every DATE row. It fills rows other measures produce; blank below the gen '
+                      + 'article × colour (variant, COLOR, size, vendor, ART_TYPE …).'
                     : isGndCol(c)
                       ? `${headLabel(c)}  —  ` + (c.includes('__FLR_')
                         ? `${c.endsWith('_FIX') ? 'fixtures installed' : 'floor area (sq ft)'} on the `
@@ -1560,7 +1570,7 @@ export function SfMisReportManager() {
                   vnd_measures: [], vnd_months: [],
                   yrn_measures: [], yrn_months: [],
                   fit_measures: [], fit_months: [],
-                  clr_measures: [], clr_months: [], rxl_measures: [], ach_measures: [], gnd_measures: [], ahv_measures: [],
+                  clr_measures: [], clr_months: [], rxl_measures: [], ach_measures: [], gnd_measures: [], ahv_measures: [], alc_measures: [],
                   filters: {},
                   col_filters: [], dim_filters: [], tag_plants: {}, family_plants: {},
                   layout: 'horizontal' },
@@ -1841,6 +1851,7 @@ export function SfMisReportManager() {
     [(def.gnd_measures || []).length, 'GND'],
     [(def.flf_measures || []).length, 'Store Floor Family'],
     [(def.ahv_measures || []).length, 'Article H/V · C-ART'],
+    [(def.alc_measures || []).length, 'Allocation (ARS)'],
   ].filter(([n]) => n).map(([n, l]) => `${l} ${n}`).join(' · ') || 'none';
   return (
     <div className="p-4 md:p-6 space-y-5">
@@ -2004,6 +2015,8 @@ export function SfMisReportManager() {
     if ((d.flf_measures || []).length) measGroups['Store Floor Family'] = d.flf_measures.map(m => `Z_${m}`);
     // Article H/V after it, as the engine's _ahv_cols.
     if ((d.ahv_measures || []).length) measGroups['Article H/V'] = d.ahv_measures.map(m => `E_NOW__${m}`);
+    // Allocation (latest ARS run) last, as the engine's _alc_cols.
+    if ((d.alc_measures || []).length) measGroups['Allocation (ARS)'] = d.alc_measures.map(m => `Q_ALC__${m}`);
     const meas = Object.values(measGroups).flat();
     return { dims, off, offBy, meas, measGroups,
              isDim: (c) => dims.includes(c) || off.includes(c) };
@@ -2284,6 +2297,11 @@ export function SfMisReportManager() {
       body: <PickList title="Article H/V" groups={cat.ahvMeasures || {}} labelOf={ahvLabel}
               value={d.ahv_measures || []} onChange={v => setDef('ahv_measures', v)}
               height="max-h-[30rem]" cols={WIDE} /> },
+    { id: 'alc', label: 'Allocation (ARS)', icon: Truck, count: (d.alc_measures || []).length,
+      hint: cat.alcNote || 'The latest ARS allocation run, store x gen article x NEW_COLOR_CODE. Fills rows other measures produce.',
+      body: <PickList title="Allocation KPIs (latest ARS run)" groups={cat.alcMeasures || {}} labelOf={(o) => o}
+              value={d.alc_measures || []} onChange={v => setDef('alc_measures', v)}
+              height="max-h-[30rem]" cols={WIDE} /> },
     { id: 'pv', label: 'PO / GRC', icon: Truck, count: (d.pv_measures || []).length,
       hint: cat.pvNote || 'Pending PO by delivery month and GRC by window, from the PO Variant Article tables, as at the To date.',
       body: <PickList title="PO / GRC (PO Variant)" groups={{ '': cat.pvMeasures || [] }}
@@ -2415,6 +2433,7 @@ export function SfMisReportManager() {
     { key: 'ach_measures', sec: 'ach', title: 'Sale ACH', items: d.ach_measures || [], labelOf: optLabel, remove: drop('ach_measures') },
     { key: 'gnd_measures', sec: 'gnd', title: 'GND', items: d.gnd_measures || [], labelOf: optLabel, remove: drop('gnd_measures') },
     { key: 'ahv_measures', sec: 'ahv', title: 'Article H/V · C-ART', items: d.ahv_measures || [], labelOf: ahvLabel, remove: drop('ahv_measures') },
+    { key: 'alc_measures', sec: 'alc', title: 'Allocation (ARS)', items: d.alc_measures || [], labelOf: (o) => o, remove: drop('alc_measures') },
     { key: 'pv_measures', sec: 'pv', title: 'PO / GRC', items: d.pv_measures || [], labelOf: (o) => o, remove: drop('pv_measures') },
     { key: 'live_measures', sec: 'live', title: 'Plan Store Live', items: d.live_measures || [], labelOf: optLabel, remove: drop('live_measures') },
     { key: 'live_months', sec: 'live', title: 'Plan Store Live months', items: d.live_months || [], labelOf: liveMonthLabel, remove: drop('live_months') },
