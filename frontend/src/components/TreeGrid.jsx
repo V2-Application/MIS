@@ -134,3 +134,25 @@ export default function TreeGrid({ levels, fetchLevel, fmt, resetKey, onLoaded }
     </div>
   );
 }
+
+/* One tree level from a report engine's array result ({columns, rows: [[...]], total, totals}): the
+   rows grouped by `gb` (the path down to this level); the value is the LAST level's column, the
+   cells every column after the grain that `keep` lets through (hidden / text columns left out). */
+export function arrayTreeLevel(data, gb, { keep = () => true, label = (c) => c } = {}) {
+  const cols = data?.columns || [];
+  const rows = data?.rows || [];
+  const last = gb[gb.length - 1];
+  let ki = cols.indexOf(last);
+  if (ki < 0) ki = gb.length - 1;
+  const start = Math.max(gb.length, (data?.dims || []).length);
+  const meas = cols.map((c, i) => [c, i]).filter(([c, i]) => i >= start && !gb.includes(c) && keep(c));
+  return {
+    measures: meas.map(([c]) => ({ id: c, label: label(c) })),
+    more: (data?.total || 0) > rows.length,
+    total: data?.totals && Object.keys(data.totals).length ? data.totals : null,
+    rows: rows.map(r => {
+      const v = r[ki] == null ? '' : String(r[ki]);
+      return { value: v, label: v, cells: Object.fromEntries(meas.map(([c, i]) => [c, r[i]])) };
+    }),
+  };
+}

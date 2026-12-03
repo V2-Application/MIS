@@ -9,6 +9,7 @@ import { PickList } from './SfMisReports';
 import { BuilderHeader, BuilderIdentity, BuilderFrame, BuilderCard, BuilderFooter } from '../components/ReportBuilder';
 import { pageCan, pageDenyTitle } from '../services/permGate';
 import { ReportToolbar, RowsByChips, fullCls, fmtUnit, isValueCol } from '../components/ReportToolbar';
+import TreeGrid, { arrayTreeLevel } from '../components/TreeGrid';
 
 /* Snowflake MIS — PO VARIANT ARTICLE.
 
@@ -187,6 +188,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
   const [hiddenCols, setHiddenCols] = useState([]);
   const [full, setFull] = useState(false);
   const gridRef = useRef(null);
+  const [mode, setMode] = useState('detail');   // Tree / Detail (the toolbar's switch)
 
   const loadMeta = useCallback((refresh) => getSfVarPoParams(refresh)
     .then(({ data }) => {
@@ -237,6 +239,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
   }), [layout, months, planLevel, dims, wins, meas, openMeas, activeFilters, activeConds, from, to, search]);
 
   const load = useCallback(async () => {
+    if (mode === 'tree') return;   // the tree fetches its own levels
     if (!ready || !dims.length) { setRes(null); return; }
     abort.current?.abort();
     const ac = new AbortController(); abort.current = ac;
@@ -250,8 +253,20 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
     } finally {
       if (abort.current === ac) setBusy(false);
     }
-  }, [body, dims, page, sort, ready]);
+  }, [body, dims, page, sort, ready, mode]);
   useEffect(() => { load(); }, [load]);
+
+  /* Tree: one level = this engine's own result grouped down to that level, filtered to the opened row's
+     ancestors (shared TreeGrid, as MIS Reports). */
+  const treeFetch = async (depth, anc) => {
+    const gb = dims.slice(0, depth + 1);
+    const f = { ...(body.filters || {}) };
+    Object.entries(anc).forEach(([k, v]) => { f[k] = [v]; });
+    const { data } = await getSfVarPoResult({ ...body, group_by: gb, filters: Object.keys(f).length ? f : null,
+      page: 1, limit: 2000, sort_col: null, sort_dir: 'asc' });
+    const nc = new Set(data.numCols || []);
+    return arrayTreeLevel(data, gb, { keep: c => nc.has(c) && shown(c) });
+  };
 
   const doExport = async (fmt) => {
     setExporting(true);
@@ -465,6 +480,10 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
           </span>
         </div>
         <div ref={gridRef} className="overflow-auto" style={{ maxHeight: full ? 'calc(100vh - 260px)' : '62vh' }}>
+          {mode === 'tree' ? (
+            <TreeGrid levels={dims.map(c => ({ key: c, label: c }))} resetKey={JSON.stringify(body)}
+              fmt={(c, v) => (v === '' || v == null ? '' : valFmt(c, v))} fetchLevel={treeFetch} />
+          ) : (<>
           <table className="min-w-full text-xs border-separate" style={{ borderSpacing: 0 }}>
             <thead className="sticky top-0 z-10">
               <tr>
@@ -544,6 +563,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
               )}
             </tbody>
           </table>
+          </>)}
         </div>
       </div>
     </>
@@ -802,6 +822,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
               setHiddenCols(p.hiddenCols || []); setUnit(p.unit || 'R');
             },
           }}
+          mode={mode} onMode={setMode} treeAvailable={dims.length > 0}
           jumpRef={gridRef}
           filterCount={Object.keys(activeFilters).length + activeConds.length}
           filtersOpen={showFilters} onFilters={() => setShowFilters(v => !v)}

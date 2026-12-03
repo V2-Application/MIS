@@ -9,6 +9,7 @@ import { PickList } from './SfMisReports';
 import { BuilderHeader, BuilderIdentity, BuilderFrame, BuilderCard, BuilderFooter } from '../components/ReportBuilder';
 import { pageCan, pageDenyTitle } from '../services/permGate';
 import { ReportToolbar, RowsByChips, fullCls, fmtUnit, isValueCol } from '../components/ReportToolbar';
+import TreeGrid, { arrayTreeLevel } from '../components/TreeGrid';
 
 /* Snowflake MIS — TNA REPORT.
 
@@ -225,6 +226,7 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
   const [hiddenCols, setHiddenCols] = useState([]);
   const [full, setFull] = useState(false);
   const gridRef = useRef(null);
+  const [mode, setMode] = useState('detail');   // Tree / Detail (the toolbar's switch)
 
   useEffect(() => {
     getSfTnaParams()
@@ -284,6 +286,7 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
   }), [dims, meas, stages, stageCols, activeFilters, activeConds, basis, from, to, search]);
 
   const load = useCallback(async () => {
+    if (mode === 'tree') return;   // the tree fetches its own levels
     if (!dims.length) { setRes(null); return; }
     abort.current?.abort();
     const ac = new AbortController(); abort.current = ac;
@@ -302,8 +305,20 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
     } finally {
       if (abort.current === ac) setBusy(false);
     }
-  }, [body, dims, page, sort]);
+  }, [body, dims, page, sort, mode]);
   useEffect(() => { load(); }, [load]);
+
+  /* Tree: one level = this engine's own result grouped down to that level, filtered to the opened row's
+     ancestors (shared TreeGrid, as MIS Reports). */
+  const treeFetch = async (depth, anc) => {
+    const gb = dims.slice(0, depth + 1);
+    const f = { ...(body.filters || {}) };
+    Object.entries(anc).forEach(([k, v]) => { f[k] = [v]; });
+    const { data } = await getSfTnaResult({ ...body, group_by: gb, filters: Object.keys(f).length ? f : null,
+      page: 1, limit: 2000, sort_col: null, sort_dir: 'asc' });
+    const ms = new Set(data.measures || []);
+    return arrayTreeLevel(data, gb, { keep: c => shown(c) && (ms.has(c) || NUM_STAGE_COLS.has(String(c).split(' ').pop())) });
+  };
 
   const doExport = async (fmt) => {
     setExporting(true);
@@ -540,6 +555,10 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
           </span>
         </div>
         <div ref={gridRef} className="overflow-auto" style={{ maxHeight: full ? 'calc(100vh - 260px)' : '60vh' }}>
+          {mode === 'tree' ? (
+            <TreeGrid levels={dims.map(c => ({ key: c, label: c }))} resetKey={JSON.stringify(body)}
+              fmt={(c, v) => (v === '' || v == null ? '' : valFmt(c, v))} fetchLevel={treeFetch} />
+          ) : (<>
           <table className="min-w-full text-xs border-separate" style={{ borderSpacing: 0 }}>
             {/* TWO HEADER ROWS: the stage banded over its block, the column names beneath. The
                 grain and the measures span both rows, so they read as one. */}
@@ -617,6 +636,7 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
               )}
             </tbody>
           </table>
+          </>)}
         </div>
       </div>
     </>
@@ -835,6 +855,7 @@ export default function SfTnaReport({ report = null, draft = null, onSave = null
               setHiddenCols(p.hiddenCols || []); setUnit(p.unit || 'R');
             },
           }}
+          mode={mode} onMode={setMode} treeAvailable={dims.length > 0}
           jumpRef={gridRef}
           filterCount={Object.keys(activeFilters).length + activeConds.length}
           filtersOpen={showFilters} onFilters={() => setShowFilters(v => !v)}

@@ -10,6 +10,7 @@ import ColumnMenu from '../components/ColumnMenu';
 import InvReportTools from '../components/InvReportTools';
 import { condLabel } from '../lib/misConds';
 import { ReportToolbar, RowsByChips, fullCls } from '../components/ReportToolbar';
+import TreeGrid, { arrayTreeLevel } from '../components/TreeGrid';
 
 /* Snowflake MIS — VERTICAL INVENTORY REPORT, ARTICLE LEVEL. The duplicate of SfVertInv.jsx at
    plant x ARTICLE (each source's MATNR) x SLOC, over BRONZE.MIS_VERT_INV_ART (ml-engine
@@ -129,6 +130,7 @@ export default function SfVertInvArt({ report = null }) {
   const [hiddenCols, setHiddenCols] = useState([]);
   const [full, setFull] = useState(false);
   const gridRef = useRef(null);
+  const [mode, setMode] = useState('detail');   // Tree / Detail (the toolbar's switch)
 
   const loadMeta = useCallback((d) => {
     setMetaBusy(true);
@@ -208,6 +210,7 @@ export default function SfVertInvArt({ report = null }) {
     .catch(e => { throw new Error(e.response?.data?.detail || e.message); }), [report, meta, colFilters, search]);
 
   const load = useCallback(async () => {
+    if (mode === 'tree') return;   // the tree fetches its own levels
     if (!meta) return;
     abort.current?.abort();
     const ac = new AbortController(); abort.current = ac;
@@ -225,8 +228,18 @@ export default function SfVertInvArt({ report = null }) {
     } finally {
       if (abort.current === ac) setBusy(false);
     }
-  }, [meta, body, page, pageSize, report]);
+  }, [meta, body, page, pageSize, report, mode]);
   useEffect(() => { load(); }, [load]);
+
+  /* Tree: one level = this engine's own result grouped down to that level, filtered to the opened row's
+     ancestors (shared TreeGrid, as MIS Reports). */
+  const treeFetch = async (depth, anc) => {
+    const gb = dims.slice(0, depth + 1);
+    const dc = [...(body.dim_conds || []), ...Object.entries(anc).map(([k, v]) => (v === ''
+      ? { col: k, op: 'blank' } : { col: k, op: 'in', vals: [v] }))];
+    const { data } = await getSfVertInvArtResult({ ...body, dims: gb, dim_conds: dc, sort_col: null, page: 1, limit: 2000 });
+    return arrayTreeLevel(data, gb, { keep: c => shown(c) && (measures.has(c) || isPct(c)), label: c => labels[c] || c });
+  };
 
   const pickDate = (d) => {
     if (!d || d === meta?.asOf) return;
@@ -363,6 +376,7 @@ export default function SfVertInvArt({ report = null }) {
               if (p.units) setUnits(p.units);
             },
           }}
+          mode={mode} onMode={setMode} treeAvailable={!report && dims.length > 0}
           jumpRef={gridRef}
           filterCount={Object.keys(colFilters).length + Object.keys(hdr).length}
           filtersOpen={showFilters} onFilters={() => setShowFilters(v => !v)}
@@ -571,6 +585,10 @@ export default function SfVertInvArt({ report = null }) {
           </span>
         </div>
         <div ref={gridRef} className="overflow-auto" style={{ maxHeight: full ? 'calc(100vh - 260px)' : '62vh' }}>
+          {mode === 'tree' ? (
+            <TreeGrid levels={dims.map(c => ({ key: c, label: dimLabel(c) }))} resetKey={JSON.stringify(body)}
+              fmt={(c, v) => (v === '' || v == null ? '' : fmt(c, v))} fetchLevel={treeFetch} />
+          ) : (<>
           <table className="min-w-full text-xs">
             <thead className="sticky top-0 z-10 bg-gray-50 dark:bg-gray-900">
               <tr>
@@ -633,6 +651,7 @@ export default function SfVertInvArt({ report = null }) {
               )}
             </tbody>
           </table>
+          </>)}
         </div>
       </div>
       </div>

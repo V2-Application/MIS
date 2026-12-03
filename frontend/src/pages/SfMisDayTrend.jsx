@@ -11,6 +11,7 @@ import MisConditions from '../components/MisConditions';
 import { dimCondsOnly, condsToDef, condLabel } from '../lib/misConds';
 import { dayTrendMeasConds } from '../lib/dayTrendConds';
 import { ReportToolbar, RowsByChips, fullCls, fmtUnit, isValueCol } from '../components/ReportToolbar';
+import TreeGrid, { arrayTreeLevel } from '../components/TreeGrid';
 
 /* Snowflake MIS — DAY WISE SALE & STOCK TREND.
 
@@ -250,6 +251,7 @@ export default function SfMisDayTrend({ report = null }) {
   const [hiddenCols, setHiddenCols] = useState([]);   // measure names: '0001-STK-Q', 'SALE-V', 'SALE-V TD' ...
   const [full, setFull] = useState(false);
   const gridRef = useRef(null);
+  const [mode, setMode] = useState('detail');   // Tree / Detail (the toolbar's switch)
 
   useEffect(() => {
     getSfDayTrendParams()
@@ -357,6 +359,7 @@ export default function SfMisDayTrend({ report = null }) {
   }), [rng, isMrst, dims, tags, sendMeas, effFilters, v2rPlants, storeOnly, stockTotal, search, dimConds, measConds]);
 
   const load = useCallback(async () => {
+    if (mode === 'tree') return;   // the tree fetches its own levels
     if (!rng.from || !rng.to || (!isMrst && !dims.length)) { setRes(null); return; }
     abort.current?.abort();
     const ac = new AbortController(); abort.current = ac;
@@ -376,8 +379,19 @@ export default function SfMisDayTrend({ report = null }) {
     } finally {
       if (abort.current === ac) setBusy(false);
     }
-  }, [body, rng, isMrst, dims, page, sort]);
+  }, [body, rng, isMrst, dims, page, sort, mode]);
   useEffect(() => { load(); }, [load]);
+
+  /* Tree: one level = this engine's own result grouped down to that level, filtered to the opened row's
+     ancestors (shared TreeGrid, as MIS Reports). */
+  const treeFetch = async (depth, anc) => {
+    const gb = dims.slice(0, depth + 1);
+    const f = { ...(body.filters || {}) };
+    Object.entries(anc).forEach(([k, v]) => { f[k] = [v]; });
+    const { data } = await getSfDayTrendResult({ ...body, group_by: gb, filters: Object.keys(f).length ? f : null,
+      page: 1, limit: 2000, sort_col: null, sort_dir: 'asc' });
+    return arrayTreeLevel(data, gb, { keep: c => shown(c) });
+  };
 
   const doExport = async (fmt) => {
     setExporting(true);
@@ -534,6 +548,7 @@ export default function SfMisDayTrend({ report = null }) {
               setHiddenCols(p.hiddenCols || []); setUnit(p.unit || 'R');
             },
           }}
+          mode={mode} onMode={setMode} treeAvailable={!isMrst && dims.length > 0}
           jumpRef={gridRef}
           filterCount={Object.keys(activeFilters).length + condApplied.length}
           filtersOpen={showFilters} onFilters={() => setShowFilters(v => !v)}
@@ -890,6 +905,10 @@ export default function SfMisDayTrend({ report = null }) {
           </span>
         </div>
         <div ref={gridRef} className="overflow-auto" style={{ maxHeight: full ? 'calc(100vh - 260px)' : '60vh' }}>
+          {mode === 'tree' ? (
+            <TreeGrid levels={dims.map(c => ({ key: c, label: c }))} resetKey={JSON.stringify(body)}
+              fmt={(c, v) => (v === '' || v == null ? '' : valFmt(c, v))} fetchLevel={treeFetch} />
+          ) : (<>
           {mrstRes ? (
             <MrstTable res={mrstRes} sort={sort} toggleSort={toggleSort} busy={busy} />
           ) : (
@@ -990,6 +1009,7 @@ export default function SfMisDayTrend({ report = null }) {
             </tbody>
           </table>
           )}
+          </>)}
         </div>
       </div>
       </div>
