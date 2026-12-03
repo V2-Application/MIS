@@ -45,6 +45,7 @@ event loop thread, streamed chunk by chunk, with Node's time budgets and error s
 import asyncio
 import json
 import math
+import logging
 import os
 import re
 import threading
@@ -1770,10 +1771,65 @@ def _broke_msg(e) -> str:
     return explain_error(e)
 
 
-def mis_write_file(job, *, defn, slug, frm, to, filters, colFilters, suffix, useTemplate, base, rowCap=0):
+# ── Snapshot: build the report ONCE per dump, then every export of the dump reads it ─────────────
+# (routes/mis_snapshot.py). A split dump used to re-aggregate the day-wise facts for each value -
+# DUMP_SCHEDULE #89 ran 467 per-store exports, 5-38 h a run. Slices are taken from the snapshot as
+# conditions on the finished result, which is what the single-pass split already did.
+MIS_SNAP_TIMEOUT_MS = (int(os.getenv("MIS_SNAP_TIMEOUT_S", "7200")) + 600) * 1000
+log = logging.getLogger("dumps")
+
+
+def mis_snapshot(job, defn, frm, to):
+    """{table, columns, rows, reused, ...} for this dump's report, or None (the dump then runs live)."""
+    from ..routes import mis_snapshot as S
+    if not S.ENABLED:
+        return None
+    prev = job.get("current")
+    job["current"] = f"building the report once ({frm} -> {to})"
+    try:
+        snap = mis_post_json("/sf-mis-report/snapshot", {"definition": defn, "from_date": frm, "to_date": to},
+                             timeout_ms=MIS_SNAP_TIMEOUT_MS)
+    except Exception as e:  # noqa: BLE001
+        job["errors"].append(_clip(f"snapshot not built ({_err_msg(e)}) - exported live instead"))
+        return None
+    finally:
+        job["current"] = prev
+    if not isinstance(snap, dict) or not snap.get("table"):
+        return None
+    log.info("[dumps] %s snapshot %s: %s rows, %s (%ss)", job.get("id") or "", snap.get("table"),
+             snap.get("rows"), "reused" if snap.get("reused") else "built", snap.get("seconds"))
+    return snap
+
+
+def snap_slice(snap, filters):
+    """The level filters as conditions on the snapshot's columns, or None when they cannot be.
+
+    A level the report does not print cannot be sliced from its result (the engine would drop the
+    condition and every file would get the whole report), and a blank value has no `in` spelling -
+    both keep the old per-value live export.
+    """
+    if not snap:
+        return None
+    cols = set(snap.get("columns") or [])
+    out = []
+    for col, vals in (filters or {}).items():
+        vs = [js_str(v) for v in (vals or []) if v is not UNDEF and v is not None and js_str(v) != ""]
+        if col not in cols or not vs or len(vs) != len(vals or []):
+            return None
+        out.append({"col": col, "op": "in", "vals": vs})
+    return out
+
+
+def mis_write_file(job, *, defn, slug, frm, to, filters, colFilters, suffix, useTemplate, base, rowCap=0,
+                   snap=None):
     """_misWriteFile: one output file (or, rowCap on CSV, as many _partN files as it takes)."""
-    body = {"definition": {**defn, "filters": {**(defn.get("filters") or {}), **(filters or {})}},
-            "from_date": frm, "to_date": to, "col_filters": colFilters or []}
+    sl = None if useTemplate else snap_slice(snap, filters)
+    if sl is not None:
+        body = {"definition": defn, "from_date": frm, "to_date": to,
+                "col_filters": list(colFilters or []) + sl, "use_snapshot": True}
+    else:
+        body = {"definition": {**defn, "filters": {**(defn.get("filters") or {}), **(filters or {})}},
+                "from_date": frm, "to_date": to, "col_filters": colFilters or []}
     stem = f"{file_head(job, slug)}_{frm}_to_{to}{'__' + suffix if suffix else ''}"
     out_path = os.path.join(base, f"{stem}.{'xlsx' if useTemplate else 'csv'}")
     tmp = f"{out_path}.part"
@@ -1928,10 +1984,13 @@ def csv_fields(s: str) -> list:
     return f
 
 
-def mis_slice_export(job, *, defn, slug, frm, to, colFilters, levels, base, expect=None, keepTotal=False) -> int:
+def mis_slice_export(job, *, defn, slug, frm, to, colFilters, levels, base, expect=None, keepTotal=False,
+                     snap=False) -> int:
     """_misSliceExport: ONE export sorted by the levels, cut into one CSV per combination."""
     body = {"definition": defn, "from_date": frm, "to_date": to, "col_filters": colFilters or [],
             "order_first": levels}
+    if snap:
+        body["use_snapshot"] = True
     r = post_stream("/sf-mis-report/export", body, MIS_POST_TIMEOUT_MS)
     if not r.ok:
         raise Exception(ml_bad(r, "ml-engine /sf-mis-report/export"))
@@ -2091,7 +2150,11 @@ def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filter
     defn = ({**base_defn, "filters": {**(base_defn.get("filters") or {}), **filters}}
             if filters else base_defn)
     lv = [x for x in (levels or []) if truthy(x)]
-    wf = dict(defn=defn, slug=slug, frm=frm, to=to, colFilters=colFilters, useTemplate=use_template, base=out_dir)
+    # Build the report ONCE (CSV dumps; a template pours its rows through /run and the packed dump
+    # sizes its files from /values, both unchanged for now). None = the old live path throughout.
+    snap = mis_snapshot(job, defn, frm, to) if not use_template and not packRows else None
+    wf = dict(defn=defn, slug=slug, frm=frm, to=to, colFilters=colFilters, useTemplate=use_template, base=out_dir,
+              snap=snap)
     if not lv:
         job["total"] = 1
         if mis_write_file(job, filters={}, suffix="", **wf):
@@ -2117,7 +2180,7 @@ def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filter
                     "sheet holds on its own, so it was written as _part files")
             try:
                 n = mis_write_file(job, filters={level: pk["values"]}, suffix=mis_pack_suffix(level, pk["values"]),
-                                   rowCap=cap if oversize and not use_template else 0, **wf)
+                                   rowCap=cap if oversize and not use_template else 0, **{**wf, "snap": None})
                 job["files"] += 1 if n is True else (n or 0)
             except Exception as e:  # noqa: BLE001
                 job["errors"].append(_clip(f"{label}: {_err_msg(e)}"))
@@ -2129,7 +2192,7 @@ def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filter
         if not use_template and singlePass:
             try:
                 n = mis_slice_export(job, defn=defn, slug=slug, frm=frm, to=to, colFilters=colFilters,
-                                     levels=lv, base=out_dir)
+                                     levels=lv, base=out_dir, snap=bool(snap))
                 job["files"] += n
                 sliced = True
                 if not n and not job.get("cancel"):
@@ -2158,10 +2221,16 @@ def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filter
                 idx = [i for g in part for i in g["idx"]]
                 label = f"{lv[0]} {b + 1}-{b + len(part)} of {len(gs)}"
                 job["current"] = label
-                bdefn = {**defn, "filters": {**(defn.get("filters") or {}), lv[0]: vals}}
+                sl = snap_slice(snap, {lv[0]: vals})
+                if sl is not None:
+                    # From the snapshot: the batch is a condition on the stored result, no re-aggregation.
+                    bdefn, bcf = defn, list(colFilters or []) + sl
+                else:
+                    bdefn, bcf = {**defn, "filters": {**(defn.get("filters") or {}), lv[0]: vals}}, colFilters
                 try:
-                    n = mis_slice_export(job, defn=bdefn, slug=slug, frm=frm, to=to, colFilters=colFilters,
-                                         levels=lv, base=out_dir, expect=[plan[i] for i in idx], keepTotal=True)
+                    n = mis_slice_export(job, defn=bdefn, slug=slug, frm=frm, to=to, colFilters=bcf,
+                                         levels=lv, base=out_dir, expect=[plan[i] for i in idx], keepTotal=True,
+                                         snap=sl is not None)
                     if job.get("cancel"):
                         break
                     job["files"] += n

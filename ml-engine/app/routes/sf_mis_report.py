@@ -54,6 +54,7 @@ from .. import sf_cancel
 from ..sf_gandola_conn import get_sf_read_connection
 from .sf_gandola import _stream_csv
 from . import sf_var_combined as base
+from . import mis_snapshot as _snap
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -5107,6 +5108,11 @@ class RunReq(BaseModel):
     # (a 13-month window, ~50% of DAY_WISE_ST_VAR_SALE's partitions) to keep ~1% of it. That was
     # the largest single line on AKS_WH_L's bill (36 cr/week, Nov-2026 review).
     order_first: Optional[List[str]] = None
+    # /export only: read the report's stored snapshot (routes/mis_snapshot.py) instead of
+    # re-aggregating, WHEN a fresh one exists - /export never builds one itself, because a build can
+    # outlast the export's 30-minute limit. The Dump Scheduler builds it first through /snapshot.
+    # Without a snapshot the export runs live exactly as before.
+    use_snapshot: Optional[bool] = None
     # The report page's "Rows by" chips (components/ReportToolbar.jsx, 30-Nov-2026): the saved
     # report's own grouping columns, reordered or with some removed, for THIS run only - never
     # written back, exactly like `filters` and `layout`. Only a subset of the SAVED group_by is
@@ -5549,6 +5555,27 @@ async def mis_run(req: RunReq, request: Request):
 MIS_EXPORT_TIMEOUT_S = int(os.getenv("MIS_EXPORT_TIMEOUT_S", "1800"))
 
 
+@router.post("/snapshot")
+def mis_snapshot(req: RunReq):
+    """Build (or reuse) the stored snapshot of one report run - see routes/mis_snapshot.py.
+
+    Same inputs as /export (slug or definition, dates, filters). Returns the table, its columns and
+    row count, and whether an existing build was reused. Called by the Dump Scheduler once per dump,
+    before its exports; every export of that dump then reads the snapshot instead of the facts.
+    """
+    conn = base._conn()
+    try:
+        cur = conn.cursor()
+        meta = _resolve(cur, req)
+        defn = meta["definition"]
+        sql, keys, _cols = build_sql(defn, req.from_date, req.to_date,
+                                     saved_conds=defn.get("col_filters"))
+        out = _snap.ensure(cur, sql, label=f"{meta.get('name') or ''} {req.from_date}..{req.to_date}")
+        return {**out, "keys": keys}
+    finally:
+        conn.close()
+
+
 @router.post("/export")
 def mis_export(req: RunReq):
     conn = base._conn()
@@ -5561,6 +5588,16 @@ def mis_export(req: RunReq):
     defn = meta["definition"]
     sql, keys, cols = build_sql(defn, req.from_date, req.to_date,
                                 saved_conds=defn.get("col_filters"))
+    if req.use_snapshot:
+        # The snapshot IS `sql`'s result (same text, hashed), so everything wrapped round it below -
+        # the header conditions, the order, the CSV - is unchanged and the file is identical.
+        try:
+            snap = _snap.existing(cur, sql)
+        except Exception as e:  # noqa: BLE001 - no snapshot just means the live query, as before
+            logger.warning("[mis-export] snapshot lookup failed, running live: %s", e)
+            snap = None
+        if snap:
+            sql = f"SELECT * FROM {snap}"
     # Same conditions the grid is showing: an export that quietly dropped them would hand back
     # more rows than the page it was clicked from.
     where = _col_where_sql(cols, _outer_conds(defn, req.col_filters))
