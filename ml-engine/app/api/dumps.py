@@ -682,6 +682,8 @@ def with_dump_slot(fn, job_id, sig):
             # setFileName always finds it still queued. A thread could win that race, so a job that
             # owns its slot waits here until set_file_name has been called (or START_GRACE_S).
             gate.wait(START_GRACE_S)
+            with _reg:
+                job["slot"] = True            # abandon() hands it back if this thread gets stuck
             try:
                 if not job.get("cancel"):
                     job["status"] = "running"
@@ -691,17 +693,21 @@ def with_dump_slot(fn, job_id, sig):
                     return
                 fn()
             finally:
-                _release_slot()
+                with _reg:
+                    held = job.pop("slot", False)
+                    if held:
+                        _release_slot()
         except BaseException as e:  # noqa: BLE001
             j = _dump_jobs.get(job_id)
-            if j is not None:
+            if j is not None and not j.get("abandoned"):
                 j["status"] = "failed"
                 j["error"] = _err_msg(e)
         finally:
             with _reg:
                 if _dump_locks.get(sig) == job_id:
                     del _dump_locks[sig]
-                else:
+                elif not job.get("abandoned"):
+                    # An abandoned job's signature may already belong to its re-run: leave that alone.
                     _dump_locks.pop(sig, None)
             _forget_later(job_id)
 
@@ -3129,6 +3135,30 @@ def cancel(job_id) -> bool:
         j["status"] = "failed"
         j["error"] = "Stopped by user — 0 file(s) written (never started; was queued)"
         j["current"] = ""
+    return True
+
+
+def abandon(job_id, reason) -> bool:
+    """Give up on a live job whose thread will not stop (stuck in a Snowflake / engine call).
+
+    cancel() only raises a flag the runner reads between steps, so a runner stuck inside one call
+    kept its signature lock and its dump slot for good: a re-run of the same dump was handed the
+    dead job (DUP) and hung with it, and two such jobs blocked every dump on the server
+    (03-Dec-2026, ST-MJ-TR run 17255). This marks the job failed, frees the lock so a re-run starts
+    a fresh job, and hands its slot back. The stuck thread is left to end on its own; when it does,
+    it neither releases the slot again nor touches the lock its re-run may now hold."""
+    with _reg:
+        j = _dump_jobs.get(job_id)
+        if not j or j.get("abandoned") or _dump_locks.get(j.get("sig")) != job_id:
+            return False                      # unknown, already given up on, or already finished
+        j["cancel"] = True
+        j["abandoned"] = True
+        j["status"] = "failed"
+        j["error"] = reason
+        j["current"] = ""
+        del _dump_locks[j["sig"]]
+        if j.pop("slot", False):
+            _release_slot()
     return True
 
 

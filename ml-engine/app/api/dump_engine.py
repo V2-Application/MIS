@@ -22,6 +22,7 @@ The dump runners themselves live in app/api/dumps.py (snake_case twins of routes
 """
 from __future__ import annotations
 
+import concurrent.futures as cf
 import json
 import logging
 import math
@@ -78,6 +79,19 @@ MAX_WAIT_MIN = max(1, _mw if isinstance(_mw, (int, float)) and _mw == _mw and _m
 PROGRESS_DB_MS = 20_000
 HEARTBEAT_MS = 20_000
 HEARTBEAT_STALE_MIN = 5
+# A heartbeat / progress write that takes longer than this is abandoned (and the next one tries
+# again on another connection). Unbounded, one dead Snowflake socket froze a run's heartbeat for good
+# while the service itself stayed up (03-Dec-2026, ST-MJ-TR run 17255: last heartbeat 14:03:55).
+BK_DEADLINE_S = 45
+# A cancelled job whose thread has not ended this long after being asked is abandoned
+# (dumps.abandon): the run is closed and its lock and slot freed, so Stop always stops.
+CANCEL_GRACE_S = 60
+# Any server closes a RUNNING/QUEUED run with no heartbeat for this long, whichever host it is on,
+# so a run whose server hung no longer shows RUNNING for ever (and blocks its next run).
+_sc = to_number(os.getenv("DUMP_STALE_CLOSE_MIN") if os.getenv("DUMP_STALE_CLOSE_MIN") is not None else UNDEF)
+STALE_CLOSE_MIN = max(HEARTBEAT_STALE_MIN + 1,
+                      int(_sc) if isinstance(_sc, (int, float)) and _sc == _sc and _sc > 0 else 10)
+SWEEP_S = 120
 GUARD_SETTLE_MS = 3_000
 DEFAULT_TZ = os.getenv("TZ") or "Asia/Kolkata"
 
@@ -1224,18 +1238,57 @@ class JobError(Exception):
         self.code = code
 
 
+# Bookkeeping statements run here, so the caller can stop waiting for one that hangs. A stuck call
+# keeps its worker; the pool is sized so a few of those still leave room for the rest.
+_bk_pool = cf.ThreadPoolExecutor(max_workers=12, thread_name_prefix="dump-bk")
+
+
+def _bounded(label, fn, deadline_s=BK_DEADLINE_S):
+    """fn() with a deadline. Raises TimeoutError when it does not finish in time."""
+    fut = _bk_pool.submit(fn)
+    try:
+        return fut.result(timeout=deadline_s)
+    except TimeoutError:
+        fut.cancel()
+        log.warning("[dump-sched] %s: no answer from Snowflake in %ss - abandoned this attempt", label, deadline_s)
+        raise
+
+
+def thread_stack(name_prefix, limit=6) -> str:
+    """Where a thread is stuck: the innermost `limit` frames of the first live thread whose name
+    starts with name_prefix, as 'file:line func' joined by ' < ' (innermost first). '' if none."""
+    import sys
+    import traceback
+    th = next((t for t in threading.enumerate() if t.name.startswith(name_prefix)), None)
+    frame = sys._current_frames().get(th.ident) if th is not None else None  # noqa: SLF001
+    if frame is None:
+        return ""
+    frames = traceback.extract_stack(frame)
+    log.warning("[dump-sched] stack of stuck thread %s:\n%s", th.name, "".join(traceback.format_list(frames)))
+    return " < ".join(f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in reversed(frames[-limit:]))
+
+
 # ── Poll the in-process dump job until it settles ───────────────────────────────────────────
 def poll_dump(job_id, max_wait_ms, on_progress=None, on_start=None, status_of=None):
     status_of = status_of or _dumps().status
     last = -1
     last_moved = now_ms()
     started = False
+    cancel_seen = None
     while True:
         time.sleep(POLL_MS / 1000)
         j = status_of(job_id)
         if not j:
             raise JobError("Dump job expired before completion")
         st = j.get("status")
+        if j.get("cancel") and st not in ("completed", "done", "failed"):
+            # Stop (here or from another server) only raises a flag the runner reads between steps.
+            # One stuck inside a call never reads it: give up on it after a grace period.
+            cancel_seen = cancel_seen or now_ms()
+            if now_ms() - cancel_seen > CANCEL_GRACE_S * 1000:
+                raise JobError(f"Stopped - the dump did not end within {CANCEL_GRACE_S}s of being asked, "
+                               f"so it was abandoned ({js_str(j.get('files') or 0)} file(s) written)",
+                               code="ABANDON")
         if st in ("completed", "done"):
             errs = " | ".join(explain_error(e) for e in (j.get("errors") or [])) \
                 or (explain_error(j.get("error")) if truthy(j.get("error")) else "")
@@ -1533,8 +1586,11 @@ def run_schedule_once(schedule_id, opts) -> dict:
     def beat():
         while not stop_beat.wait(HEARTBEAT_MS / 1000):
             try:
-                D.exec(f"UPDATE {D.T['RUN']} SET HEARTBEAT_AT=CURRENT_TIMESTAMP() WHERE ID=@id", {"id": run_id})
-                r = D.one(f"SELECT STATUS FROM {D.T['RUN']} WHERE ID=@id", {"id": run_id})
+                # Deadline-bound: a hung statement costs one beat, not every beat after it.
+                _bounded(f"{label}: heartbeat", lambda: D.exec(
+                    f"UPDATE {D.T['RUN']} SET HEARTBEAT_AT=CURRENT_TIMESTAMP() WHERE ID=@id", {"id": run_id}))
+                r = _bounded(f"{label}: status", lambda: D.one(
+                    f"SELECT STATUS FROM {D.T['RUN']} WHERE ID=@id", {"id": run_id}))
                 s = r.get("STATUS") if r else None
                 if s and s not in ("RUNNING", "QUEUED") and st["jobId"]:
                     log.info("[dump-sched] %s: stopped from another server - cancelling %s", label, st["jobId"])
@@ -1628,10 +1684,11 @@ def run_schedule_once(schedule_id, opts) -> dict:
                 return
             pub["last"] = now_ms()
             tim = j.get("timing")
+            p = {"id": run_id, "files": j.get("files") or 0,
+                 "tim": slice_(js_str(tim), 0, 200) if truthy(tim) else None, "job": job_id}
             try:
-                D.exec(f"UPDATE {D.T['RUN']} SET ROWS_SYNCED=@files, TIMING_INFO=@tim, JOB_ID=@job WHERE ID=@id",
-                       {"id": run_id, "files": j.get("files") or 0,
-                        "tim": slice_(js_str(tim), 0, 200) if truthy(tim) else None, "job": job_id})
+                _bounded(f"{label}: progress", lambda: D.exec(
+                    f"UPDATE {D.T['RUN']} SET ROWS_SYNCED=@files, TIMING_INFO=@tim, JOB_ID=@job WHERE ID=@id", p))
             except Exception:  # noqa: BLE001
                 pass
 
@@ -1640,7 +1697,7 @@ def run_schedule_once(schedule_id, opts) -> dict:
                            (f"UPDATE {D.T['SCHEDULE']} SET LAST_STATUS='RUNNING' WHERE ID=@sid AND LAST_RUN_ID=@rid",
                             {"sid": schedule_id, "rid": run_id})):
                 try:
-                    D.exec(sql, p)
+                    _bounded(f"{label}: mark running", lambda sql=sql, p=p: D.exec(sql, p))
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -1654,7 +1711,6 @@ def run_schedule_once(schedule_id, opts) -> dict:
             finish("SKIPPED", None, str(e), None, None)
             return {"status": "SKIPPED"}
         why = explain_error(e)
-        log.error("[dump-sched] %s: FAILED — %s", label, why)
         job_id = st["jobId"]
         if job_id:
             try:
@@ -1662,6 +1718,17 @@ def run_schedule_once(schedule_id, opts) -> dict:
                     log.info("[dump-sched] %s: cancelled %s after failure", label, job_id)
             except Exception:  # noqa: BLE001
                 pass
+            # Stalled or would not stop: its thread is stuck somewhere. Say where (the log gets the
+            # whole stack), and free its lock and slot so the next run is not handed the same job.
+            try:
+                where = thread_stack(f"dump-{job_id}")
+                if _dumps().abandon(job_id, why):
+                    log.warning("[dump-sched] %s: abandoned stuck job %s", label, job_id)
+                    if where:
+                        why = f"{why} - stuck at {where}"
+            except Exception:  # noqa: BLE001
+                pass
+        log.error("[dump-sched] %s: FAILED — %s", label, why)
         timing = None
         try:
             j = _dumps().status(job_id) if job_id else None
@@ -1785,6 +1852,61 @@ def reap_orphan_runs():
         log.warning("[dump-sched] prune mail log: %s", e)
 
 
+def close_stale_runs() -> int:
+    """Close RUNNING/QUEUED runs whose heartbeat stopped STALE_CLOSE_MIN ago, on any host.
+
+    reap_orphan_runs only runs at boot, and only for this host, so a server that hung without
+    restarting left its run RUNNING for ever ("no heartbeat"), until somebody pressed Stop on another
+    server. A live owner whose heartbeat comes back reads the FAILED row and abandons the job."""
+    stale = D.query(f"""SELECT r.ID, r.SCHEDULE_ID, r.TRIGGER_TYPE, r.HOST_NAME, r.ORIGIN_HOST, r.TRIGGERED_BY,
+                 DATEDIFF(MINUTE, r.HEARTBEAT_AT, CURRENT_TIMESTAMP()) AS AGE_MIN, s.NAME, s.VIEW_KIND
+            FROM {D.T['RUN']} r JOIN {D.T['SCHEDULE']} s ON s.ID = r.SCHEDULE_ID
+           WHERE r.STATUS IN ('RUNNING','QUEUED')
+             AND r.HEARTBEAT_AT < DATEADD(MINUTE, -{STALE_CLOSE_MIN}, CURRENT_TIMESTAMP())
+             AND {owned_kind_sql('s.VIEW_KIND')}""")
+    n = 0
+    for r in stale:
+        host = r.get("HOST_NAME") or "?"
+        why = (f"No heartbeat from {host} for {r.get('AGE_MIN')} min - closed by {INSTANCE}. "
+               f"The server stopped answering for this run (a hung Snowflake call or a stuck job); "
+               f"run it again")
+        if not D.exec(f"""UPDATE {D.T['RUN']}
+                 SET STATUS='FAILED', COMPLETED_AT=CURRENT_TIMESTAMP(), ERROR_MSG=@err,
+                     DURATION_MS=DATEDIFF(MILLISECOND, STARTED_AT, CURRENT_TIMESTAMP())
+               WHERE ID=@id AND STATUS IN ('RUNNING','QUEUED')
+                 AND HEARTBEAT_AT < DATEADD(MINUTE, -{STALE_CLOSE_MIN}, CURRENT_TIMESTAMP())""",
+                      {"id": r["ID"], "err": why}):
+            continue                          # it beat again, or another server closed it first
+        n += 1
+        D.exec(f"UPDATE {D.T['SCHEDULE']} SET LAST_STATUS='FAILED' WHERE ID=@sid AND LAST_RUN_ID=@rid",
+               {"sid": r["SCHEDULE_ID"], "rid": r["ID"]})
+        log.warning("[dump-sched] closed run %s (%s): %s", r["ID"], r.get("NAME"), why)
+        _bg(notify_failure, scheduleId=r["SCHEDULE_ID"], runId=r["ID"], label=r.get("NAME") or f"schedule {r['SCHEDULE_ID']}",
+            viewKind=r.get("VIEW_KIND"), trigger=r.get("TRIGGER_TYPE"), user=r.get("TRIGGERED_BY"),
+            origin=r.get("ORIGIN_HOST"), why=why)
+    return n
+
+
+def _stale_sweeper():
+    while True:
+        time.sleep(SWEEP_S * (0.75 + random.random() / 2))   # spread the servers' sweeps apart
+        try:
+            _bounded("stale-run sweep", close_stale_runs, deadline_s=SWEEP_S)
+        except Exception as e:  # noqa: BLE001
+            log.warning("[dump-sched] stale-run sweep: %s", (str(e) or type(e).__name__).split("\n")[0])
+
+
+_sweeper_started = False
+
+
+def start_stale_sweeper():
+    global _sweeper_started
+    if _sweeper_started:
+        return
+    _sweeper_started = True
+    threading.Thread(target=_stale_sweeper, name="dump-stale-sweep", daemon=True).start()
+
+
 def sweep_stale_staging():
     unload = os.getenv("DUMP_UNLOAD_DIR")
     tmp = tempfile.gettempdir()
@@ -1832,6 +1954,7 @@ def init_dump_scheduler():
     if SCHEDULER_ENABLED:
         reap_orphan_runs()
         sweep_stale_staging()
+        start_stale_sweeper()
     rows = D.query(f"""SELECT ID, NAME, VIEW_KIND, CRON_EXPR, TIMEZONE, ENABLED, CONFIG_JSON, START_AT, END_AT, RUN_ONCE, TIMEOUT_MIN, RUN_HOST
      FROM {D.T['SCHEDULE']} WHERE ENABLED = TRUE""")
     for s in rows:
