@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowUp, ChevronRight, Languages, LogOut, MessageSquarePlus, Mic, Moon, MoreVertical, Smartphone, Square, Sun, WifiOff, X,
+  ArrowUp, ChevronRight, Languages, LogOut, MessageSquarePlus, Mic, Moon, MoreVertical, PlusSquare, Share, Smartphone, Square, Sun, WifiOff, X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/useAuth';
 import { useTheme } from '../contexts/useTheme';
@@ -26,6 +26,11 @@ const fmtDate = (d) => {
   return Number.isNaN(t.getTime()) ? d : t.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
 };
 const timeNow = () => new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+const isIos = () => typeof navigator !== 'undefined'
+  && (/iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+const isStandalone = () => typeof window !== 'undefined'
+  && (window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true);
+const INSTALL_HIDE_KEY = 'ma-install-hidden-until';
 const buzz = (ms = 8) => { try { navigator.vibrate?.(ms); } catch { /* no haptics */ } };
 
 function useStoredChat(who) {
@@ -105,6 +110,17 @@ export default function MobileAsk() {
   const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
   const [sheet, setSheet] = useState(false);
   const [installEvt, setInstallEvt] = useState(null);
+  // "Add to home screen" card. Android/desktop Chrome fire beforeinstallprompt (we keep it and show our
+  // own Install button - preventDefault stops Chrome's mini-banner, so this card MUST be visible);
+  // iPhone/iPad never prompt, so they get the Share > Add to Home Screen steps. Plain http (a LAN IP)
+  // cannot install at all - say so. Hidden once installed, or for 7 days after "Not now".
+  const [installHidden, setInstallHidden] = useState(() => {
+    try { return isStandalone() || Number(localStorage.getItem(INSTALL_HIDE_KEY) || 0) > Date.now(); } catch { return isStandalone(); }
+  });
+  const hideInstall = () => { setInstallHidden(true); try { localStorage.setItem(INSTALL_HIDE_KEY, String(Date.now() + 7 * 864e5)); } catch { /* fine */ } };
+  const installKind = installHidden ? null
+    : (typeof window !== 'undefined' && !window.isSecureContext) ? 'insecure'
+      : installEvt ? 'prompt' : isIos() ? 'ios' : null;
 
   const scroller = useRef(null);
   const taRef = useRef(null);
@@ -127,7 +143,7 @@ export default function MobileAsk() {
   useEffect(() => {
     const on = () => setOnline(true); const off = () => setOnline(false);
     const inst = (e) => { e.preventDefault(); setInstallEvt(e); };
-    const installed = () => setInstallEvt(null);
+    const installed = () => { setInstallEvt(null); setInstallHidden(true); };
     window.addEventListener('online', on); window.addEventListener('offline', off);
     window.addEventListener('beforeinstallprompt', inst); window.addEventListener('appinstalled', installed);
     return () => {
@@ -250,7 +266,13 @@ export default function MobileAsk() {
     buzz();
   };
   const signOut = async () => { releaseMic(); setSheet(false); await logout(); navigate('/login', { replace: true }); };
-  const install = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice.catch(() => {}); setInstallEvt(null); setSheet(false); };
+  const install = async () => {
+    if (!installEvt) return;
+    installEvt.prompt();
+    const choice = await installEvt.userChoice.catch(() => null);
+    setInstallEvt(null); setSheet(false);
+    if (choice?.outcome === 'accepted') setInstallHidden(true);
+  };
 
   const hasText = !!text.trim() && !listening;
   const lastAssistant = msgs.map((m) => m.role).lastIndexOf('assistant');
@@ -288,6 +310,31 @@ export default function MobileAsk() {
 
       <main ref={scroller} className="ma-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" role="log" aria-live="polite" aria-label="Conversation">
         <div className={`mx-auto w-full max-w-[720px] px-4 pb-6 pt-4 ${msgs.length ? 'space-y-4' : 'flex min-h-full flex-col'}`}>
+          {installKind && (
+            <div className="ma-in mb-4 flex items-start gap-3 rounded-2xl border border-line bg-card p-3 shadow-glow-1" role="region" aria-label="Add to home screen">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand"><Smartphone size={19} /></span>
+              <div className="min-w-0 flex-1 text-[13.5px] leading-snug">
+                <div className="font-semibold text-content">Add Ask to your home screen</div>
+                {installKind === 'prompt' && <div className="mt-0.5 text-content-muted">Opens full screen, like an app.</div>}
+                {installKind === 'ios' && (
+                  <div className="mt-1 space-y-1 text-content-secondary">
+                    <div className="flex items-center gap-1.5">1. Tap <Share size={15} className="text-[#0a84ff]" aria-label="Share" /> Share {/Safari/.test(navigator.userAgent) && !/CriOS|FxiOS|EdgiOS/.test(navigator.userAgent) ? 'at the bottom' : 'in the address bar'}</div>
+                    <div className="flex items-center gap-1.5">2. Choose <PlusSquare size={15} aria-hidden="true" /> <b className="font-semibold text-content">Add to Home Screen</b></div>
+                  </div>
+                )}
+                {installKind === 'insecure' && (
+                  <div className="mt-0.5 text-content-muted">This page is open on a plain http address, so the phone cannot install it (and voice is off). Open the secure https:// address of V2 MIS instead.</div>
+                )}
+                <div className="mt-2 flex items-center gap-2">
+                  {installKind === 'prompt' && (
+                    <button type="button" onClick={install} className="inline-flex min-h-[36px] items-center rounded-full bg-brand px-4 text-[13px] font-semibold text-white active:bg-brand-hover">Install</button>
+                  )}
+                  <button type="button" onClick={hideInstall} className="inline-flex min-h-[36px] items-center rounded-full px-3 text-[13px] font-medium text-content-secondary active:bg-raised">Not now</button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {status && !status.configured && (
             <div className="mb-4 rounded-xl border border-warning/40 bg-warning/10 p-3 text-[13px] text-content">
               The assistant is not switched on yet - the administrator adds the AI service key on the server.

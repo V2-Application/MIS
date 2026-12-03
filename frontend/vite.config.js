@@ -40,7 +40,10 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+  // microphone=(self): the Ask assistant's voice input (push to talk on /m, the mic in the desktop
+  // panel) needs it - `microphone=()` switched the mic off for the whole site. This origin only;
+  // no frame or other site may use it, and camera / location / payment stay off.
+  'Permissions-Policy': 'camera=(), microphone=(self), geolocation=(), payment=()',
   'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
 };
 
