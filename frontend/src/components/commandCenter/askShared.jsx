@@ -132,7 +132,10 @@ const VOICE_ERR = {
    REPEATED PERMISSION PROMPT FIX (30-Oct-2026): the first mic click opens the microphone ONCE
    (getUserMedia) and holds it until releaseMic(): an active capture keeps a one-time grant alive, so
    later sessions start instantly with no prompt. Released on unmount. */
-export function useAskVoice({ text, setText }) {
+export function useAskVoice({ text, setText, onDone }) {
+  // onDone(finalText): optional - called once when a session ends having heard something (push-to-talk sends it).
+  const onDoneRef = useRef(onDone);
+  useEffect(() => { onDoneRef.current = onDone; }, [onDone]);
   const [listening, setListening] = useState(false);
   const [lang, setLangState] = useState(() => {
     try { return window.localStorage.getItem('cc-voice-lang') || 'hi-IN'; } catch { return 'hi-IN'; }
@@ -186,17 +189,25 @@ export function useAskVoice({ text, setText }) {
     }
   };
 
+  // Graceful stop: the recogniser delivers what it heard, then ends.
+  const finish = () => {
+    const id = recId.current;
+    try { recRef.current?.stop(); } catch { /* already ended */ }
+    setTimeout(() => { if (recId.current === id) { killRec(); setListening(false); } }, 1500);
+  };
   const toggleMic = async () => {
     if (!voiceOk) return;
-    if (listening) {
-      const id = recId.current;
-      try { recRef.current?.stop(); } catch { /* already ended */ }
-      setTimeout(() => { if (recId.current === id) { killRec(); setListening(false); } }, 1500);
-      return;
-    }
+    if (listening) { finish(); return; }
+    await start();
+  };
+  // Returns { started, waitedMs } - waitedMs is how long the microphone permission took (a prompt shown).
+  const start = async () => {
+    if (!voiceOk) return { started: false, waitedMs: 0 };
     killRec();
+    const t0 = Date.now();
     setVoiceMsg({ kind: 'info', text: 'Opening the microphone…' });
-    if (!(await ensureMic())) return;
+    if (!(await ensureMic())) return { started: false, waitedMs: Date.now() - t0 };
+    const waitedMs = Date.now() - t0;
     const id = ++recId.current;
     const rec = new SpeechRec();
     rec.lang = lang;
@@ -205,15 +216,16 @@ export function useAskVoice({ text, setText }) {
     const before = textRef.current ? `${textRef.current.trim()} ` : '';
     let heard = false;
     let failed = false;
+    let said = '';
     const live = () => recId.current === id;
     rec.onstart = () => {
       if (live()) setVoiceMsg({ kind: 'info', text: lang === 'hi-IN' ? 'Sun rahe hain… Hinglish mein boliye' : 'Listening… speak in English' });
     };
     rec.onresult = (ev) => {
       if (!live()) return;
-      const said = Array.from(ev.results).map((r) => r[0].transcript).join('');
+      said = before + toHinglish(Array.from(ev.results).map((r) => r[0].transcript).join(''));
       heard = heard || !!said.trim();
-      setText(before + toHinglish(said));
+      setText(said);
       setVoiceMsg({ kind: 'info', text: 'Listening… (tap the mic to stop)' });
     };
     rec.onerror = (ev) => {
@@ -228,6 +240,7 @@ export function useAskVoice({ text, setText }) {
       recRef.current = null;
       setListening(false);
       if (failed) return;
+      if (heard && onDoneRef.current) { setVoiceMsg(null); onDoneRef.current(said.trim()); return; }
       setVoiceMsg(heard ? { kind: 'info', text: 'Got it - check the text, then send.' }
         : { kind: 'error', text: VOICE_ERR['no-speech'] });
     };
@@ -237,8 +250,10 @@ export function useAskVoice({ text, setText }) {
     try { rec.start(); } catch (e) {
       setListening(false);
       setVoiceMsg({ kind: 'error', text: `Could not start voice input: ${e.message}` });
+      return { started: false, waitedMs };
     }
+    return { started: true, waitedMs };
   };
 
-  return { voiceOk, listening, lang, setLang, voiceMsg, setVoiceMsg, toggleMic, stopVoice, releaseMic };
+  return { voiceOk, listening, lang, setLang, voiceMsg, setVoiceMsg, toggleMic, start, finish, stopVoice, releaseMic };
 }

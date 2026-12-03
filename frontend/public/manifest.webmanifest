@@ -2,22 +2,41 @@
   "id": "/m",
   "name": "V2 Ask · Command Center",
   "short_name": "V2 Ask",
-  "description": "Ask V2 Retail's MIS anything - sale, stock, stores, PO and plans - by text or voice.",
+  "description": "Ask V2 Retail's MIS anything - hold to talk, or type.",
   "start_url": "/m?source=pwa",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#F7F5F2",
   "theme_color": "#FFFFFF",
-  "categories": ["business", "productivity"],
-  "icons": [
-    { "src": "/pwa/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "/pwa/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "/pwa/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
-    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  "categories": [
+    "business",
+    "productivity"
   ],
-  "shortcuts": [
-    { "name": "Ask a question", "short_name": "Ask", "url": "/m?source=shortcut", "icons": [{ "src": "/pwa/icon-192.png", "sizes": "192x192" }] },
-    { "name": "Full Command Center", "short_name": "Dashboard", "url": "/sf-mis-command-center", "icons": [{ "src": "/pwa/icon-192.png", "sizes": "192x192" }] }
+  "icons": [
+    {
+      "src": "/pwa/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
   ]
 }
