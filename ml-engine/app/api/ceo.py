@@ -27,6 +27,10 @@ router = JsRouter()
 view = require_permission("sfwg_mis_ceo:view")
 manage = require_permission("sfwg_mis_ceo:manage")
 export_perm = require_permission("sfwg_mis_ceo:export")
+# Role Management -> Command Center (03-Dec-2026): edit = change a saved report or an action's
+# status / note, delete = delete a saved report. Creating stays on manage.
+edit_perm = require_permission("sfwg_mis_ceo:edit")
+delete_perm = require_permission("sfwg_mis_ceo:delete")
 
 # Only the parameters the page sends travel on - the engine validates them again.
 PARAMS = ["asof", "win", "cmp", "cohort", "zone", "reg", "state", "area", "store", "seg", "div", "sub", "mj",
@@ -134,7 +138,7 @@ async def actions_add(request: Request, user: dict = Depends(manage)):
 
 
 @router.post("/actions/{action_id}/update")
-async def actions_update(action_id: str, request: Request, user: dict = Depends(manage)):
+async def actions_update(action_id: str, request: Request, user: dict = Depends(edit_perm)):
     if not re.fullmatch(r"[0-9a-f-]{36}", action_id):
         raise ApiError(400, "Invalid action id")
     return await relay("POST", f"/sf-ceo/actions/{action_id}/update", {**await _body(request), "user": _who(user)})
@@ -334,9 +338,14 @@ async def views_list(user: dict = Depends(view)):
 
 
 @router.post("/views")
-async def views_save(request: Request, user: dict = Depends(manage)):
+async def views_save(request: Request, user: dict = Depends(view)):
+    body = await _body(request)
+    need = "sfwg_mis_ceo:edit" if isinstance(body, dict) and body.get("id") else "sfwg_mis_ceo:manage"
+    if need not in (user.get("permissions") or []):
+        raise ApiError(403, {"error": "Insufficient permissions", "required": need})
+
     async def fn():
-        status, raw, _ = await call("POST", "/sf-ceo/views", {**await _body(request), "user": _who(user)})
+        status, raw, _ = await call("POST", "/sf-ceo/views", {**body, "user": _who(user)})
         data = json.loads(raw.decode() or "{}")
         if status >= 400:
             raise _EngineError(data.get("detail") or data.get("error") or f"HTTP {status}", status)
@@ -345,7 +354,7 @@ async def views_save(request: Request, user: dict = Depends(manage)):
 
 
 @router.delete("/views/{view_id}")
-async def views_delete(view_id: str, user: dict = Depends(manage)):
+async def views_delete(view_id: str, user: dict = Depends(delete_perm)):
     async def fn():
         if not re.fullmatch(r"[0-9a-f-]{36}", view_id):
             raise _EngineError("Invalid report id", 400)

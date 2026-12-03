@@ -407,7 +407,7 @@ export default function SfScmReport() {
                     custom
                   </span>
                 )}
-                {r.custom && canManage && (
+                {r.custom && pageCan('edit') && (
                   <span role="button" tabIndex={0} title="Edit this view — its SQL, anchor, filters and totals"
                     onClick={e => { e.stopPropagation(); setEditor({ slug: r.slug }); }}
                     onKeyDown={e => { if (e.key === 'Enter') { e.stopPropagation(); setEditor({ slug: r.slug }); } }}
@@ -623,8 +623,8 @@ export default function SfScmReport() {
         <span className="text-[11px] text-gray-500 shrink-0">split by</span>
         <InlinePicker options={levelOpts} value={folderLevels} onChange={setFolderLevels}
           placeholder="Nothing — one file" width={168} />
-        <button onClick={doDump} disabled={dumpBusy || !res}
-          title={filtered ? 'Writes exactly the rows the filters and search leave.'
+        <button onClick={doDump} disabled={dumpBusy || !res || !pageCan('run')}
+          title={!pageCan('run') ? pageDenyTitle('run') : filtered ? 'Writes exactly the rows the filters and search leave.'
                           : 'Writes the whole selection to the folder above.'}
           className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50">
           {dumpBusy ? <Loader2 size={13} className="animate-spin" />

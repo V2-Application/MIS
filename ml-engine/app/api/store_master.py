@@ -41,6 +41,10 @@ router = JsRouter()
 
 SLUG = "mis-store-master"
 PERM = "sfwg_mis_store_master:view"
+# Role Management -> Store Master (03-Dec-2026): each write has its own switch.
+PERM_EXPORT = "sfwg_mis_store_master:export"
+PERM_UPLOAD = "sfwg_mis_store_master:upload"
+PERM_DELETE = "sfwg_mis_store_master:delete"
 C = {
     "slug": SLUG, "logical": "MIS_STORE_MASTER", "perm": PERM,
     "searchCols": ["ST_CD", "ST_NM", "ST_FULL_NM", "STATE"], "orderBy": "ST_CD",
@@ -317,7 +321,7 @@ def _export_cell(v):
 
 
 @router.get(f"/{SLUG}-export")
-def export(request: Request, user: dict = Depends(require_permission(PERM))):
+def export(request: Request, user: dict = Depends(require_permission(PERM_EXPORT))):
     from openpyxl import Workbook
     from openpyxl.utils import get_column_letter
     cols = silver_cols()
@@ -342,7 +346,7 @@ def export(request: Request, user: dict = Depends(require_permission(PERM))):
 
 # ── GET /mis-store-master-sample — the Template ─────────────────────────────────────────────
 @router.get(f"/{SLUG}-sample")
-def sample(request: Request, user: dict = Depends(require_permission(PERM))):
+def sample(request: Request, user: dict = Depends(require_permission(PERM_UPLOAD))):
     from openpyxl import Workbook
     from openpyxl.utils import get_column_letter
     bronze_info, silver_list = parallel(lambda: sfdb.columns_of("AKS_BRONZE", SPEC["bronze"]), silver_cols)
@@ -906,7 +910,7 @@ class UploadFailure(Exception):
 
 # ── POST /mis-store-master — upload ─────────────────────────────────────────────────────────
 @router.post(f"/{SLUG}")
-async def upload(request: Request, user: dict = Depends(require_permission(PERM))):
+async def upload(request: Request, user: dict = Depends(require_permission(PERM_UPLOAD))):
     from starlette.datastructures import UploadFile as _UF
     import anyio
     form = await request.form()
@@ -978,7 +982,7 @@ async def upload(request: Request, user: dict = Depends(require_permission(PERM)
 
 # ── DELETE /mis-store-master — truncate Silver AND Bronze ───────────────────────────────────
 @router.delete(f"/{SLUG}")
-def delete_all(user: dict = Depends(require_permission(PERM))):
+def delete_all(user: dict = Depends(require_permission(PERM_DELETE))):
     n = int(_scalar(f"SELECT COUNT(*) FROM {SILVER_FQ}") or 0)
     # Node's sf.batch: both statements in order on one connection (not a transaction).
     with sfdb.session(warehouse=RWH) as conn:

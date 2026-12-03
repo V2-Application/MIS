@@ -66,6 +66,11 @@ AnthropicSdk = _LazySdk()
 log = logging.getLogger("cc-chat")
 router = JsRouter()
 view = require_permission("sfwg_mis_ceo:view")
+# Role Management -> Command Center: run = ask / reset / the answer file, upload = attach a template,
+# export = the answer's Excel. status stays on view so the panel can say what is switched off.
+run = require_permission("sfwg_mis_ceo:run")
+upload = require_permission("sfwg_mis_ceo:upload")
+export_perm = require_permission("sfwg_mis_ceo:export")
 
 
 def ML():
@@ -2257,7 +2262,7 @@ def build_visuals_workbook(body):
 
 
 @router.post("/visuals-excel")
-async def visuals_excel(request: Request, user: dict = Depends(view)):
+async def visuals_excel(request: Request, user: dict = Depends(export_perm)):
     try:
         wb = build_visuals_workbook(await _json_body(request))
         if wb is None:
@@ -2272,7 +2277,7 @@ async def visuals_excel(request: Request, user: dict = Depends(view)):
 
 @router.post("")
 @router.post("/", include_in_schema=False)
-async def ask(request: Request, user: dict = Depends(view)):
+async def ask(request: Request, user: dict = Depends(run)):
     try:
         body = await _json_body(request)
         q = js.trim(js_str(or_(get(body, "message"), "")))
@@ -2311,7 +2316,7 @@ async def _multer(request: Request):
 
 
 @router.post("/template")
-async def template(request: Request, user: dict = Depends(view)):
+async def template(request: Request, user: dict = Depends(upload)):
     try:
         try:
             file, body = await _multer(request)
@@ -2347,7 +2352,7 @@ async def template(request: Request, user: dict = Depends(view)):
 
 
 @router.get("/file/{file_id}")
-async def file_get(file_id: str, user: dict = Depends(view)):
+async def file_get(file_id: str, user: dict = Depends(run)):
     try:
         if not re.fullmatch(r"[0-9a-f-]{36}", file_id):
             return jresp(400, {"error": "Invalid file id"})
@@ -2373,7 +2378,7 @@ async def file_get(file_id: str, user: dict = Depends(view)):
 
 
 @router.post("/reset")
-async def reset(request: Request, user: dict = Depends(view)):
+async def reset(request: Request, user: dict = Depends(run)):
     try:
         cid = get(await _json_body(request), "conv_id")
         who = _user(user)

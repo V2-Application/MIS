@@ -109,7 +109,7 @@ export function SfVarPoPendReportManager() {
               facts={[['To date', WINDOW_TEXT(def.window)], ['Months', MONTHS_TEXT(def.months)],
                       ['Filters', nf || 'none'], ['Conditions', nc || 'none'],
                       ...(def.search ? [['Search', `“${def.search}”`]] : [])]}
-              mine={isMine(r.createdBy)} canManage={canManage} denyTitle={pageDenyTitle('manage')}
+              mine={isMine(r.createdBy)} canManage={canManage}
               view={r.viewName}
               viewTitle={r.viewName && `Published as ${r.viewName} — dates as at its last publish (rewritten daily). Click to copy`}
               onOpen={() => nav(`/sf-mis-var-po-pend-reports/${r.slug}`)}

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Loader2, X, Play, Trash2, Database, AlertTriangle, CheckCircle2, History } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { previewScmCustom, saveScmCustom, getScmCustom, deleteScmCustom } from '../services/api';
+import { pageCan, pageDenyTitle } from '../services/permGate';
 import ConfigActionBar from './ConfigActionBar';
 
 /* SCM REPORT — "ADD VIEW" EDITOR.
@@ -418,7 +419,8 @@ export default function ScmViewEditor({ slug, onClose, onSaved, onDeleted }) {
 
             <div className="pt-3 border-t border-gray-200 dark:border-gray-700 flex flex-wrap items-center gap-3">
               {slug && !confirmDel && (
-                <button onClick={() => setConfirmDel(true)} disabled={saving}
+                <button onClick={() => setConfirmDel(true)} disabled={saving || !pageCan('delete')}
+                  title={pageCan('delete') ? undefined : pageDenyTitle('delete')}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20">
                   <Trash2 size={12} /> Delete
                 </button>
@@ -434,13 +436,13 @@ export default function ScmViewEditor({ slug, onClose, onSaved, onDeleted }) {
                   ) : (
                     <span className="text-rose-600">(the view existed before — it is left in SILVER)</span>
                   )}
-                  <button onClick={doDelete} disabled={saving}
+                  <button onClick={doDelete} disabled={saving || !pageCan('delete')}
                     className="rounded bg-rose-600 px-2 py-1 font-semibold text-white hover:bg-rose-700">Yes, remove</button>
                   <button onClick={() => setConfirmDel(false)} className="text-gray-500 hover:underline">cancel</button>
                 </div>
               )}
               <div className="ml-auto">
-                <ConfigActionBar
+                <ConfigActionBar action={slug ? 'edit' : 'manage'}
                   onReset={() => setForm(JSON.parse(saved))}
                   onSave={doSave} dirty={dirty} saving={saving}
                   disabled={busy || stale || !form.label.trim()}

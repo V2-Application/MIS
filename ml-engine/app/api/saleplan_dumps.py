@@ -24,14 +24,21 @@ from .errtext import explain_error
 from .http import ApiError
 from .jscompat import UNDEF, js_str, to_number, trim, truthy, slice_
 from .jsjson import JsJSONResponse, JsRouter
-from .security import require_auth, require_permission
+from .security import has_permission, require_any, require_auth, require_permission
 
 # Writes need more than a sign-in (VAPT 03-Dec-2026): a dump-now writes files to the shared report
 # folders, cancel stops everyone's running dumps, a template upload changes the workbook every user
 # and every scheduled dump gets.
+# Since 03-Dec-2026 each PAGE's button has its own switch in Role Management: Write to folder is the
+# page's `run`, Upload Template its `upload`, every workbook / template download its `export`. The
+# dump-nows no page calls (day trend, TNA, allocation gap) stay on the Dump Scheduler's own sync.
 _can_dump = require_permission("dump_sched:sync")
-_can_mis_tpl = require_permission("sfwg_mis_reports:manage")
-_can_inv_tpl = require_permission("sfwg_mis_inv_reports:manage")
+_can_inv_tpl = require_permission("sfwg_mis_inv_reports:upload")
+
+
+def _need(user: dict, perm: str) -> None:
+    if not has_permission(user, perm):
+        raise ApiError(403, {"error": "Insufficient permissions", "required": perm})
 
 router = JsRouter()
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -127,7 +134,7 @@ def _tmp_xlsx(prefix):
 
 @router.post("/sf-bin-template-export")
 @node_errors
-async def bin_template_export(request: Request, user: dict = Depends(require_auth)):
+async def bin_template_export(request: Request, user: dict = Depends(require_permission("sfwg_mis_bin:export"))):
     if not os.path.exists(D.mis_tpl_path(D.BIN_SLUG)):
         raise ApiError(404, "No template uploaded for Bin Wise yet.")
     body = await _body(request)
@@ -145,7 +152,7 @@ async def bin_template_export(request: Request, user: dict = Depends(require_aut
 
 @router.post("/sf-bin-workbook-export")
 @node_errors
-async def bin_workbook_export(request: Request, user: dict = Depends(require_auth)):
+async def bin_workbook_export(request: Request, user: dict = Depends(require_permission("sfwg_mis_bin:export"))):
     b = await _body(request)
     use_template = _g(b, "format") == "template"
     if use_template and not os.path.exists(D.mis_tpl_path(D.BIN_SLUG)):
@@ -179,7 +186,7 @@ def _undef_free(d):
 
 
 @router.post("/sf-bin-dump-now")
-async def bin_dump_now(request: Request, user: dict = Depends(_can_dump)):
+async def bin_dump_now(request: Request, user: dict = Depends(require_permission("sfwg_mis_bin:run"))):
     b = await _body(request)
     return _start(D.start_bin, _undef_free({
         "date": _g(b, "date"), "base": _g(b, "base"), "levels": _g(b, "levels"),
@@ -206,7 +213,7 @@ async def tna_dump_now(request: Request, user: dict = Depends(_can_dump)):
 
 
 @router.post("/sf-scm-dump-now")
-async def scm_dump_now(request: Request, user: dict = Depends(_can_dump)):
+async def scm_dump_now(request: Request, user: dict = Depends(require_permission("sfwg_mis_scm:run"))):
     b = await _body(request)
     return _start(D.start_scm, _undef_free({
         "report": _g(b, "report"), "base": _g(b, "base"), "columns": _g(b, "columns"),
@@ -222,7 +229,7 @@ async def alloc_gap_dump_now(request: Request, user: dict = Depends(_can_dump)):
 
 
 @router.post("/sf-inv-dump-now")
-async def inv_dump_now(request: Request, user: dict = Depends(_can_dump)):
+async def inv_dump_now(request: Request, user: dict = Depends(require_permission("sfwg_mis_inv_reports:run"))):
     b = await _body(request)
     if not D.slug_ok(_g(b, "slug")):
         raise ApiError(400, "bad report URL")
@@ -238,7 +245,7 @@ async def inv_dump_now(request: Request, user: dict = Depends(_can_dump)):
 
 
 @router.post("/sf-mis-dump-now")
-async def mis_dump_now(request: Request, user: dict = Depends(_can_dump)):
+async def mis_dump_now(request: Request, user: dict = Depends(require_permission("sfwg_mis_reports:run"))):
     b = await _body(request)
     if not D.slug_ok(_g(b, "slug")):
         raise ApiError(400, "bad report URL")
@@ -313,7 +320,9 @@ def _num_field(form, key, dflt):
 
 @router.post("/sf-mis-template/{slug}")
 @node_errors
-async def mis_template_upload(slug: str, request: Request, user: dict = Depends(_can_mis_tpl)):
+async def mis_template_upload(slug: str, request: Request, user: dict = Depends(require_auth)):
+    # The Bin Wise template lives in the MIS template store under its own slug: Bin Wise's switch.
+    _need(user, "sfwg_mis_bin:upload" if str(slug).lower() == D.BIN_SLUG else "sfwg_mis_reports:upload")
     form, f, data, ws = await _read_upload(request, slug)
     if form is None:
         return ws
@@ -424,7 +433,7 @@ async def inv_template_upload(slug: str, request: Request, user: dict = Depends(
 # ── Formatted exports ─────────────────────────────────────────────────────────
 @router.post("/sf-mis-template-export")
 @node_errors
-async def mis_template_export(request: Request, user: dict = Depends(require_auth)):
+async def mis_template_export(request: Request, user: dict = Depends(require_any(["sfwg_mis_reports:export", "sfwg_mis_bin:export"]))):
     b = await _body(request)
     slug = _g(b, "slug")
     if not D.slug_ok(slug):
@@ -439,7 +448,7 @@ async def mis_template_export(request: Request, user: dict = Depends(require_aut
 
 @router.post("/sf-inv-template-export")
 @node_errors
-async def inv_template_export(request: Request, user: dict = Depends(require_auth)):
+async def inv_template_export(request: Request, user: dict = Depends(require_permission("sfwg_mis_inv_reports:export"))):
     b = await _body(request)
     slug = _g(b, "slug")
     if not D.slug_ok(slug):
@@ -459,7 +468,7 @@ async def inv_template_export(request: Request, user: dict = Depends(require_aut
 
 # ── Multi-report workbooks (a job, then a one-shot download) ──────────────────
 @router.post("/sf-mis-book")
-async def mis_book(request: Request, user: dict = Depends(require_auth)):
+async def mis_book(request: Request, user: dict = Depends(require_permission("sfwg_mis_reports:export"))):
     b = await _body(request)
     if not truthy(_g(b, "from_date")) or not truthy(_g(b, "to_date")):
         raise ApiError(400, "From and To are required")
@@ -470,7 +479,7 @@ async def mis_book(request: Request, user: dict = Depends(require_auth)):
 
 
 @router.post("/sf-inv-book")
-async def inv_book(request: Request, user: dict = Depends(require_auth)):
+async def inv_book(request: Request, user: dict = Depends(require_permission("sfwg_mis_inv_reports:export"))):
     b = await _body(request)
     as_of = _g(b, "as_of")
     r = _start(D.start_mis_book, _undef_free({
@@ -480,7 +489,7 @@ async def inv_book(request: Request, user: dict = Depends(require_auth)):
 
 
 @router.get("/sf-mis-book-file/{job_id}")
-def mis_book_file(job_id: str, user: dict = Depends(require_auth)):
+def mis_book_file(job_id: str, user: dict = Depends(require_any(["sfwg_mis_reports:export", "sfwg_mis_inv_reports:export"]))):
     f = D.take_book_file(job_id)
     if not f:
         raise ApiError(404, "That workbook is not ready, or was already downloaded.")

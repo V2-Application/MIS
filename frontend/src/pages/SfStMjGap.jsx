@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { Loader2, RefreshCw, Download, Search, X, Info, AlertTriangle } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { getStMjGapSummary, getStMjGapRows, exportStMjGap } from '../services/api';
+import { pageCan, pageDenyTitle } from '../services/permGate';
 
 /* Snowflake MIS — ST-MJ LINE-ITEM GAP DASHBOARD.
 
@@ -227,12 +228,13 @@ export default function SfStMjGap() {
             <input type="date" value={asOf || data?.as_of || ''} onChange={e => setAsOf(e.target.value)}
               className="ml-1 border rounded px-2 py-1 text-xs" />
           </label>
-          <button onClick={() => load(true)} disabled={loading || !!building}
+          <button onClick={() => load(true)} disabled={loading || !!building || !pageCan('sync')}
             className="flex items-center gap-1 px-3 py-1.5 text-xs border rounded hover:bg-gray-50 disabled:opacity-50"
-            title="Rebuild from Snowflake (4-8 min, runs in the background)">
+            title={pageCan('sync') ? 'Rebuild from Snowflake (4-8 min, runs in the background)' : pageDenyTitle('sync')}>
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh
           </button>
-          <button onClick={doExport} disabled={!data || exporting}
+          <button onClick={doExport} disabled={!data || exporting || !pageCan('export')}
+            title={pageCan('export') ? undefined : pageDenyTitle('export')}
             className="flex items-center gap-1 px-3 py-1.5 text-xs rounded bg-teal-600 text-white hover:bg-teal-700 disabled:opacity-50">
             {exporting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />} Excel
           </button>

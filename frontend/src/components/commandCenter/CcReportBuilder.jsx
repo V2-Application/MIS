@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { FileBarChart2, Trash2, X } from 'lucide-react';
 import ConfigActionBar from '../ConfigActionBar';
+import { pageCan } from '../../services/permGate';
 import {
   CC_COMPARES, CC_COHORTS, CC_GEO_LEVELS, CC_REPORT_FIELDS, CC_ROW_LEVELS, CC_WINDOWS,
 } from '../../config/commandCenterRegistry';
@@ -140,12 +141,12 @@ function CcReportBuilder({ open, editing, current, scopeLabel, onSave, onDelete,
           {err && <div className="text-[12.5px] text-[#b42318]">{err}</div>}
         </div>
         <div className="flex items-center gap-2 border-t border-slate-100 px-5 py-3 dark:border-slate-800">
-          {editing && onDelete && (
+          {editing && onDelete && pageCan('delete') && (
             <button type="button" onClick={() => onDelete(editing)} className="inline-flex items-center gap-1 text-[12px] font-semibold text-[#b42318] hover:underline">
               <Trash2 size={13} /> Delete report
             </button>
           )}
-          <div className="ml-auto"><ConfigActionBar dirty={dirty} saving={saving} onSave={save} onReset={() => setF(blank())} /></div>
+          <div className="ml-auto"><ConfigActionBar action={editing ? 'edit' : 'manage'} dirty={dirty} saving={saving} onSave={save} onReset={() => setF(blank())} /></div>
         </div>
       </div>
     </div>

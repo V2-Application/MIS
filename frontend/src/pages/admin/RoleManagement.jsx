@@ -68,12 +68,16 @@ function TriBox({ state, onClick, title, disabled, tone = 'brand' }) {
 }
 
 export default function RoleManagement() {
-  // Opens on admin:view; every write needs admin:manage on the server. Without
+  // Opens on admin_roles:view; every write needs the matching admin_roles action on the server. Without
   // this an admin reader could tick permission boxes for a minute before the
   // Save came back 403.
   const { hasPermission } = useAuth();
-  const canManage = hasPermission('admin:manage');
-  const denyTitle = 'Read-only: this needs admin:manage.';
+  // Role Management → Role Management: manage = New role / Clone / Save the matrix,
+  // edit = Rename / describe, delete = Delete a custom role.
+  const canManage = hasPermission('admin_roles:manage');
+  const canEdit   = hasPermission('admin_roles:edit');
+  const canDelete = hasPermission('admin_roles:delete');
+  const denyTitle = 'Read-only: this needs admin_roles:manage.';
 
   const [roles,   setRoles]   = useState([]);
   const [perms,   setPerms]   = useState([]);
@@ -404,7 +408,7 @@ export default function RoleManagement() {
                           {r.description ? ` · ${r.description}` : ''}
                         </p>
                       </div>
-                      {!r.is_system && canManage && (
+                      {!r.is_system && canDelete && (
                         <button onClick={e => { e.stopPropagation(); removeRole(r); }}
                           title="Delete role"
                           className="ml-1 p-1 rounded hover:bg-danger/10 text-content-muted hover:text-danger shrink-0">
@@ -455,8 +459,8 @@ export default function RoleManagement() {
                   </div>
 
                   <div className="ml-auto flex items-center gap-1.5">
-                    <button onClick={openRename} disabled={!canManage}
-                      title={canManage ? 'Rename / describe' : denyTitle}
+                    <button onClick={openRename} disabled={!canEdit}
+                      title={canEdit ? 'Rename / describe' : 'Read-only: this needs admin_roles:edit.'}
                       className="p-1.5 rounded hover:bg-raised text-content-muted hover:text-brand disabled:opacity-30"><Pencil size={12} /></button>
                     <button onClick={openClone} disabled={!canManage}
                       title={canManage ? 'Clone this role' : denyTitle}

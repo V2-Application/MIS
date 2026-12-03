@@ -40,7 +40,7 @@ export const GROUPS = [
   {
     items: [
       // Home is the landing page for every signed-in user, whatever their role.
-      { to: '/', label: 'Home', icon: LayoutDashboard, end: true },
+      { to: '/', label: 'Home', icon: LayoutDashboard, end: true, perm: 'home:view' },
       // MIS — reporting views for MIS readers, sibling of the two engines rather than inside them.
       // 'Variant Article Data' is its OWN report (SfVarKpiReport): grain is the VARIANT article —
       // ARTICLE_NUMBER, so colour AND size — showing 9 sale windows beside 23 stock locations from
@@ -68,9 +68,9 @@ export const GROUPS = [
         { label: 'Report Builders', icon: LayoutGrid, defaultOpen: false, children: [
           { to: '/sf-mis', label: 'Reports', icon: LayoutGrid, perm: 'sfwg_mis_reports:view' },
           // ST-MJ line-item gap counts per store / category (MRST dashboard workbook).
-          { to: '/sf-stmj-gap', label: 'ST-MJ Gap Dashboard', icon: LayoutGrid, perm: 'sfwg_mis_reports:view' },
+          { to: '/sf-stmj-gap', label: 'ST-MJ Gap Dashboard', icon: LayoutGrid, perm: 'sfwg_mis_stmj_gap:view' },
           // Upload generic articles -> export only those from a report's VW_MIS_* view.
-          { to: '/sf-mis-gen-export', label: 'Gen Art Export', icon: UploadCloud, perm: 'sfwg_mis_reports:view' },
+          { to: '/sf-mis-gen-export', label: 'Gen Art Export', icon: UploadCloud, perm: 'sfwg_mis_gen_export:view' },
           // Saved reports over that slice - the Reports card list / builder; each saved one is also a sidebar entry.
           { to: '/sf-mis-inv-reports', label: 'Inventory Reports', icon: LayoutGrid, perm: 'sfwg_mis_inv_reports:view' },
           // Saved reports over the Day Wise Trend - the Inventory Reports card list / builder; each saved one is also a sidebar entry.
@@ -78,7 +78,7 @@ export const GROUPS = [
           { to: '/sf-mis-var-po-reports', label: 'PO Variant Reports', icon: LayoutGrid, perm: 'sfwg_mis_var_po_reports:view' },
           { to: '/sf-mis-var-po-pend-reports', label: 'PO Pending Reports', icon: LayoutGrid, perm: 'sfwg_mis_var_po_pend_reports:view' },
           { to: '/sf-mis-tna-reports', label: 'TNA Reports', icon: LayoutGrid, perm: 'sfwg_mis_tna_reports:view' },
-          { to: '/sf-alloc-reports', label: 'Allocation Reports', icon: LayoutGrid, perm: 'sfwg_mis_alloc:view' },
+          { to: '/sf-alloc-reports', label: 'Allocation Reports', icon: LayoutGrid, perm: 'sfwg_mis_alloc_reports:view' },
         ] },
         { label: 'Sale & Stock', icon: LineChart, defaultOpen: false, children: [
           { to: '/sf-mis-variant-article', label: 'Variant Article Data', icon: Package, perm: 'sfwg_mis_var_kpi:view' },
@@ -98,7 +98,7 @@ export const GROUPS = [
           // unpivoted (a row per bucket), and exportable in whichever shape is on screen.
           { to: '/sf-mis-sale-trend', label: 'Sale Trend', icon: LineChart, perm: 'sfwg_mis_sale_trend:view' },
           // MAJCAT Month MIS - fixed: last 18 complete months x MAJ_CAT, Sale Q/V, GM, GRC Q/V; Excel download.
-          { to: '/sf-mis-majcat-month', label: 'MAJCAT Month MIS', icon: CalendarRange, perm: 'sfwg_mis_sale_trend:view' },
+          { to: '/sf-mis-majcat-month', label: 'MAJCAT Month MIS', icon: CalendarRange, perm: 'sfwg_mis_majcat_month:view' },
           { to: '/sf-mis-stock-trend', label: 'Stock Trend', icon: Warehouse, perm: 'sfwg_mis_stock_trend:view' },
           { to: '/sf-bin-report', label: 'Bin Wise', icon: Boxes, perm: 'sfwg_mis_bin:view' },
           // Disp vs Sale - the gap of BGT display (approved TRF IN) to auto display (auto fix x density) and
@@ -108,7 +108,7 @@ export const GROUPS = [
         { label: 'Inventory', icon: Warehouse, defaultOpen: false, children: [
           { to: '/sf-mis-vert-inventory-article', label: 'Vertical Inventory (Article)', icon: Rows3, perm: 'sfwg_mis_vert_inv_art:view' },
           // The same slice as charts (by ST_TYP / SEG / DIV / SRC, top plants and MJs, negatives, trend).
-          { to: '/sf-mis-inv-dashboard', label: 'Inventory Dashboard', icon: LayoutDashboard, perm: 'sfwg_mis_vert_inv_art:view' },
+          { to: '/sf-mis-inv-dashboard', label: 'Inventory Dashboard', icon: LayoutDashboard, perm: 'sfwg_mis_inv_dash:view' },
         ] },
         { label: 'Purchase & Supply', icon: ShoppingCart, defaultOpen: false, children: [
           // PO Variant Article - BRONZE.ST_VAR_PO (db-scripts/515): purchase orders per site x variant, TD / LW / MTD /
@@ -146,10 +146,10 @@ export const GROUPS = [
           { to: '/aks/plan-live-360', label: 'Plan Live 360', icon: Layers, perm: 'aks_plan360:view' },
           // Plan Store Live (db-scripts/505): the LIVE sale / Fixture Core / TRF / purchase per store x MAJ_CAT x month,
           // AKS_GOLD.VW_PLAN_STORE_LIVE, rebuilt by its Sync button. Same permission as Plan Live 360.
-          { to: '/aks/plan-store-live', label: 'Plan Store Live', icon: Layers, perm: 'aks_plan360:view' },
+          { to: '/aks/plan-store-live', label: 'Plan Store Live', icon: Layers, perm: 'aks_plan_store_live:view' },
           // Day Wise Festival Split · ST-MJ (30-Nov-2026): the V2Pulse report PLN_FEST_SPLIT (MERCH › FESTIVAL PLAN),
           // read as is from PULSE.PLN_FEST_SPLIT. Same permission as the other two plan pages.
-          { to: '/mis/fest-split', label: 'Day Wise Festival Split', icon: CalendarRange, perm: 'aks_plan360:view' },
+          { to: '/mis/fest-split', label: 'Day Wise Festival Split', icon: CalendarRange, perm: 'sfwg_mis_fest_split:view' },
         ] },
         { label: 'Allocation', icon: Truck, defaultOpen: false, children: [
           // The ARS allocation run, one session at a time. Its own tab rather than a saved report
@@ -164,13 +164,13 @@ export const GROUPS = [
           // ARS Store x Gen x Colour (03-Dec-2026) - BRONZE.ARS_ST_GEN_CLR, the raw ARS extract with
           // its own column names, on the latest session loaded. Asked for as its own entry, so it is
           // the Allocation page locked to that grain at its own path (no shared active route).
-          { to: '/sf-alloc-gen-clr', label: 'ARS Gen × Colour', icon: Palette, perm: 'sfwg_mis_alloc:view' },
+          { to: '/sf-alloc-gen-clr', label: 'ARS Gen × Colour', icon: Palette, perm: 'sfwg_mis_alloc_gen_clr:view' },
           // The 27 gap workbooks over the same run — its own nav item and not a tab of the page
           // above, because it answers a different question. That page is "what did the run decide";
           // this one is "which of the 27 things we check went wrong today", and it opens on a
           // ranked list rather than on a grid. Same permission: same subject, different zoom.
           { to: '/sf-alloc-gap', label: 'Allocation Gaps', icon: FileSpreadsheet,
-            perm: 'sfwg_mis_alloc:view' },
+            perm: 'sfwg_mis_alloc_gap:view' },
         ] },
         { label: 'Masters & Admin', icon: Database, defaultOpen: false, children: [
           // Store Master — the SAME page AKASH SIR MODULE mounts at /aks/store-master, because
@@ -190,11 +190,14 @@ export const GROUPS = [
     ],
   },
   {
-    label: 'Admin', icon: ShieldCheck, perm: 'admin:view', defaultOpen: false,
+    // ONE PERMISSION PER PAGE (03-Dec-2026, ml-engine/scripts/rbac_page_actions.py): every page in
+    // this tree names its own module, so Role Management can grant any one page - and every action
+    // on it - without its siblings. The section shows when ANY of its pages can be opened.
+    label: 'Admin', icon: ShieldCheck, anyPerm: ['admin_users:view', 'admin_roles:view', 'admin_sessions:view'], defaultOpen: false,
     items: [
-      { to: '/admin/users', label: 'User Management', icon: Users,       perm: 'admin:view' },
-      { to: '/admin/roles', label: 'Role Management', icon: ShieldCheck, perm: 'admin:view' },
-      { to: '/admin/sessions', label: 'Sessions', icon: MonitorSmartphone, perm: 'admin:view' },
+      { to: '/admin/users', label: 'User Management', icon: Users,       perm: 'admin_users:view' },
+      { to: '/admin/roles', label: 'Role Management', icon: ShieldCheck, perm: 'admin_roles:view' },
+      { to: '/admin/sessions', label: 'Sessions', icon: MonitorSmartphone, perm: 'admin_sessions:view' },
     ],
   },
 ];

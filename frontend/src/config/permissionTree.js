@@ -36,20 +36,38 @@ const ROUTES_BY_MODULE = (() => {
 const INLINE_MODULES = new Set((ROUTE_PERMS.inlineGated || []).map(p => p.split(':')[0]));
 
 /** Column order. Anything the database has beyond this is appended as-is. */
-export const ACTION_ORDER = ['view', 'export', 'sync', 'manage', 'delete', 'edit'];
+export const ACTION_ORDER = ['view', 'export', 'sync', 'manage', 'edit', 'delete', 'upload', 'run', 'approve', 'autoapprove'];
 
 export const ACTION_LABELS = {
-  view: 'View', export: 'Export', sync: 'Sync', manage: 'Manage', delete: 'Delete', edit: 'Edit',
+  view: 'View', export: 'Export', sync: 'Sync', manage: 'Manage', edit: 'Edit', delete: 'Delete',
+  upload: 'Upload', run: 'Run', approve: 'Approve', autoapprove: 'Auto-approve',
 };
 
-/** What each action means, for the column header tooltips. */
+/**
+ * What each action means, for the column header tooltips. A CELL's tooltip is more exact: it is
+ * the permission's own description, which names the buttons on that page it switches
+ * (ml-engine/scripts/rbac_page_actions.py keeps those descriptions).
+ */
 export const ACTION_HELP = {
   view:   'Open the page and read its data. Without this the menu entry is hidden and the URL is refused.',
-  export: 'Use the page’s Export / Download buttons.',
-  sync:   'Trigger a data sync or load from this page.',
-  manage: 'Run, generate, save, upload or edit from this page.',
-  delete: 'Delete rows, sessions or snapshots from this page.',
-  edit:   'Inline-edit values on this page.',
+  export: 'Excel / CSV / PDF downloads, workbooks and template downloads on the page.',
+  sync:   'Rebuild or reload server data from the page: Rebuild, Sync, Refresh from SAP, Re-count, Load.',
+  manage: 'Create and save: New report, Duplicate, Preview, Save, Share, configuration.',
+  edit:   'Change something that already exists: edit a saved report or view, rename, update a status.',
+  delete: 'Delete saved reports, views, records, roles, users or schedules.',
+  upload: 'Upload a file: templates, master workbooks, attachments.',
+  run:    'Run on the server: Write to folder dumps, asking Command Center a question.',
+  approve:     'Approve submitted changes.',
+  autoapprove: 'Changes are approved automatically.',
+};
+
+/**
+ * Modules that are not a page. `admin` used to gate the three Admin pages; each page now has its
+ * own module (admin_users / admin_roles / admin_sessions) and `admin:manage` is left as the global
+ * override the server reads in several places (any schedule's owner, Home events fallback).
+ */
+const GLOBAL_MODULES = {
+  admin: 'Admin override — act on any owner’s schedules',
 };
 
 const label = (mod, fromNav) => LABEL_OVERRIDES[mod] || fromNav || mod;
@@ -276,7 +294,7 @@ export function buildPermissionMatrix(perms = []) {
   //     gate Export and Delete on the saved-plan pages in the page's own code,
   //     not through its route. Those looked "unused" until the generator started
   //     reading such checks, which is how they came to be mislabelled as legacy.
-  const offMenu = [...byModule.keys()].filter(m => !inNav.has(m)).sort();
+  const offMenu = [...byModule.keys()].filter(m => !inNav.has(m) && !GLOBAL_MODULES[m]).sort();
   const hidden  = offMenu.filter(m => ROUTES_BY_MODULE.has(m));
   const inline  = offMenu.filter(m => !ROUTES_BY_MODULE.has(m) && INLINE_MODULES.has(m));
   const unused  = offMenu.filter(m => !ROUTES_BY_MODULE.has(m) && !INLINE_MODULES.has(m));
@@ -306,6 +324,15 @@ export function buildPermissionMatrix(perms = []) {
       });
     }
   };
+  // Switches that belong to no page: read by the server across several screens.
+  const globals = Object.keys(GLOBAL_MODULES).filter(m => byModule.has(m));
+  if (globals.length) {
+    out.push({ module: null, label: 'Global switches (not a page)', depth: 0, kind: 'heading', routes: [], cells: {} });
+    for (const m of globals) {
+      out.push({ module: m, label: GLOBAL_MODULES[m], depth: 1, kind: 'page', trail: ['Global', m],
+                 routes: [], cells: byModule.get(m) || {}, inCatalogue: true });
+    }
+  }
   appendGroup('Pages with a route but no menu entry', hidden, 'hidden');
   appendGroup('Checked inside a page (not by the menu or route)', inline, 'inline');
   appendGroup('Unused permissions (nothing checks these)', unused, 'stray');

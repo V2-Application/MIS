@@ -152,8 +152,8 @@ export default function InvReportTools({ report, scope, units, disabled }) {
             title="The first row data is written to (its formatting is copied down); 0 = append after the end of the sheet"
             onChange={e => setTpl(t => ({ ...t, dataRow: Number(e.target.value) }))} className={inpN} />
         </label>
-        <button onClick={() => fileRef.current?.click()} disabled={tplBusy || !pageCan('manage')}
-          title={!pageCan('manage') ? pageDenyTitle('manage') : "Upload this report's formatted template (.xlsx)"}
+        <button onClick={() => fileRef.current?.click()} disabled={tplBusy || !pageCan('upload')}
+          title={!pageCan('upload') ? pageDenyTitle('upload') : "Upload this report's formatted template (.xlsx)"}
           className={btn}>
           {tplBusy ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
           {tplBusy ? 'Checking…' : 'Upload Template'}
@@ -177,7 +177,8 @@ export default function InvReportTools({ report, scope, units, disabled }) {
               ? 'bg-sky-600 text-white border-sky-600'
               : 'border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300'}`}>{/^(SM|PM):/.test(c) ? c.slice(3) : c}</button>
         )) : <span className="text-[11px] text-gray-400">nothing to split by</span>}
-        <button onClick={doDump} disabled={dumpBusy || disabled}
+        <button onClick={doDump} disabled={dumpBusy || disabled || !pageCan('run')}
+          title={pageCan('run') ? undefined : pageDenyTitle('run')}
           className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50">
           {dumpBusy ? <Loader2 size={13} className="animate-spin" /> : <FolderOpen size={13} />}
           {dumpBusy ? 'Writing…' : 'Write to folder'}

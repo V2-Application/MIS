@@ -1277,7 +1277,8 @@ export default function SfVarKpiReport() {
                   URL.revokeObjectURL(url);
                 } catch (e) { toast.error(e.response?.data?.error || e.message); }
                 finally { setExporting(false); }
-              }} disabled={exporting || !res}
+              }} disabled={exporting || !res || !pageCan('export')}
+              title={pageCan('export') ? undefined : pageDenyTitle('export')}
               className="flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50">
               {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />} CSV
             </button>

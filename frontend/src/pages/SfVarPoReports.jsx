@@ -121,7 +121,7 @@ export function SfVarPoReportManager() {
                       ['Dates', WINDOW_TEXT(def.window)],
                       ['Filters', nf || 'none'], ['Conditions', nc || 'none'],
                       ...(def.search ? [['Search', `“${def.search}”`]] : [])]}
-              mine={isMine(r.createdBy)} canManage={canManage} denyTitle={pageDenyTitle('manage')}
+              mine={isMine(r.createdBy)} canManage={canManage}
               view={r.viewName}
               viewTitle={r.viewName && `Published as ${r.viewName} — dates as at its last publish (rewritten daily). Click to copy`}
               onOpen={() => nav(`/sf-mis-var-po-reports/${r.slug}`)}

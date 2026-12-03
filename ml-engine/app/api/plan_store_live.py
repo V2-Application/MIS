@@ -28,7 +28,9 @@ from .security import require_permission
 log = logging.getLogger(__name__)
 router = JsRouter()
 
-PERM = "aks_plan360:view"
+# Its own page module since 03-Dec-2026 (was Plan Live 360's): view, export, sync.
+PERM = "aks_plan_store_live:view"
+PERM_SYNC = "aks_plan_store_live:sync"
 G = "V2RETAIL.AKS_GOLD"
 OPS = "V2RETAIL.AKS_OPS"
 T_LIVE = f"{G}.PLAN_STORE_LIVE"
@@ -263,7 +265,7 @@ def _single_flight(by: str) -> dict:
 
 
 @router.post("/sync")
-def sync(user: dict = Depends(require_permission(PERM))):
+def sync(user: dict = Depends(require_permission(PERM_SYNC))):
     return _single_flight(_actor(user))
 
 

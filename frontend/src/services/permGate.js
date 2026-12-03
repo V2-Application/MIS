@@ -39,8 +39,26 @@ export function setPermState(next) {
   };
 }
 
+/**
+ * Route patterns with a parameter ('/sf-mis/:slug') as matchers. An exact-key lookup alone never
+ * matched a real address like /sf-mis/abc, so every saved-report page fell under rule 1 and every
+ * pageCan() on it said yes - the export, upload and write-to-folder switches did nothing there.
+ */
+const PATTERNS = Object.entries(ROUTE_PERMS.routes || {})
+  .filter(([p]) => p.includes(':'))
+  .map(([p, perms]) => ({
+    rx: new RegExp('^' + p.split('/').map(seg => (seg.startsWith(':') ? '[^/]+' : seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).join('/') + '/?$'),
+    perms,
+  }));
+
+function routePermsFor(pathname) {
+  const exact = ROUTE_PERMS.routes?.[pathname] ?? ROUTE_PERMS.routes?.[pathname.replace(/\/+$/, '')];
+  if (exact) return exact;
+  return PATTERNS.find(x => x.rx.test(pathname))?.perms || null;
+}
+
 export function modulesForPath(pathname) {
-  const perms = ROUTE_PERMS.routes?.[pathname];
+  const perms = routePermsFor(pathname || '');
   if (!perms || !perms.length) return [];
   return [...new Set(perms.map(p => p.split(':')[0]))];
 }

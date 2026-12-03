@@ -19,6 +19,7 @@ import toast from 'react-hot-toast';
 import InfoNote from '../components/InfoNote';
 import MultiSearchSelect from '../components/MultiSearchSelect';
 import { festSplitApi as A } from '../services/akashApi';
+import { pageCan } from '../services/permGate';
 import { ReportToolbar } from '../components/ReportToolbar';
 
 const PAGE = 200;
@@ -266,7 +267,7 @@ export default function MisFestSplit() {
               label: mode === 'tree' ? 'Drill path' : 'Rows by',
               grain: mode === 'detail' ? ['MONTH', 'ST', 'SEG', 'DIV', 'SUB_DIV', 'MAJ_CAT', 'SSN', 'SSN_PERIOD', 'STATUS', 'FESTIVAL'] : undefined,
               filters, onFilters: setFilters, loadValues: (k) => meta?.values?.[k] || [] }}
-            onExcel={meta ? doExport : undefined} exporting={exporting}
+            onExcel={meta && pageCan('export') ? doExport : undefined} exporting={exporting}
             excelTitle='Download every row of this layout as Excel'
             full={full} onFull={() => setFull(f => !f)}
           />

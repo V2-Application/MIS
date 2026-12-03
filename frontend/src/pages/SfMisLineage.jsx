@@ -3,6 +3,7 @@ import { Loader2, RefreshCw, Download, Database, Table2, Eye, Cog, Search,
          AlertTriangle, CheckCircle2, Trash2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { getSfMisLineage, exportSfMisLineage, dropSfMisOrphanViews } from '../services/api';
+import { pageCan, pageDenyTitle } from '../services/permGate';
 
 /* Snowflake MIS — DEPENDENCIES.
 
@@ -135,7 +136,8 @@ export default function SfMisLineage() {
             URL.revokeObjectURL(url);
           } catch (e) { toast.error(e.message); }
           finally { setExporting(false); }
-        }} disabled={exporting || !data}
+        }} disabled={exporting || !data || !pageCan('export')}
+          title={pageCan('export') ? undefined : pageDenyTitle('export')}
           className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
           {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />} CSV
         </button>
@@ -192,7 +194,8 @@ export default function SfMisLineage() {
               await load();
             } catch (e) { toast.error(e.response?.data?.detail || e.message); }
             finally { setDropping(false); }
-          }} disabled={dropping}
+          }} disabled={dropping || !pageCan('delete')}
+            title={pageCan('delete') ? undefined : pageDenyTitle('delete')}
             className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50">
             {dropping ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
             {dropping ? 'Dropping…' : 'Drop orphan view(s)'}

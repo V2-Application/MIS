@@ -95,7 +95,8 @@ function ReportGrid({ req, rules = {}, name }) {
         {res && <span>{nFmt(res.total)} row(s) · ARS session <span className="font-mono">{res.session}</span> (latest)</span>}
         <div className="ml-auto flex gap-2">
           {['xlsx', 'csv'].map(f => (
-            <button key={f} type="button" disabled={!!exp || !res?.total} onClick={() => doExport(f)}
+            <button key={f} type="button" disabled={!!exp || !res?.total || !pageCan('export')} onClick={() => doExport(f)}
+              title={pageCan('export') ? undefined : pageDenyTitle('export')}
               className="inline-flex items-center gap-1 rounded-lg border border-gray-300 dark:border-gray-600 px-2.5 py-1.5 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50">
               {exp === f ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />} {f.toUpperCase()}
             </button>
@@ -288,8 +289,9 @@ function AllocBuilder({ draft, params, saving, onSave, onCancel }) {
       {!params ? <p className="text-sm text-gray-500"><Loader2 size={14} className="inline animate-spin mr-1" />loading…</p>
         : <BuilderFrame sections={sections} summary={summary} />}
       <BuilderFooter isShared={isShared} onShared={setShared} showInSidebar={sidebar} onSidebar={setSidebar}
-        onCancel={onCancel} onSave={save} saving={saving}>
-        <button type="button" onClick={() => setPreview(req())} disabled={!d.measures.length}
+        onCancel={onCancel} onSave={save} saving={saving} existing={!!draft.reportId}>
+        <button type="button" onClick={() => setPreview(req())} disabled={!d.measures.length || !pageCan('manage')}
+          title={pageCan('manage') ? undefined : pageDenyTitle('manage')}
           className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 dark:border-gray-600 px-3 py-2 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50">
           <Play size={13} /> Preview
         </button>
@@ -373,7 +375,7 @@ export function SfAllocReportManager() {
               chips={{ title: `Group by · ${(def.group_by || []).length}`, items: def.group_by || [] }}
               facts={[['Measures', (def.measures || []).length], ['Filters', Object.keys(def.filters || {}).length || 'none'],
                       ['Conditions', (def.conditions || []).length || 'none'], ['Run', 'latest ARS session']]}
-              mine={isMine(r.createdBy)} canManage={canManage} denyTitle={pageDenyTitle('manage')}
+              mine={isMine(r.createdBy)} canManage={canManage}
               view={r.viewName} viewTitle={r.viewName && `Published as ${r.viewName} — reads the latest ARS session on every query. Click to copy`}
               onOpen={() => nav(`/sf-alloc-reports/${r.slug}`)}
               onEdit={() => open(r)} onDuplicate={() => duplicate(r)} onDelete={() => remove(r)} />
@@ -410,7 +412,7 @@ export function SfAllocReportView() {
     <div className="p-4 md:p-6 space-y-4">
       <BuilderHeader listLabel="Allocation Reports" onBack={() => nav('/sf-alloc-reports')} crumb={rep.name}
         title={rep.name} icon={Truck} subtitle={rep.description || `Latest ARS run · published as ${rep.viewName}`}>
-        {isMine(rep.createdBy) && (
+        {isMine(rep.createdBy) && pageCan('edit') && (
           <button type="button" onClick={() => nav('/sf-alloc-reports', { state: { edit: rep.slug } })}
             className="inline-flex items-center gap-1 rounded-lg border border-gray-300 dark:border-gray-600 px-3 py-1.5 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-gray-800"
             title="Edit it from the Allocation Reports list">

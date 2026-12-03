@@ -114,8 +114,14 @@ export default function UserManagement() {
   // admin READER used to see all of those buttons and get a 403 on pressing
   // one; now the controls say so up front.
   const { hasPermission } = useAuth();
-  const canManage = hasPermission('admin:manage');
-  const denyTitle = 'Read-only: this needs admin:manage.';
+  // One switch per action (Role Management → User Management): manage = New user / Unlock,
+  // edit = Edit / Reset password / Activate-Deactivate, delete = Delete, export = CSV.
+  const canManage = hasPermission('admin_users:manage');
+  const canEdit   = hasPermission('admin_users:edit');
+  const canDelete = hasPermission('admin_users:delete');
+  const canExport = hasPermission('admin_users:export');
+  const deny = (a) => `You do not have permission for this (admin_users:${a}).`;
+  const denyTitle = deny('manage');
 
   const [tab, setTab] = useState('users');
 
@@ -351,7 +357,7 @@ export default function UserManagement() {
           </button>
           {tab === 'users' && (
             <>
-              <button onClick={exportCsv} disabled={!shown.length}
+              <button onClick={exportCsv} disabled={!shown.length || !canExport} title={canExport ? undefined : deny('export')}
                 className="flex items-center gap-1.5 px-2.5 py-1.5 border border-line rounded-lg text-[11px]
                            font-medium text-content-secondary hover:bg-raised disabled:opacity-40">
                 <Download size={11} /> CSV
@@ -479,26 +485,26 @@ export default function UserManagement() {
                       </td>
                       <td className="px-2.5 py-1">
                         <div className="flex items-center gap-0.5">
-                          <button onClick={() => openEdit(u)} disabled={!canManage}
-                            title={canManage ? 'Edit name, email, roles' : denyTitle}
+                          <button onClick={() => openEdit(u)} disabled={!canEdit}
+                            title={canEdit ? 'Edit name, email, roles' : deny('edit')}
                             className="p-1.5 rounded hover:bg-raised text-content-muted hover:text-brand disabled:opacity-30"><Pencil size={13} /></button>
                           <button onClick={() => openPerms(u)} title="Effective permissions"
                             className="p-1.5 rounded hover:bg-raised text-content-muted hover:text-brand"><ShieldCheck size={13} /></button>
-                          <button onClick={() => openReset(u)} disabled={!canManage}
-                            title={canManage ? 'Reset password' : denyTitle}
+                          <button onClick={() => openReset(u)} disabled={!canEdit}
+                            title={canEdit ? 'Reset password' : deny('edit')}
                             className="p-1.5 rounded hover:bg-raised text-content-muted hover:text-warning disabled:opacity-30"><KeyRound size={13} /></button>
                           {u.is_locked && (
                             <button onClick={() => unlock(u)} disabled={!canManage}
                               title={canManage ? 'Clear the failed-login lockout' : denyTitle}
                               className="p-1.5 rounded hover:bg-raised text-danger hover:text-danger disabled:opacity-30"><Unlock size={13} /></button>
                           )}
-                          <button onClick={() => toggleActive(u)} disabled={!canManage}
-                            title={canManage ? (u.is_active ? 'Deactivate' : 'Activate') : denyTitle}
+                          <button onClick={() => toggleActive(u)} disabled={!canEdit}
+                            title={canEdit ? (u.is_active ? 'Deactivate' : 'Activate') : deny('edit')}
                             className={`p-1.5 rounded hover:bg-raised disabled:opacity-30 ${u.is_active ? 'text-content-muted hover:text-danger' : 'text-success'}`}>
                             {u.is_active ? <UserX size={13} /> : <UserCheck size={13} />}
                           </button>
-                          <button onClick={() => openDelete(u)} disabled={!canManage}
-                            title={canManage ? 'Delete account permanently' : denyTitle}
+                          <button onClick={() => openDelete(u)} disabled={!canDelete}
+                            title={canDelete ? 'Delete account permanently' : deny('delete')}
                             className="p-1.5 rounded hover:bg-danger/10 text-content-muted hover:text-danger disabled:opacity-30"><Trash2 size={13} /></button>
                         </div>
                       </td>
@@ -643,7 +649,7 @@ export default function UserManagement() {
               use delete for accounts created by mistake.
             </p>
             <div className="flex gap-2">
-              <button onClick={() => { toggleActive(target); }} disabled={saving || !target.is_active}
+              <button onClick={() => { toggleActive(target); }} disabled={saving || !target.is_active || !canEdit}
                 className="flex-1 border border-line py-1.5 rounded-lg text-xs font-medium text-content-secondary hover:bg-raised disabled:opacity-40">
                 Deactivate instead
               </button>

@@ -9,6 +9,10 @@ import { DataUsed, Markdown, SheetChips, SUGGESTED, useAskVoice } from './askSha
 import CcAnswerDashboard from './CcAnswerDashboard';
 import NeonButton from '../hud/NeonButton';
 import { useMotionPrefs } from '../../lib/motionPrefs';
+import { pageCan } from '../../services/permGate';
+
+// Role Management → Command Center: run = ask / new conversation / answer file, upload = attach .xlsx.
+const CC = { module: 'sfwg_mis_ceo' };
 
 /* "Ask" - the Command Center assistant. Text, voice (the browser's own speech recognition turns
    speech into the question; Chrome allows the mic only on HTTPS or localhost) and an uploaded
@@ -109,7 +113,7 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
             </div>
             <div className="text-[11px] text-content-muted">{subtitle}</div>
           </div>
-          <button type="button" onClick={reset} title="New conversation" className={iconBtn}><RotateCcw size={16} /></button>
+          <button type="button" onClick={reset} disabled={!pageCan('run', CC)} title="New conversation" className={iconBtn}><RotateCcw size={16} /></button>
           <button type="button" onClick={() => setFull((f) => !f)} title={full ? 'Exit full screen (Esc)' : 'Full screen'}
                   aria-label={full ? 'Exit full screen' : 'Full screen'} className={iconBtn}>
             {full ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
@@ -127,7 +131,7 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
             <div className="space-y-2">
               <div className="text-[13px] text-content-secondary">Ask anything in the MIS data - sale, stock, PO, TNA, SCM, inventory, allocation, plans, masters - in English, Hinglish or Hindi. Try:</div>
               {suggestions.map((s) => (
-                <button key={s} type="button" onClick={() => send(s)} disabled={busy}
+                <button key={s} type="button" onClick={() => send(s)} disabled={busy || !pageCan('run', CC)}
                         className="group flex w-full items-center gap-2 rounded-full border border-line bg-card px-4 py-2 text-left text-[13px] text-content-body transition-[border-color,background-color,box-shadow] duration-fast hover:border-line-strong hover:bg-raised hover:shadow-glow-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 dark:border-line-strong/60 dark:bg-base/40">
                   <span aria-hidden="true" className="font-hud text-[12px] font-semibold text-brand opacity-70 group-hover:opacity-100">&gt;</span>
                   {s}
@@ -232,7 +236,8 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
           <div className="flex items-end gap-1.5">
             <input ref={fileRef} type="file" accept=".xlsx" className="hidden"
                    onChange={(e) => { setFile(e.target.files?.[0] || null); e.target.value = ''; }} />
-            <button type="button" onClick={() => fileRef.current?.click()} disabled={busy} title="Attach an Excel template (.xlsx)"
+            <button type="button" onClick={() => fileRef.current?.click()} disabled={busy || !pageCan('upload', CC)}
+                    title={pageCan('upload', CC) ? 'Attach an Excel template (.xlsx)' : 'You do not have permission to attach files here (sfwg_mis_ceo:upload).'}
                     className={toolBtn}><Paperclip size={18} /></button>
             <div className="flex flex-col items-center">
               <button type="button" onClick={toggleMic} disabled={!voiceOk || busy}
@@ -250,7 +255,7 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
                       onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
                       placeholder={file ? 'What should go into the workbook? (optional)' : 'Ask about sale, stock, PO, TNA, SCM, plan…'}
                       className="min-h-[44px] flex-1 resize-none rounded-xl border border-line bg-card px-3.5 py-2 text-[13px] text-content placeholder:text-content-muted transition-[border-color,box-shadow] duration-fast focus:border-brand/60 focus:outline-none focus:ring-2 focus:ring-brand/15 dark:border-line-strong/70 dark:bg-base/60" />
-            <NeonButton onClick={() => send()} disabled={busy || (!text.trim() && !file)}
+            <NeonButton onClick={() => send()} disabled={busy || (!text.trim() && !file) || !pageCan('run', CC)}
                         className="!h-11 !px-3" aria-label="Send">
               <Send size={17} />
             </NeonButton>

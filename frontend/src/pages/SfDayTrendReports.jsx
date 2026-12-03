@@ -214,7 +214,7 @@ export function SfDayTrendReportManager() {
                         ['Stock tags', (def.stock_tags || []).join(', ') || 'none'],
                         ['Sale measures', (def.measures || []).length || 'none'],
                         ['Filters · Conditions', `${nf || 'none'} · ${nc || 'none'}`]]}
-                mine={isMine(r.createdBy)} canManage={canManage} denyTitle={pageDenyTitle('manage')}
+                mine={isMine(r.createdBy)} canManage={canManage}
                 onOpen={() => nav(`/sf-mis-day-trend-reports/${r.slug}`)}
                 onEdit={() => openEditor(r)} onDuplicate={() => duplicate(r)} onDelete={() => remove(r)}
                 view={r.viewName}
@@ -378,8 +378,8 @@ export function SfDayTrendReportManager() {
 
       <BuilderFooter isShared={editing.isShared} onShared={v => setEditing({ ...editing, isShared: v })}
         showInSidebar={editing.showInSidebar} onSidebar={v => setEditing({ ...editing, showInSidebar: v })}
-        onCancel={closeEditor} onSave={save} saving={busy} saveDisabled={!canManage}
-        saveTitle={canManage ? 'Save the report' : pageDenyTitle('manage')}>
+        onCancel={closeEditor} onSave={save} saving={busy} existing={!!editing.reportId}
+        saveTitle="Save the report">
         <button onClick={runPreview}
           disabled={previewing || !canManage || !d.group_by.length || !d.stock_tags.length || !defMeas.length}
           title={canManage ? `Run on ${range.from} → ${range.to}, first 50 rows` : pageDenyTitle('manage')}

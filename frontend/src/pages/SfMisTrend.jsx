@@ -600,7 +600,8 @@ function SapSourceNote({ sap, cache, busy, onRefresh }) {
             Header filters, sorting, pages, Pivot / Unpivot and export use this read; changing dates,
             grouping, locations or conditions reads SAP again. Kept {cache.expiresInMin} minutes.
           </span>
-          <button type="button" onClick={onRefresh} disabled={busy}
+          <button type="button" onClick={onRefresh} disabled={busy || !pageCan('sync')}
+            title={pageCan('sync') ? undefined : pageDenyTitle('sync')}
             className="inline-flex items-center gap-1 rounded-lg border border-sky-300 dark:border-sky-700 bg-white dark:bg-gray-800 px-2.5 py-1 text-xs font-semibold hover:bg-sky-100 dark:hover:bg-sky-900/40 disabled:opacity-50">
             <RefreshCw size={12} /> Refresh from SAP
           </button>

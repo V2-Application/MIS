@@ -110,7 +110,7 @@ export function SfTnaReportManager() {
                       ['Dates', `${def.date_basis || 'DELIVERY_DATE'} · ${WINDOW_TEXT(def.window)}`],
                       ['Filters', nf || 'none'], ['Conditions', nc || 'none'],
                       ...(def.search ? [['Search', `“${def.search}”`]] : [])]}
-              mine={isMine(r.createdBy)} canManage={canManage} denyTitle={pageDenyTitle('manage')}
+              mine={isMine(r.createdBy)} canManage={canManage}
               onOpen={() => nav(`/sf-mis-tna-reports/${r.slug}`)}
               onEdit={() => open(r)} onDuplicate={() => duplicate(r)} onDelete={() => remove(r)} />
           );

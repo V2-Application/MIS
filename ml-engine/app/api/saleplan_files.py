@@ -18,7 +18,13 @@ from .engine import ml_call, stream
 from .errtext import describe_bad_response
 from .http import ApiError
 from .jsjson import JsJSONResponse, JsRouter
-from .security import require_auth
+from .security import has_permission, require_any, require_auth
+
+
+def _x(*modules):
+    """Export guard: the `export` action of ANY page that offers this download (Role Management,
+    one switch per page - a saved-report view and its source page both export the same file)."""
+    return require_any([f"{m}:export" for m in modules])
 
 router = JsRouter()
 
@@ -45,8 +51,8 @@ def _fmt(request, default, other):
 
 
 # ── CSV / XLSX exports streamed from the engines ──────────────────────────────
-def _csv_export(api_path, engine_path, default_name, *, forced_ct="text/csv", on_error="raw"):
-    async def h(request: Request, user: dict = Depends(require_auth)):
+def _csv_export(api_path, engine_path, default_name, *, forced_ct="text/csv", on_error="raw", perm=()):
+    async def h(request: Request, user: dict = Depends(_x(*perm))):
         body = await _body(request)
         return await stream("POST", engine_path, body if on_error == "raw" else (body or {}),
                             content_type=forced_ct, default_ct="text/csv",
@@ -54,22 +60,22 @@ def _csv_export(api_path, engine_path, default_name, *, forced_ct="text/csv", on
     router.add_api_route(api_path, h, methods=["POST"])
 
 
-_csv_export("/sf-bin-export", "/sf-bin-report/export", "BIN_WISE.csv")
-_csv_export("/sf-prod-master-export", "/sf-prod-master/export", "PRODUCT_MASTER.csv")
-_csv_export("/sf-vert-inv-art-export", "/sf-vert-inv-art/export", "VERTICAL_INVENTORY_ARTICLE.csv")
-_csv_export("/sf-inv-report-export", "/sf-inv-report/export", "INVENTORY_REPORT.csv", on_error="mlbad")
-_csv_export("/sf-alloc-export", "/sf-ars-alloc/export", "ARS_ALLOCATION.csv")
+_csv_export("/sf-bin-export", "/sf-bin-report/export", "BIN_WISE.csv", perm=("sfwg_mis_bin",))
+_csv_export("/sf-prod-master-export", "/sf-prod-master/export", "PRODUCT_MASTER.csv", perm=("sfwg_mis_prod_master",))
+_csv_export("/sf-vert-inv-art-export", "/sf-vert-inv-art/export", "VERTICAL_INVENTORY_ARTICLE.csv", perm=("sfwg_mis_vert_inv_art", "sfwg_mis_inv_reports"))
+_csv_export("/sf-inv-report-export", "/sf-inv-report/export", "INVENTORY_REPORT.csv", on_error="mlbad", perm=("sfwg_mis_inv_reports",))
+_csv_export("/sf-alloc-export", "/sf-ars-alloc/export", "ARS_ALLOCATION.csv", perm=("sfwg_mis_alloc", "sfwg_mis_alloc_gen_clr"))
 # These keep the engine's own Content-Type when it sends one.
-_csv_export("/sf-var-kpi-export", "/sf-var-combined/export", "VAR_KPI.csv", forced_ct=None)
-_csv_export("/sf-mis-export", "/sf-mis-report/export", "MIS_REPORT.csv", forced_ct=None)
-_csv_export("/sf-mis-gen-export", "/sf-mis-report/gen-export", "MIS_GEN_EXPORT.csv", forced_ct=None)
-_csv_export("/sf-mis-trend-export", "/sf-mis-trend/export", "MIS_TREND.csv", forced_ct=None)
+_csv_export("/sf-var-kpi-export", "/sf-var-combined/export", "VAR_KPI.csv", forced_ct=None, perm=("sfwg_mis_var_kpi",))
+_csv_export("/sf-mis-export", "/sf-mis-report/export", "MIS_REPORT.csv", forced_ct=None, perm=("sfwg_mis_reports",))
+_csv_export("/sf-mis-gen-export", "/sf-mis-report/gen-export", "MIS_GEN_EXPORT.csv", forced_ct=None, perm=("sfwg_mis_gen_export",))
+_csv_export("/sf-mis-trend-export", "/sf-mis-trend/export", "MIS_TREND.csv", forced_ct=None, perm=("sfwg_mis_sale_trend", "sfwg_mis_stock_trend"))
 
 
-def _fmt_export(api_path, engine_path, base_name, *, default_fmt="xlsx", on_error="raw"):
+def _fmt_export(api_path, engine_path, base_name, *, default_fmt="xlsx", on_error="raw", perm=()):
     other = "xlsx" if default_fmt == "csv" else "csv"
 
-    async def h(request: Request, user: dict = Depends(require_auth)):
+    async def h(request: Request, user: dict = Depends(_x(*perm))):
         fmt = _fmt(request, default_fmt, other)
         body = await _body(request)
         return await stream("POST", f"{engine_path}?fmt={fmt}", body if on_error == "raw" else (body or {}),
@@ -79,22 +85,22 @@ def _fmt_export(api_path, engine_path, base_name, *, default_fmt="xlsx", on_erro
     router.add_api_route(api_path, h, methods=["POST"])
 
 
-_fmt_export("/sf-day-trend-export", "/sf-day-trend/export", "DAY_WISE_SALE_STOCK_TREND", on_error="mlbad")
-_fmt_export("/sf-var-po-export", "/sf-var-po/export", "PO_VARIANT")
-_fmt_export("/sf-var-po-pend-export", "/sf-var-po-pend/export", "PO_PENDING")
-_fmt_export("/sf-tna-export", "/sf-tna/export", "TNA_REPORT")
-_fmt_export("/sf-alloc-report-export", "/sf-alloc-report/export", "ALLOCATION_REPORT")
-_fmt_export("/sf-scm-export", "/sf-scm/export", "SCM_REPORT", default_fmt="csv")
+_fmt_export("/sf-day-trend-export", "/sf-day-trend/export", "DAY_WISE_SALE_STOCK_TREND", on_error="mlbad", perm=("sfwg_mis_day_trend", "sfwg_mis_day_trend_reports"))
+_fmt_export("/sf-var-po-export", "/sf-var-po/export", "PO_VARIANT", perm=("sfwg_mis_var_po", "sfwg_mis_var_po_reports"))
+_fmt_export("/sf-var-po-pend-export", "/sf-var-po-pend/export", "PO_PENDING", perm=("sfwg_mis_var_po_pend", "sfwg_mis_var_po_pend_reports"))
+_fmt_export("/sf-tna-export", "/sf-tna/export", "TNA_REPORT", perm=("sfwg_mis_tna", "sfwg_mis_tna_reports"))
+_fmt_export("/sf-alloc-report-export", "/sf-alloc-report/export", "ALLOCATION_REPORT", perm=("sfwg_mis_alloc_reports",))
+_fmt_export("/sf-scm-export", "/sf-scm/export", "SCM_REPORT", default_fmt="csv", perm=("sfwg_mis_scm",))
 
 
 @router.get("/sf-mis-lineage-export")
-async def lineage_export(user: dict = Depends(require_auth)):
+async def lineage_export(user: dict = Depends(_x("sfwg_mis_lineage"))):
     return await stream("GET", "/sf-mis-lineage/export", content_type="text/csv",
                         default_cd='attachment; filename="MIS_DEPENDENCIES.csv"')
 
 
 @router.get("/sf-mis-majcat-month-export")
-async def majcat_month_export(request: Request, user: dict = Depends(require_auth)):
+async def majcat_month_export(request: Request, user: dict = Depends(_x("sfwg_mis_majcat_month"))):
     qs = urlencode({"months": str(request.query_params.get("months") or 18)})
     return await stream("GET", f"/sf-mis-majcat-month/export?{qs}", default_ct=XLSX,
                         default_cd='attachment; filename="MAJCAT_Month_MIS.xlsx"')
@@ -130,6 +136,8 @@ async def alloc_gap_counts(request: Request, user: dict = Depends(require_auth))
     if qp.get("session"):
         q.append(f"session={_enc(qp.get('session'))}")
     if qp.get("refresh"):
+        if not has_permission(user, "sfwg_mis_alloc_gap:sync"):     # Re-count = the page's Sync switch
+            raise ApiError(403, {"error": "Insufficient permissions", "required": "sfwg_mis_alloc_gap:sync"})
         q.append("refresh=1")
     return await ml_call(f"/sf-alloc-gap/counts{'?' + '&'.join(q) if q else ''}")
 
@@ -141,7 +149,10 @@ async def alloc_gap_preview(request: Request, user: dict = Depends(require_auth)
 
 @router.post("/sf-stmj-gap-summary")
 async def stmj_summary(request: Request, user: dict = Depends(require_auth)):
-    return await ml_call("/sf-stmj-gap/summary", "POST", await _body(request) or {})
+    body = await _body(request) or {}
+    if isinstance(body, dict) and body.get("refresh") and not has_permission(user, "sfwg_mis_stmj_gap:sync"):
+        raise ApiError(403, {"error": "Insufficient permissions", "required": "sfwg_mis_stmj_gap:sync"})
+    return await ml_call("/sf-stmj-gap/summary", "POST", body)
 
 
 @router.post("/sf-stmj-gap-rows")
@@ -150,7 +161,7 @@ async def stmj_rows(request: Request, user: dict = Depends(require_auth)):
 
 
 @router.get("/sf-stmj-gap-export")
-async def stmj_export(request: Request, user: dict = Depends(require_auth)):
+async def stmj_export(request: Request, user: dict = Depends(_x("sfwg_mis_stmj_gap"))):
     qp = request.query_params
     qs = [f"{k}={_enc(qp.get(k))}" for k in ("as_of", "zone", "reg", "seg", "div", "with_rows")
           if qp.get(k) not in (None, "")]
@@ -159,7 +170,7 @@ async def stmj_export(request: Request, user: dict = Depends(require_auth)):
 
 
 @router.get("/sf-alloc-gap-export")
-async def alloc_gap_export(request: Request, user: dict = Depends(require_auth)):
+async def alloc_gap_export(request: Request, user: dict = Depends(_x("sfwg_mis_alloc_gap"))):
     report = str(request.query_params.get("report") or "").strip()
     session = str(request.query_params.get("session") or "").strip()
     if not report:

@@ -228,7 +228,8 @@ export default function SfAllocGapReport() {
           </div>
         )}
         <div className="flex-1" />
-        <button onClick={() => sweep(true)} disabled={counting || !session}
+        <button onClick={() => sweep(true)} disabled={counting || !session || !pageCan('sync')}
+          title={pageCan('sync') ? undefined : pageDenyTitle('sync')}
           className="flex items-center gap-1.5 px-3 py-1.5 border rounded-lg text-sm hover:bg-gray-50 disabled:opacity-50">
           {counting ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
           Re-count

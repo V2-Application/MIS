@@ -10,6 +10,7 @@ import { Loader2, Upload, X, Download, Database, FileUp } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { exportSfMisGenArts, listSfMisReports } from '../services/api';
 import { currentUsername } from '../services/api';
+import { pageCan, pageDenyTitle } from '../services/permGate';
 
 const currentUser = () => {
   try { return currentUsername(); }
@@ -116,10 +117,11 @@ export default function MisGenExport() {
           )}
         </label>
 
-        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-gray-300 px-3 py-5 text-sm text-gray-600 hover:border-sky-400 dark:border-gray-700 dark:text-gray-300">
+        <label title={pageCan('upload') ? undefined : pageDenyTitle('upload')}
+          className={`${pageCan('upload') ? '' : 'pointer-events-none opacity-50 '}flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-gray-300 px-3 py-5 text-sm text-gray-600 hover:border-sky-400 dark:border-gray-700 dark:text-gray-300`}>
           <Upload size={16} className="shrink-0 text-sky-600" />
           <span className="truncate">{file ? file.name : 'Choose .xlsx / .csv / .txt — columns GEN_ART_NUMBER + CLR (CLR optional)'}</span>
-          <input type="file" accept=".xlsx,.xlsm,.csv,.txt" className="hidden"
+          <input type="file" accept=".xlsx,.xlsm,.csv,.txt" className="hidden" disabled={!pageCan('upload')}
             onChange={e => { setFile(e.target.files?.[0] || null); e.target.value = ''; }} />
           {file && (
             <button type="button" onClick={e => { e.preventDefault(); setFile(null); }} className="ml-auto text-gray-400 hover:text-rose-600">
@@ -128,7 +130,7 @@ export default function MisGenExport() {
           )}
         </label>
         <div className="-mt-2 flex justify-end">
-          <button type="button" onClick={downloadTemplate}
+          <button type="button" onClick={downloadTemplate} disabled={!pageCan('upload')}
             className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 hover:underline dark:text-sky-400">
             <Download size={12} /> Download upload template
           </button>
@@ -149,7 +151,8 @@ export default function MisGenExport() {
         </p>
 
         <div className="flex justify-end">
-          <button type="button" onClick={run} disabled={busy || !report}
+          <button type="button" onClick={run} disabled={busy || !report || !pageCan('export')}
+            title={pageCan('export') ? undefined : pageDenyTitle('export')}
             className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50">
             {busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />} Export CSV
           </button>

@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { plan360Api } from '../services/akashApi';
+import { pageCan, pageDenyTitle } from '../services/permGate';
 import { useAuth } from '../contexts/useAuth';
 import FilterDropdown from '../components/FilterDropdown';
 import { copyText } from '../lib/clipboard';
@@ -391,7 +392,8 @@ export default function PlanLive360() {
               </span>
             )}
 
-            <button onClick={handleRefresh} disabled={refreshing}
+            <button onClick={handleRefresh} disabled={refreshing || !pageCan('sync')}
+              title={pageCan('sync') ? undefined : pageDenyTitle('sync')}
               className="ml-auto shrink-0 flex items-center gap-1.5 px-2.5 py-1 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-60 font-medium transition">
               <RefreshCw size={11} className={refreshing ? 'animate-spin' : ''}/>
               {refreshing ? 'Rebuilding…' : 'Refresh snapshot'}

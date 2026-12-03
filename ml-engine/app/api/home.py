@@ -21,8 +21,18 @@ router = JsRouter()
 KINDS = ["sale", "deadline", "holiday", "info"]
 
 
+# Role Management -> Home (03-Dec-2026): add / edit / delete a Home event are three switches
+# (home:manage / home:edit / home:delete). Any one of them opens the events manager.
+def _can(user: dict, action: str) -> bool:
+    return has_permission(user, f"home:{action}")
+
+
 def _is_admin(user: dict) -> bool:
-    return has_permission(user, "admin:manage")
+    return any(_can(user, a) for a in ("manage", "edit", "delete"))
+
+
+def _caps(user: dict) -> dict:
+    return {"add": _can(user, "manage"), "edit": _can(user, "edit"), "delete": _can(user, "delete")}
 
 
 # ── freshness ────────────────────────────────────────────────────────────────
@@ -104,7 +114,7 @@ def events(request: Request, user: dict = Depends(require_auth)):
         if not _is_admin(user):
             raise ApiError(403, "Only administrators can list every event")
         rows = query(f"SELECT {_COLS} FROM {T['HOME_EVENTS']} ORDER BY START_DATE DESC, ID DESC")
-        return {"events": [_to_event(r) for r in rows], "canEdit": True}
+        return {"events": [_to_event(r) for r in rows], "canEdit": True, "can": _caps(user)}
     # Running now, or starting within 60 days.
     rows = query(f"""SELECT {_COLS} FROM {T['HOME_EVENTS']}
                       WHERE COALESCE(END_DATE, START_DATE) >= {TODAY_IST}
@@ -116,7 +126,7 @@ def events(request: Request, user: dict = Depends(require_auth)):
         allowed = _roles_of(e["roles"])
         if not allowed or _is_admin(user) or any(x in mine for x in allowed):
             out.append(e)
-    return {"events": out, "canEdit": _is_admin(user)}
+    return {"events": out, "canEdit": _is_admin(user), "can": _caps(user)}
 
 
 _YMD = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -143,7 +153,7 @@ def _validate(b: dict) -> dict:
 
 @router.post("/events")
 def add_event(body: dict = Body(default={}), user: dict = Depends(require_auth)):
-    if not _is_admin(user):
+    if not _can(user, "manage"):
         raise ApiError(403, "Only administrators can add events")
     v = _validate(body)
     new_id = next_id(SEQ["HOME_EVENTS"])
@@ -162,7 +172,7 @@ def _int(v) -> int:
 
 @router.put("/events/{event_id}")
 def edit_event(event_id: str, body: dict = Body(default={}), user: dict = Depends(require_auth)):
-    if not _is_admin(user):
+    if not _can(user, "edit"):
         raise ApiError(403, "Only administrators can edit events")
     v = _validate(body)
     n = execute(f"""UPDATE {T['HOME_EVENTS']}
@@ -176,7 +186,7 @@ def edit_event(event_id: str, body: dict = Body(default={}), user: dict = Depend
 
 @router.delete("/events/{event_id}")
 def delete_event(event_id: str, user: dict = Depends(require_auth)):
-    if not _is_admin(user):
+    if not _can(user, "delete"):
         raise ApiError(403, "Only administrators can delete events")
     execute(f"DELETE FROM {T['HOME_EVENTS']} WHERE ID = @id", {"id": _int(event_id)})
     return {"ok": True}

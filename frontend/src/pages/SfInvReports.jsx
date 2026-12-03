@@ -284,7 +284,8 @@ export function SfInvReportManager() {
                 onChange={e => setBook(b => ({ ...b, name: e.target.value }))}
                 className="w-40 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 bg-white dark:bg-gray-900" />
             </label>
-            <button type="button" onClick={exportBook} disabled={bookBusy}
+            <button type="button" onClick={exportBook} disabled={bookBusy || !pageCan('export')}
+              title={pageCan('export') ? undefined : pageDenyTitle('export')}
               className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-700 disabled:opacity-50">
               {bookBusy ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
               Export workbook
@@ -316,7 +317,7 @@ export function SfInvReportManager() {
                         ? `${def.plan_measures.join(', ')} · ${(def.plan_months || []).join(', ')}` : 'none'],
                       ['Filters · Conditions', `${nf || 'none'} · ${nc || 'none'}`],
                       ['Units', def.units === 'raw' ? 'pcs / Rs' : 'K · Lakh']]}
-              mine={isMine(r.createdBy)} canManage={canManage} denyTitle={pageDenyTitle('manage')}
+              mine={isMine(r.createdBy)} canManage={canManage}
               onOpen={() => nav(`/sf-mis-inv-reports/${r.slug}`)}
               onEdit={() => openEditor(r)} onDuplicate={() => duplicate(r)} onDelete={() => remove(r)}
               onSelect={() => togglePick(r)} selected={picked.includes(r.slug)} selIndex={picked.indexOf(r.slug)}
@@ -457,8 +458,8 @@ export function SfInvReportManager() {
 
       <BuilderFooter isShared={editing.isShared} onShared={v => setEditing({ ...editing, isShared: v })}
         showInSidebar={editing.showInSidebar} onSidebar={v => setEditing({ ...editing, showInSidebar: v })}
-        onCancel={closeEditor} onSave={save} saving={busy} saveDisabled={!canManage}
-        saveTitle={canManage ? 'Save the report' : pageDenyTitle('manage')}>
+        onCancel={closeEditor} onSave={save} saving={busy} existing={!!editing.reportId}
+        saveTitle="Save the report">
         <label className="flex items-center gap-2 text-xs">
           <span className="text-gray-500">Units</span>
           <select value={d.units || 'kl'} onChange={e => setDef('units', e.target.value)}

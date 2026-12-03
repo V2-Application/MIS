@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Plus, Users, Lock, Play, Copy, Pencil, Trash2, Search, X, EyeOff, Database } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { copyText } from '../lib/clipboard';
+import { pageCan, pageDenyTitle } from '../services/permGate';
 
 /* THE SAVED-REPORT LIST - header, search and cards, shared by the report managers so they read like
    the builders (components/ReportBuilder.jsx). A card is a summary, not the definition: the first
@@ -53,7 +54,10 @@ const CHIP_MAX = 6;
 /* `chips` the columns to show as chips ({ title, items }); `facts` [label, value] pairs.
    Optional: `onSelect` + `selected` / `selIndex` = the multi-report workbook tick box and its sheet
    number; `view` = the published Snowflake view, click to copy (`viewTitle` its tooltip). */
-export function ReportCard({ report: r, href, icon: Icon, chips, facts = [], mine, canManage = true, denyTitle,
+/* Gates (Role Management, per page): Duplicate = manage, Edit = edit, Delete = delete. Each defaults to
+   the current page's own switch, so a manager that passes nothing is still gated. */
+export function ReportCard({ report: r, href, icon: Icon, chips, facts = [], mine, canManage = pageCan('manage'),
+                            canEdit = pageCan('edit'), canDelete = pageCan('delete'), denyTitle,
                             onOpen, onEdit, onDuplicate, onDelete, onSelect, selected = false, selIndex = -1,
                             view, viewTitle, extraActions }) {
   const [more, setMore] = useState(false);
@@ -147,15 +151,15 @@ export function ReportCard({ report: r, href, icon: Icon, chips, facts = [], min
           <Play size={11} /> Open
         </button>
         {extraActions}
-        <button type="button" onClick={onDuplicate} disabled={!canManage} title={canManage ? 'Duplicate' : denyTitle} className={btn}>
+        <button type="button" onClick={onDuplicate} disabled={!canManage} title={canManage ? 'Duplicate' : (denyTitle || pageDenyTitle('manage'))} className={btn}>
           <Copy size={11} />
         </button>
         {mine && (
           <>
-            <button type="button" onClick={onEdit} disabled={!canManage} title={canManage ? 'Edit' : denyTitle} className={btn}>
+            <button type="button" onClick={onEdit} disabled={!canEdit} title={canEdit ? 'Edit' : (denyTitle || pageDenyTitle('edit'))} className={btn}>
               <Pencil size={11} />
             </button>
-            <button type="button" onClick={onDelete} disabled={!canManage} title={canManage ? 'Delete' : denyTitle}
+            <button type="button" onClick={onDelete} disabled={!canDelete} title={canDelete ? 'Delete' : (denyTitle || pageDenyTitle('delete'))}
               className={`${btn} text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-900/30`}>
               <Trash2 size={11} />
             </button>

@@ -12,6 +12,7 @@ import { Layers, RefreshCw, AlertTriangle, CheckCircle2, Database } from 'lucide
 import toast from 'react-hot-toast';
 import AsnGrid from '../components/AsnGrid';
 import { planStoreLiveApi as A } from '../services/akashApi';
+import { pageCan, pageDenyTitle } from '../services/permGate';
 
 /* Columns picker groups: one per live plan (19-Oct-2026) */
 const pslGroup = h => (/^SALE_BGT_/.test(h) ? 'Sale (Month Plan Live)'
@@ -63,7 +64,8 @@ export default function PlanStoreLive() {
             An empty cell = that plan has no row.
           </p>
         </div>
-        <button onClick={sync} disabled={syncing}
+        <button onClick={sync} disabled={syncing || !pageCan('sync')}
+          title={pageCan('sync') ? undefined : pageDenyTitle('sync')}
           className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 transition shrink-0">
           <RefreshCw size={13} className={syncing ? 'animate-spin' : ''} /> {syncing ? 'Syncing…' : 'Sync'}
         </button>

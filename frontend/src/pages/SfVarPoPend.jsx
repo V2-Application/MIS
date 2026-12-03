@@ -669,7 +669,7 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
 
         <BuilderFooter isShared={info.isShared} onShared={v => setInfo(i => ({ ...i, isShared: v }))}
           showInSidebar={info.showInSidebar} onSidebar={v => setInfo(i => ({ ...i, showInSidebar: v }))}
-          onCancel={onCancel} onSave={doSave} saving={saving} saveDisabled={!dims.length} />
+          onCancel={onCancel} onSave={doSave} saving={saving} saveDisabled={!dims.length} existing={!!draft.reportId} />
       </div>
     );
   }

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronRight, X, Loader2, Save } from 'lucide-react';
+import { pageCan, pageDenyTitle } from '../services/permGate';
 
 /* THE REPORT BUILDER FRAME - the MIS Reports builder's layout, shared by every saved-report builder
    (MIS, Inventory, Day Wise Trend, PO Variant, PO Pending) so they all read the same:
@@ -164,18 +165,24 @@ export function BuilderCard({ title, icon: Icon, aside, children, className = ''
 }
 
 /* The bottom bar: page-specific controls on the left (units, date mode, preview), then the two
-   switches every report has, then Cancel / Save on the right. */
+   switches every report has, then Cancel / Save on the right.
+   RBAC: saving a NEW report is the page's `manage`, saving changes to an EXISTING one its `edit`
+   (Role Management, per page). `existing` says which; left out, either switch lets Save through and
+   the server - which knows from the report id - makes the call. */
 export function BuilderFooter({ children, isShared, onShared, showInSidebar, onSidebar,
-                               onCancel, onSave, saving, saveDisabled, saveTitle, saveLabel = 'Save report' }) {
+                               onCancel, onSave, saving, saveDisabled, saveTitle, saveLabel = 'Save report', existing }) {
+  const need = existing === undefined ? null : (existing ? 'edit' : 'manage');
+  const allowed = need ? pageCan(need) : (pageCan('manage') || pageCan('edit'));
+  const deny = allowed ? null : pageDenyTitle(need || 'manage');
   return (
     <div className={`${CARD} flex flex-wrap items-center gap-x-5 gap-y-3 px-5 py-3`}>
       {children}
       <label className="flex items-center gap-2 text-xs cursor-pointer">
-        <input type="checkbox" checked={!!isShared} onChange={e => onShared(e.target.checked)} />
+        <input type="checkbox" checked={!!isShared} disabled={!allowed} onChange={e => onShared(e.target.checked)} />
         <span>Share with everyone <span className="text-gray-400">(otherwise only you see it)</span></span>
       </label>
       <label className="flex items-center gap-2 text-xs cursor-pointer">
-        <input type="checkbox" checked={showInSidebar !== false} onChange={e => onSidebar(e.target.checked)} />
+        <input type="checkbox" checked={showInSidebar !== false} disabled={!allowed} onChange={e => onSidebar(e.target.checked)} />
         <span>Show in sidebar</span>
       </label>
       <div className="ml-auto flex items-center gap-2">
@@ -185,7 +192,7 @@ export function BuilderFooter({ children, isShared, onShared, showInSidebar, onS
             Cancel
           </button>
         )}
-        <button type="button" onClick={onSave} disabled={saving || saveDisabled} title={saveTitle}
+        <button type="button" onClick={onSave} disabled={saving || saveDisabled || !allowed} title={deny || saveTitle}
           className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
           {saving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />} {saveLabel}
         </button>

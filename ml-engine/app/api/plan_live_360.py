@@ -27,6 +27,7 @@ router = JsRouter()
 
 PERM_VIEW = "aks_plan360:view"
 PERM_EXPORT = "aks_plan360:export"
+PERM_SYNC = "aks_plan360:sync"   # Refresh snapshot (Role Management, 03-Dec-2026)
 
 G = f"{sfdb.DATABASE}.AKS_GOLD"
 OPS = f"{sfdb.DATABASE}.AKS_OPS"
@@ -250,7 +251,7 @@ def run_refresh(username):
 
 
 @router.post("/refresh")
-def refresh(user: dict = Depends(require_permission(PERM_VIEW))):
+def refresh(user: dict = Depends(require_permission(PERM_SYNC))):
     with _refresh_lock:
         ev = _refresh["event"]
         owner = ev is None

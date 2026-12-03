@@ -60,7 +60,7 @@ function ModeBadge({ mode }) {
 
 export default function SessionManagement() {
   const { hasPermission } = useAuth();
-  const canManage = hasPermission('admin:manage');
+  const canManage = hasPermission('admin_sessions:manage');   // Role Management → Sessions
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);

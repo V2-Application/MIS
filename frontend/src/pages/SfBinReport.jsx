@@ -537,7 +537,8 @@ export default function SfBinReport() {
                 className="w-14 text-xs border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-2 bg-white dark:bg-gray-800" />
               <span className="text-[10px] text-gray-400">{tpl.dataRow === 0 ? 'append' : 'overwrite'}</span>
             </label>
-            <button onClick={() => fileRef.current?.click()} disabled={tplBusy}
+            <button onClick={() => fileRef.current?.click()} disabled={tplBusy || !pageCan('upload')}
+              title={pageCan('upload') ? undefined : pageDenyTitle('upload')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 dark:border-gray-600 px-3 py-2 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50">
               {tplBusy ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
               {tplBusy ? 'Checking…' : 'Upload Template'}
@@ -615,8 +616,8 @@ export default function SfBinReport() {
             <option value="files">as separate files</option>
           </select>
         )}
-        <button onClick={doDump} disabled={dumpBusy || !res}
-          title={filtered ? 'Writes exactly the rows the filters and search leave.'
+        <button onClick={doDump} disabled={dumpBusy || !res || !pageCan('run')}
+          title={!pageCan('run') ? pageDenyTitle('run') : filtered ? 'Writes exactly the rows the filters and search leave.'
                           : 'Writes the whole snapshot to the folder above.'}
           className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50">
           {dumpBusy ? <Loader2 size={13} className="animate-spin" />

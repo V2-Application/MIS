@@ -1859,7 +1859,7 @@ export function SfMisReportManager() {
       <ReportListHeader icon={LayoutGrid} title="MIS Reports"
         description={'Choose what to group by and which measures to show. Nothing is stored per report - every run '
           + 're-aggregates from the day-wise sale and stock facts, so a saved report can never drift from its source.'}
-        onNew={() => openEditor(blank())} canNew newTitle="Start a new MIS report"
+        onNew={() => openEditor(blank())} canNew={pageCan('manage')} newTitle={pageCan('manage') ? 'Start a new MIS report' : pageDenyTitle('manage')}
         query={query} onQuery={setQuery} count={reports.length} />
 
       {!reports.length && <ReportListEmpty>No reports yet. <b>New report</b> starts one.</ReportListEmpty>}
@@ -1900,7 +1900,8 @@ export function SfMisReportManager() {
                 onChange={e => setBook(b => ({ ...b, name: e.target.value }))}
                 className="w-40 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 bg-white dark:bg-gray-900" />
             </label>
-            <button type="button" onClick={exportBook} disabled={bookBusy}
+            <button type="button" onClick={exportBook} disabled={bookBusy || !pageCan('export')}
+              title={pageCan('export') ? undefined : pageDenyTitle('export')}
               className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-700 disabled:opacity-50">
               {bookBusy ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
               Export workbook
@@ -2730,16 +2731,17 @@ export function SfMisReportManager() {
             be asked the question. The picker itself (V2rPlantPicker) stays exported for the Day
             Wise Trend, which has no stock-tag panel to hang a family row off. */}
         <label className="flex items-center gap-2 text-xs cursor-pointer">
-          <input type="checkbox" checked={editing.isShared}
+          <input type="checkbox" checked={editing.isShared} disabled={!pageCan((editing.reportId ? 'edit' : 'manage'))}
             onChange={e => setEditing({ ...editing, isShared: e.target.checked })} />
           <span>Share with everyone <span className="text-gray-400">(otherwise only you see it)</span></span>
         </label>
         <label className="flex items-center gap-2 text-xs cursor-pointer">
-          <input type="checkbox" checked={editing.showInSidebar !== false}
+          <input type="checkbox" checked={editing.showInSidebar !== false} disabled={!pageCan((editing.reportId ? 'edit' : 'manage'))}
             onChange={e => setEditing({ ...editing, showInSidebar: e.target.checked })} />
           <span>Show in sidebar <span className="text-gray-400">(off keeps it on this page only)</span></span>
         </label>
-        <button onClick={save} disabled={busy}
+        <button onClick={save} disabled={busy || !pageCan((editing.reportId ? 'edit' : 'manage'))}
+          title={pageCan((editing.reportId ? 'edit' : 'manage')) ? undefined : pageDenyTitle((editing.reportId ? 'edit' : 'manage'))}
           className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
           {busy ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />} Save
         </button>
@@ -3359,7 +3361,7 @@ export function SfMisReportView() {
             placeholder="— whole report —" width={148} />
           <button onClick={() => (levels.length ? doExportEach()
                                                 : fmt === 'template' ? exportFormatted() : doExport())}
-            disabled={busy || !res}
+            disabled={busy || !res || !pageCan('export')}
             title={(filtered ? filterNote + '\n\n' : '')
               + (levels.length
                 ? `One file per ${levels.join(' + ')} — the combination, so two levels give one `
@@ -3397,7 +3399,8 @@ export function SfMisReportView() {
               onChange={e => setTpl(t => ({ ...t, dataRow: Number(e.target.value) }))}
               className="w-16 text-xs border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-2 bg-white dark:bg-gray-800" />
           </label>
-          <button onClick={() => fileRef.current?.click()} disabled={tplBusy}
+          <button onClick={() => fileRef.current?.click()} disabled={tplBusy || !pageCan('upload')}
+            title={pageCan('upload') ? undefined : pageDenyTitle('upload')}
             className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 dark:border-gray-600 px-3 py-2 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50">
             {tplBusy ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
             {tplBusy ? 'Checking…' : 'Upload Template'}
@@ -3423,8 +3426,8 @@ export function SfMisReportView() {
         <span className="text-[11px] text-gray-500 shrink-0">split by</span>
         <InlinePicker options={levelOpts} value={folderLevels} onChange={setFolderLevels}
           placeholder="Nothing — one file" width={168} />
-        <button onClick={doDump} disabled={dumpBusy || !res}
-          title={filtered ? filterNote : 'Writes the whole report to the folder above.'}
+        <button onClick={doDump} disabled={dumpBusy || !res || !pageCan('run')}
+          title={!pageCan('run') ? pageDenyTitle('run') : filtered ? filterNote : 'Writes the whole report to the folder above.'}
           className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50">
           {dumpBusy ? <Loader2 size={13} className="animate-spin" />
                     : filtered ? <Filter size={13} /> : <FolderOpen size={13} />}

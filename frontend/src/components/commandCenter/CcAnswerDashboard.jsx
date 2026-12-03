@@ -5,6 +5,7 @@ import { toPng } from 'html-to-image';
 import { CC_FIELD_META } from '../../config/commandCenterRegistry';
 import { count, fieldFmt, inr, pct, saveBlob, signed, signedPct } from '../../lib/commandCenterFormat';
 import { exportCcChatVisuals } from '../../services/commandCenterApi';
+import { pageCan } from '../../services/permGate';
 
 /* The dashboard under one Ask answer: KPI cards, a bar chart of the top rows and the full table - drawn
    ONLY from the data the assistant's tools returned for that answer (server side, ceoChat.js visualOf),
@@ -221,14 +222,14 @@ function CcAnswerDashboard({ visuals, question, asOf, children, compact = false 
         )}
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5" data-noexport>
-        <button type="button" className={btn} onClick={png} disabled={!!busy}>
+        <button type="button" className={btn} onClick={png} disabled={!!busy || !pageCan('export', { module: 'sfwg_mis_ceo' })}>
           {busy === 'png' ? <Loader2 size={12} className="animate-spin" /> : <Camera size={12} />} Snapshot
         </button>
-        <button type="button" className={btn} onClick={pdf} disabled={!!busy}>
+        <button type="button" className={btn} onClick={pdf} disabled={!!busy || !pageCan('export', { module: 'sfwg_mis_ceo' })}>
           {busy === 'pdf' ? <Loader2 size={12} className="animate-spin" /> : <FileText size={12} />} PDF
         </button>
         {has && (
-          <button type="button" className={btn} onClick={excel} disabled={!!busy}>
+          <button type="button" className={btn} onClick={excel} disabled={!!busy || !pageCan('export', { module: 'sfwg_mis_ceo' })}>
             {busy === 'xlsx' ? <Loader2 size={12} className="animate-spin" /> : <FileSpreadsheet size={12} />} Excel
           </button>
         )}

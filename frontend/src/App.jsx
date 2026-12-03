@@ -11,6 +11,7 @@ import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { useTheme } from './contexts/useTheme';
 import ProtectedRoute from './components/ProtectedRoute';
+import HomeRoute from './components/HomeRoute';
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
 import PageLoader from './components/shell/PageLoader';
@@ -236,7 +237,7 @@ function AppLayout() {
           <ErrorBoundary label="this page" resetKey={pathname}>
           <Suspense fallback={<RouteFallback />}>
           <Routes>
-            <Route path='/'                         element={<ProtectedRoute><Welcome /></ProtectedRoute>} />
+            <Route path='/'                         element={<HomeRoute><Welcome /></HomeRoute>} />
             <Route path='/sf-dump-scheduler'        element={<ProtectedRoute perm='dump_sched:view'><DumpScheduler /></ProtectedRoute>} />
             {/* Snowflake > MIS. The grain is the VARIANT article (ARTICLE_NUMBER — colour AND
                 size). Reads the SALE and STOCK variant tables (db-scripts/293-294) joined on a
@@ -247,8 +248,8 @@ function AppLayout() {
                 every saved report - the slug picks the definition, so a new report needs no route. */}
             <Route path='/sf-mis'         element={<ProtectedRoute perm='sfwg_mis_reports:view'><SfMisReportManager /></ProtectedRoute>} />
             {/* ST-MJ line-item GAP dashboard - the MRST dashboard workbook, off the ST-MJ engine. */}
-            <Route path='/sf-stmj-gap'    element={<ProtectedRoute perm='sfwg_mis_reports:view'><SfStMjGap /></ProtectedRoute>} />
-            <Route path='/sf-mis-gen-export' element={<ProtectedRoute perm='sfwg_mis_reports:view'><SfMisGenExport /></ProtectedRoute>} />
+            <Route path='/sf-stmj-gap'    element={<ProtectedRoute perm='sfwg_mis_stmj_gap:view'><SfStMjGap /></ProtectedRoute>} />
+            <Route path='/sf-mis-gen-export' element={<ProtectedRoute perm='sfwg_mis_gen_export:view'><SfMisGenExport /></ProtectedRoute>} />
             <Route path='/sf-mis/:slug'   element={<ProtectedRoute perm='sfwg_mis_reports:view'><SfMisReportView /></ProtectedRoute>} />
             {/* The MODULE MONITOR. Same permission as the reports it guards, deliberately: anyone
                 who can read an MIS number must be able to see how much of it is actually loaded,
@@ -259,7 +260,7 @@ function AppLayout() {
             {/* Sale / Stock TREND — the same day-wise facts read along the time axis, in either
                 layout. Same permission as the reports: it is the same data, differently shaped. */}
             <Route path='/sf-mis-sale-trend' element={<ProtectedRoute perm='sfwg_mis_sale_trend:view'><SfMisSaleTrend /></ProtectedRoute>} />
-            <Route path='/sf-mis-majcat-month' element={<ProtectedRoute perm='sfwg_mis_sale_trend:view'><SfMisMajcatMonth /></ProtectedRoute>} />
+            <Route path='/sf-mis-majcat-month' element={<ProtectedRoute perm='sfwg_mis_majcat_month:view'><SfMisMajcatMonth /></ProtectedRoute>} />
             <Route path='/sf-mis-stock-trend' element={<ProtectedRoute perm='sfwg_mis_stock_trend:view'><SfMisStockTrend /></ProtectedRoute>} />
             <Route path='/sf-bin-report' element={<ProtectedRoute perm='sfwg_mis_bin:view'><SfBinReport /></ProtectedRoute>} />
             {/* The ARS allocation run at all three of its grains — ?level=var_art (store x
@@ -272,13 +273,13 @@ function AppLayout() {
             <Route path='/sf-alloc-report' element={<ProtectedRoute perm='sfwg_mis_alloc:view'><SfAllocReport /></ProtectedRoute>} />
             {/* ARS Gen × Colour - BRONZE.ARS_ST_GEN_CLR as loaded, latest session first. The same page
                 locked to that one grain (sf_ars_alloc.py ARS_GEN_CLR), its own Allocation nav entry. */}
-            <Route path='/sf-alloc-gen-clr' element={<ProtectedRoute perm='sfwg_mis_alloc:view'><SfAllocReport fixedLevel='ars_gen_clr' title='ARS Store × Gen × Colour' /></ProtectedRoute>} />
+            <Route path='/sf-alloc-gen-clr' element={<ProtectedRoute perm='sfwg_mis_alloc_gen_clr:view'><SfAllocReport fixedLevel='ars_gen_clr' title='ARS Store × Gen × Colour' /></ProtectedRoute>} />
             {/* The 27 gap workbooks over the SAME run the grid above reads, behind the SAME
                 permission. Deliberately not its own: it is the identical subject at a different
                 zoom — anyone who may see what the run decided may see what it left behind — and a
                 second permission would mean a db-script and a Role Management pass before the
                 page could be opened by the people it was built for. */}
-            <Route path='/sf-alloc-gap' element={<ProtectedRoute perm='sfwg_mis_alloc:view'><SfAllocGapReport /></ProtectedRoute>} />
+            <Route path='/sf-alloc-gap' element={<ProtectedRoute perm='sfwg_mis_alloc_gap:view'><SfAllocGapReport /></ProtectedRoute>} />
             {/* Store Master, a second time. The SAME component the AKASH module mounts at
                 /aks/store-master — same grid, same filters, same export — because every MIS
                 number is sliced by store attributes and sending a reader into another module to
@@ -305,7 +306,7 @@ function AppLayout() {
                 rest of the group — another read of the same warehouse. */}
             <Route path='/sf-mis-product-master' element={<ProtectedRoute perm='sfwg_mis_prod_master:view'><SfMisProductMaster /></ProtectedRoute>} />
             <Route path='/sf-mis-vert-inventory-article' element={<ProtectedRoute perm='sfwg_mis_vert_inv_art:view'><SfVertInvArt /></ProtectedRoute>} />
-            <Route path='/sf-mis-inv-dashboard' element={<ProtectedRoute perm='sfwg_mis_vert_inv_art:view'><SfInvDashboard /></ProtectedRoute>} />
+            <Route path='/sf-mis-inv-dashboard' element={<ProtectedRoute perm='sfwg_mis_inv_dash:view'><SfInvDashboard /></ProtectedRoute>} />
             <Route path='/sf-mis-inv-reports' element={<ProtectedRoute perm='sfwg_mis_inv_reports:view'><SfInvReportManager /></ProtectedRoute>} />
             <Route path='/sf-mis-inv-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_inv_reports:view'><SfInvReportView /></ProtectedRoute>} />
             {/* Day Wise Sale & Stock Trend - the LAST-30-DAYS workbook: one row per store x
@@ -333,8 +334,8 @@ function AppLayout() {
             <Route path='/sf-mis-var-po-pend' element={<ProtectedRoute perm='sfwg_mis_var_po_pend:view'><SfVarPoPend /></ProtectedRoute>} />
             <Route path='/sf-mis-var-po-pend-reports' element={<ProtectedRoute perm='sfwg_mis_var_po_pend_reports:view'><SfVarPoPendReportManager /></ProtectedRoute>} />
             <Route path='/sf-mis-var-po-pend-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_var_po_pend_reports:view'><SfVarPoPendReportView /></ProtectedRoute>} />
-            <Route path='/sf-alloc-reports' element={<ProtectedRoute perm='sfwg_mis_alloc:view'><SfAllocReportManager /></ProtectedRoute>} />
-            <Route path='/sf-alloc-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_alloc:view'><SfAllocReportView /></ProtectedRoute>} />
+            <Route path='/sf-alloc-reports' element={<ProtectedRoute perm='sfwg_mis_alloc_reports:view'><SfAllocReportManager /></ProtectedRoute>} />
+            <Route path='/sf-alloc-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_alloc_reports:view'><SfAllocReportView /></ProtectedRoute>} />
             {/* SCM REPORT - the seven supply-chain views db-scripts/387 publishes in SILVER
                 (scanning per hours, HU clearance, PRD, inbound in-transit, the Wazirpur dispatch
                 register, V01 stock, picking vs pending). ONE route with the report chosen on the
@@ -345,14 +346,14 @@ function AppLayout() {
             <Route path='/sf-mis-scm' element={<ProtectedRoute perm='sfwg_mis_scm:view'><SfScmReport /></ProtectedRoute>} />
             {/* DISP VS SALE - BGT vs auto display and BGT vs auto sale gap (db-scripts/509) */}
             <Route path='/sf-mis-disp-vs-sale' element={<ProtectedRoute perm='sfwg_mis_disp_sale:view'><MisDispVsSale /></ProtectedRoute>} />
-            <Route path='/admin/users'              element={<ProtectedRoute perm='admin:view'><UserManagement /></ProtectedRoute>} />
-            <Route path='/admin/roles'              element={<ProtectedRoute perm='admin:view'><RoleManagement /></ProtectedRoute>} />
+            <Route path='/admin/users'              element={<ProtectedRoute perm='admin_users:view'><UserManagement /></ProtectedRoute>} />
+            <Route path='/admin/roles'              element={<ProtectedRoute perm='admin_roles:view'><RoleManagement /></ProtectedRoute>} />
             {/* Who is signed in, where - V2Pulse's Access console > Sessions, for MIS. Sign out needs admin:manage (server-checked). */}
-            <Route path='/admin/sessions'           element={<ProtectedRoute perm='admin:view'><SessionManagement /></ProtectedRoute>} />
+            <Route path='/admin/sessions'           element={<ProtectedRoute perm='admin_sessions:view'><SessionManagement /></ProtectedRoute>} />
             <Route path='/aks/plan-live-360'          element={<ProtectedRoute perm='aks_plan360:view'><Aks.AksPlanLive360 /></ProtectedRoute>} />
-            <Route path='/aks/plan-store-live'        element={<ProtectedRoute perm='aks_plan360:view'><Aks.AksPlanStoreLive /></ProtectedRoute>} />
+            <Route path='/aks/plan-store-live'        element={<ProtectedRoute perm='aks_plan_store_live:view'><Aks.AksPlanStoreLive /></ProtectedRoute>} />
             {/* DAY WISE FESTIVAL SPLIT - V2Pulse PLN_FEST_SPLIT (PULSE.PLN_FEST_SPLIT), Plans folder permission */}
-            <Route path='/mis/fest-split'             element={<ProtectedRoute perm='aks_plan360:view'><MisFestSplit /></ProtectedRoute>} />
+            <Route path='/mis/fest-split'             element={<ProtectedRoute perm='sfwg_mis_fest_split:view'><MisFestSplit /></ProtectedRoute>} />
             {/* CATCH-ALL, and it must stay LAST. Without it an unmatched path rendered an
                 empty <main> inside a working shell: no message, nothing to click, and
                 indistinguishable from a render crash. */}

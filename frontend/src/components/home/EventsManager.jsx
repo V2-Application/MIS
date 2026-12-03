@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import toast from 'react-hot-toast';
 import { X, Plus, Trash2, Pencil, Save } from 'lucide-react';
+import { pageCan } from '../../services/permGate';
 import { getHomeEvents, createHomeEvent, updateHomeEvent, deleteHomeEvent, getAdminRoleNames } from '../../services/api';
 import { apiError } from '../../lib/apiError';
 import { EVENT_KINDS } from './eventKinds';
@@ -11,6 +12,9 @@ import { EVENT_KINDS } from './eventKinds';
  * admin:manage, and the server checks the same permission. */
 
 const blank = { title: '', kind: 'sale', startDate: '', endDate: '', roles: [] };
+
+// Role Management → Home: add = home:manage, edit = home:edit, delete = home:delete.
+const HOME = { module: 'home' };
 
 export default function EventsManager({ onClose, onChanged }) {
   const [rows, setRows] = useState([]);
@@ -95,7 +99,7 @@ export default function EventsManager({ onClose, onChanged }) {
           )}
           <div className="flex justify-end gap-2">
             {editId && <button onClick={() => { setEditId(null); setForm(blank); }} className="px-3 h-7 rounded-md border border-gray-300 text-gray-600 hover:bg-white">Cancel edit</button>}
-            <button onClick={save} disabled={busy}
+            <button onClick={save} disabled={busy || !pageCan(editId ? 'edit' : 'manage', HOME)}
               className="inline-flex items-center gap-1 px-3 h-7 rounded-md bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50">
               {editId ? <><Save size={12} /> Save</> : <><Plus size={12} /> Add event</>}
             </button>
@@ -114,8 +118,8 @@ export default function EventsManager({ onClose, onChanged }) {
                 <span className="font-semibold text-gray-800 flex-1 truncate">{r.title}</span>
                 <span className="text-gray-500 tabular-nums">{r.startDate}{r.endDate && r.endDate !== r.startDate ? ` → ${r.endDate}` : ''}</span>
                 <span className="text-gray-400 w-40 truncate text-right" title={r.roles || 'Everyone'}>{r.roles || 'Everyone'}</span>
-                <button onClick={() => edit(r)} title="Edit" className="p-1 rounded hover:bg-gray-100 text-gray-500"><Pencil size={12} /></button>
-                <button onClick={() => remove(r)} title="Delete" className="p-1 rounded hover:bg-red-50 text-red-500"><Trash2 size={12} /></button>
+                <button onClick={() => edit(r)} disabled={!pageCan('edit', HOME)} title="Edit" className="p-1 rounded hover:bg-gray-100 text-gray-500"><Pencil size={12} /></button>
+                <button onClick={() => remove(r)} disabled={!pageCan('delete', HOME)} title="Delete" className="p-1 rounded hover:bg-red-50 text-red-500"><Trash2 size={12} /></button>
               </div>
             );
           })}

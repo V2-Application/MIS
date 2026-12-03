@@ -8,6 +8,7 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsive
          ScatterChart, Scatter, ZAxis, ReferenceLine, Cell, PieChart, Pie, RadialBarChart, RadialBar,
          PolarAngleAxis, AreaChart, Area, Treemap } from 'recharts';
 import { getSfInvDashParams, getSfInvDashData, buildSfInvDash } from '../services/api';
+import { pageCan, pageDenyTitle } from '../services/permGate';
 
 /* Snowflake MIS — INVENTORY ANALYTICS DASHBOARD. Stock (the Vertical Inventory (Article) slice) next
    to VBRP sale, per plant x OPTION (generic article + colour), stored per as-of date by ml-engine
@@ -1350,7 +1351,8 @@ export default function SfInvDashboard() {
               title="Leave out SEG NT - hard tags, packing, carry bags, fixed assets (AC units) - which is never sold and would swamp every figure">
               <input type="checkbox" checked={merch} onChange={e => setMerch(e.target.checked)} className="accent-indigo-500" /> Merchandise only
             </label>
-            <button onClick={doBuild} disabled={!meta || building} title="Re-read stock and sale for this date (~1 min)"
+            <button onClick={doBuild} disabled={!meta || building || !pageCan('sync')}
+              title={pageCan('sync') ? 'Re-read stock and sale for this date (~1 min)' : pageDenyTitle('sync')}
               className="inline-flex items-center gap-1 rounded-lg border border-gray-300 dark:border-gray-600 px-2.5 py-1.5 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50">
               {building ? <Loader2 size={12} className="animate-spin" /> : <Hammer size={12} />} Rebuild
             </button>

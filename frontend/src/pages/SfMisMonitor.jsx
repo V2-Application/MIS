@@ -265,7 +265,7 @@ export default function SfMisMonitor() {
           {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
           Refresh
         </button>
-        <button type="button"
+        <button type="button" disabled={!pageCan('manage')} title={pageCan('manage') ? undefined : pageDenyTitle('manage')}
                 onClick={() => clearSfMisMonitorCache().then(() => { toast.success('cache cleared'); load(true); })}
                 className="px-3 py-1.5 text-sm rounded border border-gray-300 dark:border-slate-600 hover:bg-gray-100 dark:hover:bg-slate-800 dark:text-slate-300">
           Clear cache
@@ -352,9 +352,9 @@ export default function SfMisMonitor() {
                 ))}
               </div>
               {['MISSING', 'PARTIAL'].includes(picked.verdict) && (
-                <button title={!pageCan('manage') ? pageDenyTitle('manage') : undefined} type="button"
+                <button title={!pageCan('sync') ? pageDenyTitle('sync') : undefined} type="button"
                         onClick={() => runGap({ kind: picked.kind, from: picked.dt, to: picked.dt, days: 1 })}
-                        disabled={!!loading || !pageCan('manage')}
+                        disabled={!!loading || !pageCan('sync')}
                         className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50">
                   {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
                   Load this day
@@ -426,7 +426,7 @@ export default function SfMisMonitor() {
                           <td className="py-1.5 pr-3 text-right tabular-nums text-rose-600 dark:text-rose-400">{r.missing || ''}</td>
                           <td className="py-1.5 pr-3 text-right tabular-nums text-amber-600 dark:text-amber-400">{r.partial || ''}</td>
                           <td className="py-1.5 text-right">
-                            <button title={!pageCan('manage') ? pageDenyTitle('manage') : undefined} type="button" onClick={() => runGap(r)} disabled={!!loading || !pageCan('manage')}
+                            <button title={!pageCan('sync') ? pageDenyTitle('sync') : undefined} type="button" onClick={() => runGap(r)} disabled={!!loading || !pageCan('sync')}
                                     className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50">
                               {loading === key ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
                               Load

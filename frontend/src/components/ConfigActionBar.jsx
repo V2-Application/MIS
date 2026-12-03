@@ -18,9 +18,10 @@ import { pageCan, pageDenyTitle } from '../services/permGate';
 // is how the AKASH mirror gets its own aks_* rights without a second code path.
 export default function ConfigActionBar({
   onReset, onSave, dirty = false, saving = false, disabled = false,
-  resetLabel = 'Reset', note = null,
+  resetLabel = 'Reset', note = null, action = 'manage',
 }) {
-  const canManage = pageCan('manage');
+  // `action`: 'manage' for creating, 'edit' for saving changes to something that exists.
+  const canManage = pageCan(action);
   return (
     <div className="flex items-center justify-end gap-2 flex-wrap pb-1">
       {note && <span className="text-[10.5px] text-gray-400 mr-auto">{note}</span>}
@@ -33,7 +34,7 @@ export default function ConfigActionBar({
           {resetLabel}
         </button>
       )}
-      <button title={!canManage ? pageDenyTitle('manage') : undefined}
+      <button title={!canManage ? pageDenyTitle(action) : undefined}
         onClick={onSave} disabled={disabled || saving || !canManage}
         className={`flex items-center gap-1.5 px-4 py-1.5 text-white text-xs font-semibold rounded-lg disabled:opacity-50 transition ${
           dirty ? 'bg-amber-600 hover:bg-amber-700' : 'bg-blue-600 hover:bg-blue-700'}`}>

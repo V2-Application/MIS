@@ -660,7 +660,7 @@ export default function StoreMaster({ variant = 'mssql' }) {
   // The MIS window. `aks` stays true for it — it is the same Snowflake column set
   // and the same mirror API — so this only marks what is DIFFERENT about it.
   const mis = variant === 'mis';
-  const A = useMemo(() => masterDataApi(variant, {
+  const A0 = useMemo(() => masterDataApi(variant, {
     slug: mis ? 'mis-store-master' : 'store-master',
     // No row-count endpoint on the read-only slug; `count` is optional and the
     // page already treats its absence as "just don't show the sync count".
@@ -673,6 +673,12 @@ export default function StoreMaster({ variant = 'mssql' }) {
       supportsUploadMode: true,
     },
   }), [variant]);
+  // RBAC (Role Management, per page): the page renders its upload panel on `A.upload` and its
+  // Delete All / Truncate on `A.del`, so removing them here hides every one of those controls for
+  // a role without this page's `upload` / `delete` - one switch each, no per-button edits to drift.
+  const canUp = pageCan('upload'), canDel = pageCan('delete');
+  const A = useMemo(() => ({ ...A0, upload: canUp ? A0.upload : undefined, del: canDel ? A0.del : undefined }),
+    [A0, canUp, canDel]);
 
   /* "Last loaded <when> · <file> · <user> · <rows>" in the upload panel header.
      A.lastLoad is undefined on SQL Server (no upload log there), which switches

@@ -109,8 +109,8 @@ export default function SfMisMajcatMonth() {
           </p>
           {data && <p className="text-[11px] text-gray-400">Built {data.builtAt}{data.cached ? ' (cached)' : ''} · {data.rows.length.toLocaleString('en-IN')} MAJCATs</p>}
         </div>
-        <button onClick={() => load(true)} disabled={busy}
-          title="Re-read Snowflake (about a minute)"
+        <button onClick={() => load(true)} disabled={busy || !pageCan('sync')}
+          title={pageCan('sync') ? 'Re-read Snowflake (about a minute)' : pageDenyTitle('sync')}
           className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-800">
           <RefreshCw size={14} className={busy ? 'animate-spin' : ''} /> Refresh
         </button>

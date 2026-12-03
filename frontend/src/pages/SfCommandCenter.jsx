@@ -589,7 +589,7 @@ function SfCommandCenter() {
 
       {activeView && (
         <CcReportView view={activeView} data={report.data} loading={report.loading} error={report.error}
-                      canExport={canExport} canEdit={canManage} exporting={busyExport === 'rep'}
+                      canExport={canExport} canEdit={pageCan('edit')} exporting={busyExport === 'rep'}
                       onExport={() => download('rep', () => exportCcTable({ kind: 'report', def: activeView.def, title: activeView.name,
                         params: { asof: asOf, ...node } }), `${activeView.name}_${asOf}.xlsx`)}
                       onEdit={() => setBuilder({ open: true, editing: activeView })}
@@ -671,7 +671,7 @@ function SfCommandCenter() {
 
       <section className="min-w-0 space-y-3" aria-label="Action tracker">
         <SectionHead icon={ClipboardList} title="Action tracker" />
-        <CcActionTracker data={actions} status={actStatus} onStatus={setActStatus} canManage={canManage}
+        <CcActionTracker data={actions} status={actStatus} onStatus={setActStatus} canManage={pageCan('edit')}
                          onUpdate={moveAction} loading={!actions} canExport={canExport} exporting={busyExport === 'act'}
                          onExport={() => download('act', () => exportCcTable({ kind: 'actions', params: { status: actStatus } }), `Action_Tracker_${asOf}.xlsx`)}
                          onDrill={(s) => setParams({ ...Object.fromEntries(Object.keys(node).map((k) => [k, s[k] || null])) })} />

@@ -1,6 +1,6 @@
 """/api/admin - users, roles, the permission catalogue and the audit log (the RBAC panel).
 
-Line-for-line port of mis-service/src/routes/admin.js. Reads need admin:view, writes admin:manage.
+Line-for-line port of mis-service/src/routes/admin.js. Each admin page has its own module (admin_users / admin_roles / admin_sessions), one switch per action.
 Snowflake enforces no UNIQUE and no ON DELETE CASCADE, so - as in Node - uniqueness rides inside
 each INSERT/UPDATE (WHERE NOT EXISTS + affected-row count) and children are deleted explicitly,
 in one transaction with their parent.
@@ -19,11 +19,23 @@ from .authstore import SEQ, T, audit
 from .common import js_number, parallel, parse_int
 from .http import ApiError, client_ip
 from .jsjson import JsJSONResponse, iso_z
-from .security import require_permission
+from .security import require_any, require_permission
 
 router = APIRouter()
-can_view = require_permission("admin:view")
-can_manage = require_permission("admin:manage")
+# ONE MODULE PER ADMIN PAGE (03-Dec-2026, scripts/rbac_page_actions.py). These used to be admin:view /
+# admin:manage for all three screens; each now has its own switches in Role Management.
+users_view = require_permission("admin_users:view")
+users_manage = require_permission("admin_users:manage")   # New user, Unlock
+users_edit = require_permission("admin_users:edit")       # Edit, Reset password, Activate / Deactivate
+users_delete = require_permission("admin_users:delete")
+roles_view = require_permission("admin_roles:view")
+roles_manage = require_permission("admin_roles:manage")   # New role, Clone, Save permissions
+roles_edit = require_permission("admin_roles:edit")       # Rename / describe
+roles_delete = require_permission("admin_roles:delete")
+sessions_view = require_permission("admin_sessions:view")
+sessions_manage = require_permission("admin_sessions:manage")
+# The role list feeds User Management's role picker and the Dump Scheduler / Home share pickers too.
+roles_list = require_any(["admin_roles:view", "admin_users:view", "admin:view"])
 
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,49}$")
 USERNAME_RULE = ("Username must be 3-50 characters, start with a letter or digit, and contain only letters, "
@@ -159,7 +171,7 @@ def _end_sessions(uid: int, user: dict, request: Request, reason: str) -> None:
 
 # ════════════════════════════ USERS ════════════════════════════
 @router.get("/users")
-def list_users(user: dict = Depends(can_view)):
+def list_users(user: dict = Depends(users_view)):
     rows = db.rows(f"""
       SELECT u.id, u.username, u.email, u.full_name, u.is_active,
              u.last_login, u.last_ip, u.created_at, u.must_change_password,
@@ -193,7 +205,7 @@ def list_users(user: dict = Depends(can_view)):
 
 
 @router.get("/users/{uid}/permissions")
-def user_permissions(uid: str, user: dict = Depends(can_view)):
+def user_permissions(uid: str, user: dict = Depends(users_view)):
     i = _id(uid)
     return JsJSONResponse(db.rows(f"""
       SELECT p.module, p.action, p.description,
@@ -208,7 +220,7 @@ def user_permissions(uid: str, user: dict = Depends(can_view)):
 
 
 @router.post("/users/{uid}/unlock")
-def unlock_user(uid: str, request: Request, user: dict = Depends(can_manage)):
+def unlock_user(uid: str, request: Request, user: dict = Depends(users_manage)):
     i = _id(uid)
     n = db.exec_(f"""UPDATE {T['USERS']} SET failed_attempts = 0, locked_until = NULL, updated_at = CURRENT_TIMESTAMP()
                       WHERE id = @id""", {"id": i})
@@ -219,7 +231,7 @@ def unlock_user(uid: str, request: Request, user: dict = Depends(can_manage)):
 
 
 @router.delete("/users/{uid}")
-def delete_user(uid: str, request: Request, user: dict = Depends(can_manage)):
+def delete_user(uid: str, request: Request, user: dict = Depends(users_delete)):
     i = _id(uid)
     if i == user.get("id"):
         raise ApiError(400, "You cannot delete your own account")
@@ -246,7 +258,7 @@ def delete_user(uid: str, request: Request, user: dict = Depends(can_manage)):
 
 
 @router.post("/users")
-def create_user(request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
+def create_user(request: Request, body: Any = Body(None), user: dict = Depends(users_manage)):
     b = _body(body)
     username, email, full_name, password = b.get("username"), b.get("email"), b.get("full_name"), b.get("password")
     role_ids = b.get("role_ids", [])
@@ -280,7 +292,7 @@ def create_user(request: Request, body: Any = Body(None), user: dict = Depends(c
 
 
 @router.put("/users/{uid}")
-def update_user(uid: str, request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
+def update_user(uid: str, request: Request, body: Any = Body(None), user: dict = Depends(users_edit)):
     b = _body(body)
     i = _id(uid)
     current = db.one(f"SELECT username, email, is_active FROM {T['USERS']} WHERE id = @id", {"id": i})
@@ -386,7 +398,7 @@ def update_user(uid: str, request: Request, body: Any = Body(None), user: dict =
 
 
 @router.post("/users/{uid}/reset-password")
-def admin_reset_password(uid: str, request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
+def admin_reset_password(uid: str, request: Request, body: Any = Body(None), user: dict = Depends(users_edit)):
     i = parse_int(uid)
     pw = _body(body).get("new_password")
     if not pw or len(str(pw)) < 8:
@@ -425,7 +437,7 @@ def _role_id(raw: str):
 
 
 @router.get("/roles")
-def list_roles(user: dict = Depends(can_view)):
+def list_roles(user: dict = Depends(roles_list)):
     rows = db.rows(f"""
       SELECT r.id, r.name, r.description, r.is_system, r.created_at,
              COALESCE(MAX(uc.n), 0) AS user_count,
@@ -445,7 +457,7 @@ def list_roles(user: dict = Depends(can_view)):
 
 
 @router.post("/roles")
-def create_role(request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
+def create_role(request: Request, body: Any = Body(None), user: dict = Depends(roles_manage)):
     b = _body(body)
     name, description = b.get("name"), b.get("description")
     if not name:
@@ -464,7 +476,7 @@ def create_role(request: Request, body: Any = Body(None), user: dict = Depends(c
 
 
 @router.put("/roles/{rid}")
-def update_role(rid: str, request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
+def update_role(rid: str, request: Request, body: Any = Body(None), user: dict = Depends(roles_edit)):
     i = _role_id(rid)
     b = _body(body)
     name, description = b.get("name"), b.get("description")
@@ -489,7 +501,7 @@ def update_role(rid: str, request: Request, body: Any = Body(None), user: dict =
 
 
 @router.post("/roles/{rid}/clone")
-def clone_role(rid: str, request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
+def clone_role(rid: str, request: Request, body: Any = Body(None), user: dict = Depends(roles_manage)):
     i = _role_id(rid)
     b = _body(body)
     name, description = b.get("name"), b.get("description")
@@ -515,7 +527,7 @@ def clone_role(rid: str, request: Request, body: Any = Body(None), user: dict = 
 
 
 @router.put("/roles/{rid}/permissions")
-def set_role_permissions(rid: str, request: Request, body: Any = Body(None), user: dict = Depends(can_manage)):
+def set_role_permissions(rid: str, request: Request, body: Any = Body(None), user: dict = Depends(roles_manage)):
     i = _role_id(rid)
     b = _body(body)
     pids = b.get("permission_ids", [])
@@ -533,8 +545,9 @@ def set_role_permissions(rid: str, request: Request, body: Any = Body(None), use
     after = _perms_of_ids(ids)
     _check_perm_ceiling(user, after - before)          # only what is ADDED must be the caller's own
     if role["name"] == "SUPER_ADMIN":
-        need = db.rows(f"SELECT id, action FROM {T['PERMISSIONS']} WHERE module = 'admin' AND action IN ('view','manage')")
-        missing = [f"admin:{p['action']}" for p in need if int(p["id"]) not in ids]
+        need = db.rows(f"""SELECT id, module, action FROM {T['PERMISSIONS']}
+                            WHERE (module = 'admin' OR module = 'admin_roles') AND action IN ('view','manage')""")
+        missing = [f"{p['module']}:{p['action']}" for p in need if int(p["id"]) not in ids]
         if missing:
             raise ApiError(400, f"SUPER_ADMIN must keep {' and '.join(missing)} — it is the only way back into this screen.")
     with db.transaction() as tx:
@@ -547,7 +560,7 @@ def set_role_permissions(rid: str, request: Request, body: Any = Body(None), use
 
 
 @router.delete("/roles/{rid}")
-def delete_role(rid: str, request: Request, user: dict = Depends(can_manage)):
+def delete_role(rid: str, request: Request, user: dict = Depends(roles_delete)):
     i = _role_id(rid)
     role = db.one(f"SELECT is_system, name FROM {T['ROLES']} WHERE id = @id", {"id": i}) if i is not None else None
     if not role:
@@ -564,7 +577,7 @@ def delete_role(rid: str, request: Request, user: dict = Depends(can_manage)):
 
 # ════════════════════════════ PERMISSIONS / AUDIT LOG ════════════════════════════
 @router.get("/permissions")
-def list_permissions(user: dict = Depends(can_view)):
+def list_permissions(user: dict = Depends(roles_view)):
     return JsJSONResponse(db.rows(f"SELECT id, module, action, description FROM {T['PERMISSIONS']} ORDER BY module, action"))
 
 
@@ -586,7 +599,7 @@ def _js_date(s: str):
 
 
 @router.get("/audit-log")
-def audit_log(request: Request, user: dict = Depends(can_view)):
+def audit_log(request: Request, user: dict = Depends(users_view)):
     qp = request.query_params
     page = max(parse_int(qp.get("page")) or 1, 1)
     limit = min(max(parse_int(qp.get("limit")) or 50, 1), 200)
@@ -614,7 +627,7 @@ def audit_log(request: Request, user: dict = Depends(can_view)):
 
 
 @router.get("/audit-log/actions")
-def audit_actions(user: dict = Depends(can_view)):
+def audit_actions(user: dict = Depends(users_view)):
     return JsJSONResponse(db.rows(f"SELECT action, COUNT(*) AS n FROM {T['AUDIT']} GROUP BY action ORDER BY action"))
 
 
@@ -653,7 +666,7 @@ def _session_rows(me_sid):
 
 
 @router.get("/sessions")
-def sessions(user: dict = Depends(can_view)):
+def sessions(user: dict = Depends(sessions_view)):
     rows = _session_rows(user.get("sid"))
     app_rows = [s for s in rows if s["mode"] == "app"]
     br_rows = [s for s in rows if s["mode"] != "app"]
@@ -667,7 +680,7 @@ def sessions(user: dict = Depends(can_view)):
 
 
 @router.post("/sessions/{rid}/revoke")
-def revoke_session(rid: str, request: Request, user: dict = Depends(can_manage)):
+def revoke_session(rid: str, request: Request, user: dict = Depends(sessions_manage)):
     sid_row = _js_int(rid)
     if sid_row is None:
         raise ApiError(400, "Invalid session id")

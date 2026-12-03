@@ -23,7 +23,9 @@ from .security import require_permission
 
 router = JsRouter()
 
-PERM = "aks_plan360:view"
+# Its own page module since 03-Dec-2026 (was Plan Live 360's).
+PERM = "sfwg_mis_fest_split:view"
+PERM_EXPORT = "sfwg_mis_fest_split:export"
 T = "V2RETAIL.PULSE.PLN_FEST_SPLIT"
 
 # Levels: key -> group column, optional name column, sort expression, label.
@@ -235,7 +237,7 @@ def rows(request: Request, user: dict = Depends(require_permission(PERM))):
 
 
 @router.get("/export")
-def export(request: Request, user: dict = Depends(require_permission(PERM))):
+def export(request: Request, user: dict = Depends(require_permission(PERM_EXPORT))):
     qs = request.query_params
     dims = dims_of(qs.get("dims"))
     where = where_of(qs.get("filters"))
