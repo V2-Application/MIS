@@ -156,7 +156,7 @@ CATALOG = [
     {"name": "BRONZE.SRM_TNA_REPORT",
      "area": "Purchase & Supply",
      "page": "TNA Report",
-     "about": "Time-and-action tracker, one row per pending PO line: PO_NUMBER, ARTICLE_NUMBER, VENDOR_NAME/CODE, SEGMENT, DIVISION, MAJOR_CATEGORY, DELIVERY_DATE, BUDGETED_DATE, PEND_PO_QTY, PEND_PO_VALUE, DEL_OVR_AGING, CRNT_STAT (current stage), CRNT_STAT_AGEING, PRODUCTION_STATUS, PP_STATUS, and STG_<stage> / STG_<stage>_BUDGETED / STG_<stage>_STATUS per production stage (PO_ACKNOWLEDGED, YARDAGE_RECEIVED, PP_MAKING, PP_APPROVED, FABRIC_ORDERED, ...).",
+     "about": "Time-and-action tracker, one row per pending PO line: PO_NUMBER, ARTICLE_NUMBER, VENDOR_NAME/CODE, SEGMENT, DIVISION, MAJOR_CATEGORY, DELIVERY_DATE, BUDGETED_DATE, PEND_PO_QTY, PEND_PO_VALUE, DEL_OVR_AGING, CRNT_STAT (current stage), CRNT_STAT_AGEING, PRODUCTION_STATUS, PP_STATUS, and STG_<stage> / STG_<stage>_BUDGETED / STG_<stage>_STATUS per production stage (PO_ACKNOWLEDGED, YARDAGE_RECEIVED, PP_MAKING, PP_APPROVED, FABRIC_ORDERED, ...). Delivery-date extensions: DEL_APPROVED_COUNT and DEL_APPROVED_<1..12>_DATE/_REASON/_REMARK/_ON; LATEST_DELAY_REASON, LATEST_DELAY_BY; revalidation LATEST_REVAL_STATUS/_REQUESTED_DATE/_APPROVED_DATE/_REASON/_REMARK/_AT; SRM_ASN_REMARKS, ROUTING_IMAGES.",
      "grain": "pending PO line",
      "rows": "28 K",
      "notes": "Delayed = stage actual later than budgeted, or STATUS columns. DELIVERY_DATE is TEXT."},

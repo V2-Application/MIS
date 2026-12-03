@@ -120,6 +120,9 @@ def _clean_def(d):
     """Keep only what the TNA engine understands, in a stable shape - checked against its own
     vocabulary, so a report can never save a column the page would refuse to run."""
     d = d or {}
+    # The engine's catalogues grow with the extract (columns SRM adds are picked up at runtime),
+    # so read them fresh before checking a definition against them.
+    tna._sync_schema()
     gb = []
     for x in d.get("group_by") or []:
         c = str(x).strip().upper()

@@ -68,6 +68,7 @@ so the whole book is a legitimate first screen here in a way it never is on the 
 import io
 import logging
 import re
+import threading
 import time
 
 from fastapi import APIRouter, HTTPException
@@ -191,6 +192,8 @@ STAGE_KEYS = [
     "SBATING", "MRN", "QUALITY_DONE",
 ]
 NO_BUDGET = {"PO_HOLD_V2", "GRC", "SBATING", "MRN", "QUALITY_DONE"}
+# Every built-in stage has a STATUS column; a stage discovered later may not (see _sync_schema).
+NO_STATUS = set()
 
 _ACRONYMS = {"Po": "PO", "Pp": "PP", "V2": "V2", "Dc": "DC", "Qc": "QC", "Asn": "ASN",
              "Rfqc": "RFQC", "Grc": "GRC", "Grt": "GRT", "Msa": "MSA", "Mrn": "MRN",
@@ -228,6 +231,39 @@ DEFAULT_DATE_BASIS = "DELIVERY_DATE"
 
 SEARCH_COLS = ["PO_NUMBER", "ARTICLE_NUMBER", "GEN_ART_DESC", "VENDOR_NAME", "VENDOR_DESIGN_NO"]
 
+# TIMESTAMP columns of the extract - none of the built-in ones; filled by _sync_schema.
+TS_DIMS = set()
+
+# ── NEW COLUMNS OF THE EXTRACT, picked up without an edit ─────────────────────────────────────
+#
+# The lists above are the columns this page was written against. SRM keeps adding to the extract
+# (user 2026-12-03: the delivery-approval and revalidation columns were in the table and not on
+# the page), so the table's OWN column list is read from INFORMATION_SCHEMA and anything not named
+# above joins the catalogues by type:
+#
+#     STG_<X> (DATE)           a new stage, after the known ones; BUD / STATUS where they exist
+#     DATE / TIMESTAMP         a dimension (YYYY-MM-DD / YYYY-MM-DD HH24:MI) and a date basis
+#     BOOLEAN                  a YES / NO dimension
+#     NUMBER                   a dimension (the line's own value) AND a SUM-<COL> measure
+#     anything else            a text dimension
+#
+# The catalogues are UPDATED IN PLACE, never rebound, because sf_tna_report validates saved
+# definitions against these same list objects (tna.ALL_DIMS, tna.MEASURE_KEYS, tna.STAGE_KEYS).
+# Re-read on the params TTL, so a column added to the table is on the page within 10 minutes.
+KNOWN_COLS = (set(EXTRACT_DIMS) | {"PEND_PO_QTY", "PEND_PO_VALUE", "DEL_OVR_AGING",
+                                   "CRNT_STAT_AGEING", "MAX_STAGE_DELAY", "RISK_SCORE",
+                                   "LOADED_AT"}
+              | {f"STG_{s}{x}" for s in STAGE_KEYS for x in ("", "_BUDGETED", "_STATUS")})
+# Where a discovered column is drawn in the picker - by prefix, first match wins.
+NEW_COL_GROUPS = [("DEL_APPROVED_", "Delivery approvals (SRM)"),
+                  ("LATEST_", "Latest delay & revalidation (SRM)")]
+NEW_COL_DEFAULT_GROUP = "More from SRM"
+_NUM_TYPES = {"NUMBER", "DECIMAL", "NUMERIC", "INT", "INTEGER", "BIGINT", "SMALLINT", "FLOAT",
+              "DOUBLE", "REAL"}
+_IDENT_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+_schema_lock = threading.Lock()
+_schema_state = {"at": 0.0, "added": []}
+
 MAX_LIMIT = 5_000
 # The whole extract is ~31,000 rows, so this cap only ever catches a runaway grain - but it is
 # checked the same way the day-wise trend checks its own, before a row is paged or written.
@@ -239,6 +275,112 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # and the extract reloads once a day, so it is cached like every other params in this service.
 _PARAMS_TTL_S = 10 * 60
 _params_cache = {"at": 0.0, "data": None}
+
+
+def _group_for(col):
+    for prefix, label in NEW_COL_GROUPS:
+        if col.startswith(prefix):
+            return label
+    return NEW_COL_DEFAULT_GROUP
+
+
+def _add_dim(col, label):
+    """One discovered column into the picker - its group created just before the two masters, so
+    the extract's own columns stay together and the joined SM_ / PM_ families stay last."""
+    if col in ALL_DIMS:
+        return
+    for g, cols in DIM_GROUPS:
+        if g == label:
+            cols.append(col)
+            break
+    else:
+        at = next((i for i, (g, _c) in enumerate(DIM_GROUPS) if g == "Store master"),
+                  len(DIM_GROUPS))
+        DIM_GROUPS.insert(at, (label, [col]))
+    EXTRACT_DIMS.append(col)
+    # ALL_DIMS is in catalogue order and _dims() sorts by it, so rebuild it from the groups.
+    ALL_DIMS[:] = list(dict.fromkeys(c for _g, cs in DIM_GROUPS for c in cs))
+
+
+def _apply_schema(cols):
+    """Fold the table's columns [(NAME, TYPE)] into the catalogues. Idempotent - a column already
+    known is skipped - so it is safe to run on every refresh."""
+    types = {n: t for n, t in cols}
+    added = []
+    # Stages first, so their three columns are claimed before the generic pass sees them.
+    for n, t in cols:
+        if not n.startswith("STG_") or n.endswith("_BUDGETED") or n.endswith("_STATUS"):
+            continue
+        key = n[4:]
+        if key in STAGE_KEYS or not t.startswith("DATE") and not t.startswith("TIMESTAMP"):
+            continue
+        STAGE_KEYS.append(key)
+        STAGE_LABEL[key] = _stage_label(key)
+        if f"STG_{key}_BUDGETED" not in types:
+            NO_BUDGET.add(key)
+        if f"STG_{key}_STATUS" not in types:
+            NO_STATUS.add(key)
+        KNOWN_COLS.update({n, f"STG_{key}_BUDGETED", f"STG_{key}_STATUS"})
+        added.append(n)
+    for n, t in cols:
+        if n in KNOWN_COLS or n.startswith("STG_"):
+            continue
+        KNOWN_COLS.add(n)
+        base_t = t.split("(")[0].strip()
+        if base_t == "DATE":
+            DATE_DIMS.add(n)
+            if n not in DATE_BASES:
+                DATE_BASES.append(n)
+        elif base_t.startswith("TIMESTAMP"):
+            TS_DIMS.add(n)
+            if n not in DATE_BASES:
+                DATE_BASES.append(n)
+        elif base_t == "BOOLEAN":
+            BOOL_DIMS.add(n)
+        elif base_t in _NUM_TYPES:
+            key = n if n not in MEASURES else f"SUM_{n}"
+            if key not in MEASURES:
+                MEASURES[key] = (f"SUM(t.{n})", f"SUM-{n}")
+                MEASURE_KEYS.append(key)
+                MEASURE_LABEL[key] = f"SUM-{n}"
+        _add_dim(n, _group_for(n))
+        added.append(n)
+    return added
+
+
+def _sync_schema(force=False):
+    """Read the extract's column list and fold in what is new. Cached on the params TTL; a failed
+    read keeps the catalogues as they are rather than failing the page."""
+    now = time.time()
+    if not force and _schema_state["at"] and now - _schema_state["at"] < _PARAMS_TTL_S:
+        return
+    with _schema_lock:
+        if not force and _schema_state["at"] and time.time() - _schema_state["at"] < _PARAMS_TTL_S:
+            return
+        db, sch, tbl = TBL.split(".")
+        try:
+            conn = base._conn()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    f"SELECT COLUMN_NAME, DATA_TYPE FROM {db}.INFORMATION_SCHEMA.COLUMNS "
+                    f"WHERE TABLE_SCHEMA = '{sch}' AND TABLE_NAME = '{tbl}' "
+                    f"ORDER BY ORDINAL_POSITION")
+                cols = [(str(r[0]).upper(), str(r[1]).upper()) for r in cur.fetchall()]
+            finally:
+                conn.close()
+        except Exception as e:                       # noqa: BLE001 - the page must still open
+            logger.warning("sf_tna: column discovery failed, using the built-in lists: %s", e)
+            _schema_state["at"] = time.time()
+            return
+        # Only plain identifiers - every name here is put into SQL unquoted.
+        cols = [(n, t) for n, t in cols if _IDENT_RE.match(n)]
+        added = _apply_schema(cols)
+        if added:
+            logger.info("sf_tna: %d new extract column(s) picked up: %s", len(added),
+                        ", ".join(added))
+        _schema_state["added"].extend(added)
+        _schema_state["at"] = time.time()
 
 
 def _dim_expr(d):
@@ -257,6 +399,8 @@ def _dim_expr(d):
         return f"TO_VARCHAR(TRY_TO_DATE(t.{d}, 'DD.MM.YYYY'), 'YYYY-MM-DD')", False, False
     if d in DATE_DIMS:
         return f"TO_VARCHAR(t.{d}, 'YYYY-MM-DD')", False, False
+    if d in TS_DIMS:
+        return f"TO_VARCHAR(t.{d}, 'YYYY-MM-DD HH24:MI')", False, False
     if d in BOOL_DIMS:
         return f"IFF(t.{d}, 'YES', 'NO')", False, False
     if d in STORE_DIM_MAP:
@@ -303,6 +447,8 @@ def _date_expr(c):
         return f"TRY_TO_DATE(t.{c}, 'DD.MM.YYYY')"
     if c in DATE_DIMS:
         return f"t.{c}"
+    if c in TS_DIMS:
+        return f"t.{c}::DATE"
     raise HTTPException(400, f"'{c}' is not a date column here")
 
 
@@ -345,10 +491,14 @@ def _stage_cols(requested):
 def stage_block(stage, cols):
     """The columns one stage contributes, in catalogue order and minus what it has no source for.
 
-    A stage with no budgeted date carries no BUD and no DELAY - see NO_BUDGET."""
+    A stage with no budgeted date carries no BUD and no DELAY - see NO_BUDGET - and one with no
+    status column (only ever a newly discovered stage) no STATUS."""
+    drop = set()
     if stage in NO_BUDGET:
-        return [c for c in cols if c not in ("BUD", "DELAY")]
-    return list(cols)
+        drop |= {"BUD", "DELAY"}
+    if stage in NO_STATUS:
+        drop.add("STATUS")
+    return [c for c in cols if c not in drop]
 
 
 def stage_col(stage, col):
@@ -524,6 +674,7 @@ def _build(req):
     One aggregate over one table: the grain in the GROUP BY, the measures and every picked stage's
     block in the projection, the value filters in the WHERE and the numeric conditions in the
     HAVING."""
+    _sync_schema()
     dims = _dims(req.group_by)
     meas = _measures(req.measures)
     stages = _stages(req.stages)
@@ -593,6 +744,7 @@ def tna_params(refresh: int = 0):
     THE LOAD STAMP IS NOT DECORATION. This is a SNAPSHOT of the SRM portal - one row per PENDING
     line, replaced wholesale each load - so every number on the page is 'as at' that stamp, and a
     stale extract is the one failure mode a reader cannot see from the grid."""
+    _sync_schema(force=bool(refresh))
     if not refresh and _params_cache["data"] is not None \
             and (time.time() - _params_cache["at"]) < _PARAMS_TTL_S:
         return {**_params_cache["data"], "cached": True}
@@ -747,6 +899,7 @@ def tna_values(req: ValuesReq):
     panels usable in sequence: pick a division and the category list is that division's
     categories. Excluding its own filter is what lets a choice already made be widened without
     clearing it first."""
+    _sync_schema()
     cols = [str(c).strip().upper() for c in (req.columns or []) if str(c).strip()]
     if cols:
         return _combos(cols, req.filters, req.date_basis, req.from_date, req.to_date,
