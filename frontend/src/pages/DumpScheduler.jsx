@@ -1929,9 +1929,11 @@ export default function DumpScheduler() {
   };
   const handleRunNow = async (s) => {
     try {
+      // The server answers only once the run's QUEUED row is written, so refreshing on the response
+      // finds it; the busy row then starts the live poll below. No timer guessing.
       await runDumpScheduleNow(s.ID);
       toast.success('Run started');
-      setTimeout(() => { loadSchedules(); loadActivity(); }, 800);
+      await Promise.all([loadSchedules(), loadActivity()]);
     } catch (err) { toast.error(apiError(err, 'Run now')); }
   };
   // Stop this schedule's in-flight dump. Files already written are kept; hitting Run ▶ later
@@ -1946,7 +1948,7 @@ export default function DumpScheduler() {
       // Owned by the other server: its row is closed here and that server cancels on its next heartbeat.
       if (data?.remote) toast.success(`${data.message}. ${data.host} cancels it within ~20 s if it is still up.`);
       else toast.success(queued ? 'Cancelling… it will not start.' : 'Stopping… in-flight files finish, no new ones start. Run ▶ to resume.');
-      setTimeout(() => { loadSchedules(); loadActivity(); }, 1000);
+      await Promise.all([loadSchedules(), loadActivity()]);
     } catch (err) { toast.error(apiError(err, 'Stop')); }
   };
   const toggleRuns = async (s) => {

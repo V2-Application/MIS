@@ -1515,6 +1515,14 @@ def run_schedule_once(schedule_id, opts) -> dict:
     with_retry(lambda _a: D.exec(f"""INSERT INTO {D.T['RUN']} (ID, SCHEDULE_ID, TRIGGER_TYPE, STATUS, STARTED_AT, HOST_NAME, ORIGIN_HOST, HEARTBEAT_AT, TRIGGERED_BY)
             VALUES (@id, @sid, @tr, 'QUEUED', CURRENT_TIMESTAMP(), @host, @orig, CURRENT_TIMESTAMP(), @user)""", ins),
                label=f"{label}: run row {run_id}", before_retry=_landed)
+    # The QUEUED row is in: tell a waiting Run-now request it can answer, so the page's own refresh
+    # (on the response, not on a timer) finds the run and starts its live poll.
+    on_row = _opt(opts, "onRow", None)
+    if callable(on_row):
+        try:
+            on_row(run_id)
+        except Exception:  # noqa: BLE001
+            pass
 
     # "I am still alive" ticker; it also cancels the job when another server closed our row.
     stop_beat = threading.Event()

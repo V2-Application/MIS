@@ -421,8 +421,24 @@ def _run_now(user, sid, origin):
     opts = {"trigger": "MANUAL", "viewKind": row.get("VIEW_KIND"), "config": config,
             "timeoutMin": row.get("TIMEOUT_MIN") or None, "name": row.get("NAME"),
             "origin": origin, "user": user.get("username") or None}
-    threading.Thread(target=engine.run_schedule, args=(sid, opts), name=f"dump-run-{sid}", daemon=True).start()
-    return {"started": True, "host": engine.INSTANCE}
+    # Answer once the run's QUEUED row is written (or the run ended early: skipped / failed to
+    # start), not before - the page refreshes on this response, and answering first made it read
+    # the old state and show nothing until a manual reload. Capped so a slow DB never hangs the click.
+    row_in = threading.Event()
+    got = {}
+
+    def _on_row(run_id):
+        got["runId"] = run_id
+        row_in.set()
+
+    def _go():
+        try:
+            engine.run_schedule(sid, {**opts, "onRow": _on_row})
+        finally:
+            row_in.set()
+    threading.Thread(target=_go, name=f"dump-run-{sid}", daemon=True).start()
+    row_in.wait(30)
+    return {"started": True, "host": engine.INSTANCE, "runId": got.get("runId")}
 
 
 # ── POST /schedules/:id/stop ───────────────────────────────────────────────────────────────────
