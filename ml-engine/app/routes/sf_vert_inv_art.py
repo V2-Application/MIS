@@ -109,10 +109,14 @@ PM_HIERARCHY = ["MERCHANDISE_CATEGORY_CODE", "MERCHANDISE_CATEGORY_DESCRIPTION",
                 "MRP", "SIZE1", "NEW_SIZE_DESC", "NEW_COLOR_DESC", "VENDOR_CODE", "VENDOR_NAME",
                 "MERGE_VENDOR_CODE", "MERGE_VENDOR_NAME"]
 # The stored order (the build SQL's column order) and the display order (IN / OUT sit between OP and CL).
-STORED_MEASURES = vi.MEASURES + ["IN_Q", "OUT_Q"]
-MEASURES = ["OP_Q", "OP_V", "IN_Q", "OUT_Q", "CL_Q", "CL_V", "NEG_Q", "NEG_V"]
+BUILD_MEASURES = vi.MEASURES + ["IN_Q", "OUT_Q"]
+# GI201_Q / GI241_Q (user ask 2026-12-03): net goods issue to cost centre (201) / to asset (241) - see
+# _GI_SQL. They live on their own rows (SRC GI-201 / GI-241), never on a stock row.
+GI_MEASURES = ["GI201_Q", "GI241_Q"]
+STORED_MEASURES = BUILD_MEASURES + GI_MEASURES
+MEASURES = ["OP_Q", "OP_V", "IN_Q", "OUT_Q", "CL_Q", "CL_V", "NEG_Q", "NEG_V"] + GI_MEASURES
 LABELS = {**vi.LABELS, "GEN_ART": "GEN_ART", "CLR": "CLR", "ART": "ARTICLE", "ART_DESC": "ARTICLE_DESC",
-          "MAP": "MAP", "IN_Q": "IN-Q", "OUT_Q": "OUT-Q"}
+          "MAP": "MAP", "IN_Q": "IN-Q", "OUT_Q": "OUT-Q", "GI201_Q": "GI-201-Q", "GI241_Q": "GI-241-Q"}
 # Per-article attributes that ride along with ART: shown, sorted on, never grouped by.
 ATTR_AGG = {"MAP": "MAX(v.MAP)"}
 MBEW_TBL = f"{DB}.BRONZE.MBEW"
@@ -365,6 +369,8 @@ def _ensure_tables(cur):
     cur.execute(f"ALTER TABLE {OUT_TBL} ADD COLUMN IF NOT EXISTS IN_Q NUMBER(18,3)")
     cur.execute(f"ALTER TABLE {OUT_TBL} ADD COLUMN IF NOT EXISTS OUT_Q NUMBER(18,3)")
     cur.execute(f"ALTER TABLE {OUT_TBL} ADD COLUMN IF NOT EXISTS ART_TYPE VARCHAR(20)")
+    for m in GI_MEASURES:
+        cur.execute(f"ALTER TABLE {OUT_TBL} ADD COLUMN IF NOT EXISTS {m} NUMBER(18,3)")
     cur.execute(f"""CREATE TABLE IF NOT EXISTS {LOG_TBL} (
         AS_OF_DATE DATE, BUILT_AT TIMESTAMP_NTZ, BUILT_BY VARCHAR(100), SECS NUMBER(10,1),
         ROWS_ NUMBER, SOURCES VARIANT, TOTALS VARIANT)""")
@@ -415,6 +421,43 @@ def _moves_sql(src):
     return "".join(legs)
 
 
+# GOODS ISSUE 201 / 241 (user ask 2026-12-03) - SILVER.VW_STORE_AGEING_201_241_DETAIL, one row per
+# STORE_CODE x ARTICLE_NUMBER x MOVEMENT_TYPE: NET_QTY_CONSUMED = issued (201 to cost centre / 241 to
+# asset) minus reversed (202 / 242) SINCE 01-Jun-2025, for articles last issued in the past 365 days.
+# It is a running total read when the date is built, NOT a figure of the as-of day (the view has no
+# date axis), so a date built later shows a bigger number.
+# Added as their OWN rows (SRC GI-201 / GI-241, SLOC = LAST_ISSUE_SLOC, every stock measure NULL):
+# on 03-Dec, 80 % of the 201 qty and 88 % of the 241 qty sat on store x article pairs with no stock
+# row left (the article was used up), so a join onto the stock rows would have dropped it. Product
+# columns come from the product master under the report's UNIVERSE (drops ~1 % of the qty: non-EA /
+# FAB / ACC items). Stores AND DCs (DCs post 201 too) - filter ST_TYP to separate them.
+GI_VIEW = f"{DB}.SILVER.VW_STORE_AGEING_201_241_DETAIL"
+_GI_SQL = f"""INSERT INTO {OUT_TBL} (AS_OF_DATE, ST_CD, SEG, "DIV", SUB_DIV, MJ, GEN_ART, CLR, ART,
+                    SLOC, SRC, ART_TYPE, GI201_Q, GI241_Q, MAP, BUILT_AT)
+  WITH pm AS (SELECT ARTICLE_NUMBER ART, TRIM(SEGMENT) SEG, TRIM(DIVISION) "DIV", TRIM(SUB_DIVISION) SUB_DIV,
+                     TRIM(MAJOR_CATEGORY_DESCRIPTION) MJ, TRIM(GEN_ARTICLE_NUMBER) GEN_ART, TRIM(COLOR) CLR,
+                     TRIM(ARTICLE_TYPE) ART_TYPE
+                FROM {PROD_TBL} WHERE {UNIVERSE}
+             QUALIFY ROW_NUMBER() OVER (PARTITION BY ARTICLE_NUMBER ORDER BY ARTICLE_NUMBER) = 1),
+       mp AS (SELECT LTRIM(TRIM(MATNR),'0') ART,
+                     AVG(TRY_TO_DECIMAL(VERPR,18,3) / NULLIF(TRY_TO_DECIMAL(PEINH,18,3),0)) MAP
+                FROM {MBEW_TBL} WHERE TRY_TO_DECIMAL(VERPR,18,3) > 0 GROUP BY 1),
+       g AS (SELECT TRIM(STORE_CODE) ST_CD, TRIM(LAST_ISSUE_SLOC) SLOC, TRIM(MOVEMENT_TYPE) MVT,
+                    LTRIM(TRIM(ARTICLE_NUMBER),'0') ART, SUM(NET_QTY_CONSUMED) Q
+               FROM {GI_VIEW} WHERE TRIM(MOVEMENT_TYPE) IN ('201','241') GROUP BY 1, 2, 3, 4)
+  SELECT %(ds)s::DATE, g.ST_CD, pm.SEG, pm."DIV", pm.SUB_DIV, pm.MJ, pm.GEN_ART, pm.CLR, g.ART,
+         g.SLOC, 'GI-' || g.MVT, pm.ART_TYPE, IFF(g.MVT = '201', g.Q, NULL), IFF(g.MVT = '241', g.Q, NULL),
+         ROUND(mp.MAP, 2), %(now)s
+    FROM g JOIN pm ON pm.ART = g.ART LEFT JOIN mp ON mp.ART = g.ART
+   WHERE NVL(g.Q, 0) <> 0"""
+
+
+def _add_gi(cur, ds, now):
+    """(Re)writes the date's GI-201 / GI-241 rows; the caller holds the transaction."""
+    cur.execute(f"DELETE FROM {OUT_TBL} WHERE AS_OF_DATE = '{ds}' AND SRC IN ('GI-201', 'GI-241')")
+    cur.execute(_GI_SQL.replace("%(ds)s", _q(ds)).replace("%(now)s", now))
+
+
 def _build(conn, d, user=None):
     t0 = time.time()
     cur = conn.cursor()
@@ -428,7 +471,7 @@ def _build(conn, d, user=None):
         # ART is every source's MATNR (ET MATNR, LQUA MATNR, PTL MATNR, PRD MATNR, hub ARTICLE,
         # pick MATERIAL), leading zeros stripped - the product master's ARTICLE_NUMBER.
         cur.execute(f"""INSERT INTO {OUT_TBL} (AS_OF_DATE, ST_CD, SEG, "DIV", SUB_DIV, MJ, GEN_ART, CLR, ART,
-                            SLOC, SRC, ART_TYPE, {', '.join(STORED_MEASURES)}, MAP, BUILT_AT)
+                            SLOC, SRC, ART_TYPE, {', '.join(BUILD_MEASURES)}, MAP, BUILT_AT)
                         WITH mp AS (SELECT LTRIM(TRIM(MATNR),'0') ART,
                                            AVG(TRY_TO_DECIMAL(VERPR,18,3) / NULLIF(TRY_TO_DECIMAL(PEINH,18,3),0)) MAP
                                       FROM {MBEW_TBL} WHERE TRY_TO_DECIMAL(VERPR,18,3) > 0 GROUP BY 1)
@@ -437,6 +480,7 @@ def _build(conn, d, user=None):
                                          universe=UNIVERSE, v02_split=True, prd_at_rdc=True,
                                          ptl_at_rdc=True, sto_at_store=True)}) x
                           LEFT JOIN mp ON mp.ART = x.ART""")
+        _add_gi(cur, ds, now)
         cur.execute(f"SELECT COUNT(*), {', '.join(f'SUM({m})' for m in MEASURES)} FROM {OUT_TBL} WHERE AS_OF_DATE = '{ds}'")
         r = cur.fetchone()
         totals = {m: float(v or 0) for m, v in zip(MEASURES, r[1:])}
