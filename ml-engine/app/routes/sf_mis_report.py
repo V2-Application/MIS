@@ -5499,6 +5499,9 @@ def _mis_value_counts(cur, guard, req, defn, cols_in, scope, sel, order):
     A turned layout gives every group one row per measure (vertical) or per period, so the count
     is multiplied by that fan-out.
     """
+    snapped = _value_counts_from_snapshot(cur, guard, req, defn, cols_in, sel, order)
+    if snapped is not None:
+        return snapped
     full = _clean_def({**defn, "layout": "horizontal"})
     sql, _keys, cols = build_sql(full, req.from_date, req.to_date)
     missing = [c for c in cols_in if c not in cols]
@@ -5518,6 +5521,43 @@ def _mis_value_counts(cur, guard, req, defn, cols_in, scope, sel, order):
     for r in cur.fetchall():
         combos.append([base._fmt_str(v) for v in r[:n]])
         counts.append(int(r[n] or 0) * fan)
+    return {"columns": cols_in, "combos": combos, "counts": counts}
+
+
+def _value_counts_from_snapshot(cur, guard, req, defn, cols_in, sel, order):
+    """_mis_value_counts read off the dump's stored snapshot (use_snapshot), or None to run live.
+
+    The packed dump sizes its files with these counts, and the live count above IS the horizontal
+    report's rows under the dimension conditions - which is what the snapshot of a horizontal report
+    holds. So the same conditions over the snapshot give the same numbers without re-aggregating.
+    A turned layout is left live: its snapshot already carries the saved measure conditions, which
+    the live upper-bound count does not, and the packing must not move.
+
+    Dimension conditions come from the definition AND the request: the dump narrows a shared,
+    all-divisions snapshot to its own division through col_filters (only dimension ones are sent).
+    """
+    if not req.use_snapshot or _is_turned(defn):
+        return None
+    try:
+        sql, _keys, cols = build_sql(defn, req.from_date, req.to_date,
+                                     saved_conds=defn.get("col_filters"))
+        if any(c not in cols for c in cols_in):
+            return None
+        snap = _snap.existing(cur, sql)
+    except Exception as e:  # noqa: BLE001 - no snapshot just means the live count, as before
+        logger.warning("[mis-values] snapshot lookup failed, counting live: %s", e)
+        return None
+    if not snap:
+        return None
+    conds = [f for f in _merged_conds(defn, req.col_filters)
+             if str(f.get("col") or "").strip().upper() in DIM_COLS]
+    guard.execute(cur, f"SELECT {sel}, COUNT(*) FROM {snap}{_col_where_sql(cols, conds)} "
+                       f"GROUP BY {order} ORDER BY {order}")
+    n = len(cols_in)
+    combos, counts = [], []
+    for r in cur.fetchall():
+        combos.append([base._fmt_str(v) for v in r[:n]])
+        counts.append(int(r[n] or 0))
     return {"columns": cols_in, "combos": combos, "counts": counts}
 
 
@@ -5628,6 +5668,7 @@ def _mis_run_body(req: RunReq, guard):
         defn = meta["definition"]
         sql, keys, cols = build_sql(defn, req.from_date, req.to_date,
                                     saved_conds=defn.get("col_filters"))
+        sql = _snapshot_or(cur, sql, req.use_snapshot, "mis-run")
         where = _col_where_sql(cols, _outer_conds(defn, req.col_filters))
 
         # EITHER TURN projects the column list by name so that "_ORD" can sort the result without
@@ -5722,6 +5763,23 @@ async def mis_run(req: RunReq, request: Request):
 MIS_EXPORT_TIMEOUT_S = int(os.getenv("MIS_EXPORT_TIMEOUT_S", "1800"))
 
 
+def _snapshot_or(cur, sql, use_snapshot, tag):
+    """`sql`, or a read of its stored snapshot when the caller asked for one and a fresh one exists.
+
+    The snapshot IS `sql`'s result (same text, hashed), so everything the caller wraps round it -
+    the header conditions, the order, the page, the CSV - is unchanged and so is the output.
+    Never builds: a build can outlast a request's limit. The Dump Scheduler builds via /snapshot.
+    """
+    if not use_snapshot:
+        return sql
+    try:
+        snap = _snap.existing(cur, sql)
+    except Exception as e:  # noqa: BLE001 - no snapshot just means the live query, as before
+        logger.warning("[%s] snapshot lookup failed, running live: %s", tag, e)
+        return sql
+    return f"SELECT * FROM {snap}" if snap else sql
+
+
 @router.post("/snapshot")
 def mis_snapshot(req: RunReq):
     """Build (or reuse) the stored snapshot of one report run - see routes/mis_snapshot.py.
@@ -5755,16 +5813,7 @@ def mis_export(req: RunReq):
     defn = meta["definition"]
     sql, keys, cols = build_sql(defn, req.from_date, req.to_date,
                                 saved_conds=defn.get("col_filters"))
-    if req.use_snapshot:
-        # The snapshot IS `sql`'s result (same text, hashed), so everything wrapped round it below -
-        # the header conditions, the order, the CSV - is unchanged and the file is identical.
-        try:
-            snap = _snap.existing(cur, sql)
-        except Exception as e:  # noqa: BLE001 - no snapshot just means the live query, as before
-            logger.warning("[mis-export] snapshot lookup failed, running live: %s", e)
-            snap = None
-        if snap:
-            sql = f"SELECT * FROM {snap}"
+    sql = _snapshot_or(cur, sql, req.use_snapshot, "mis-export")
     # Same conditions the grid is showing: an export that quietly dropped them would hand back
     # more rows than the page it was clicked from.
     where = _col_where_sql(cols, _outer_conds(defn, req.col_filters))

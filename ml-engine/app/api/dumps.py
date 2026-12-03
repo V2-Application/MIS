@@ -1918,13 +1918,53 @@ def snap_slice(snap, filters):
     return out
 
 
+def snap_scope(snap, colFilters, filters=None):
+    """(definition, col_filters) that read `filters`' slice of the snapshot, or None (run live).
+
+    snap["defn"] is the definition the snapshot was built from and snap["pre"] the conditions that
+    narrow it to this schedule - non-empty when several schedules on one report (ST-MJ-MRP KIDS /
+    LADIES / MENS / GM) share one all-divisions build and each keeps its own division.
+    """
+    sl = snap_slice(snap, filters)
+    if sl is None:
+        return None
+    return snap["defn"], list(colFilters or []) + list(snap.get("pre") or []) + sl
+
+
+def mis_dump_snapshot(job, base_defn, defn, filters, frm, to):
+    """The snapshot this dump reads, with the definition it was built from ("defn") and the
+    conditions that narrow it to this schedule ("pre"); None = the dump runs live.
+
+    A schedule's level picks (levelValues -> `filters`, e.g. DIV=KIDS) used to go INTO the
+    definition, so the four ST-MJ-MRP schedules at 08:20 each re-aggregated the same report for one
+    division. When every picked column is one of the report's own output columns and the saved
+    report does not filter it already, the snapshot is built from the SAVED definition instead -
+    one build, shared by every schedule on that report and dates - and each schedule cuts its
+    values out of it, the way the single-pass split has always cut its files out of one export.
+    """
+    from ..routes import mis_snapshot as S
+    if not S.ENABLED:
+        return None
+    if filters and defn is not base_defn:
+        gb = {js_str(c) for c in (base_defn.get("group_by") or [])}
+        saved = base_defn.get("filters") or {}
+        if all(k in gb and k not in saved for k in filters):
+            s = mis_snapshot(job, base_defn, frm, to)
+            pre = snap_slice(s, filters)
+            if pre is not None:
+                return {**s, "defn": base_defn, "pre": pre}
+    s = mis_snapshot(job, defn, frm, to)
+    return {**s, "defn": defn, "pre": []} if s else None
+
+
 def mis_write_file(job, *, defn, slug, frm, to, filters, colFilters, suffix, useTemplate, base, rowCap=0,
                    snap=None):
     """_misWriteFile: one output file (or, rowCap on CSV, as many _partN files as it takes)."""
-    sl = None if useTemplate else snap_slice(snap, filters)
-    if sl is not None:
-        body = {"definition": defn, "from_date": frm, "to_date": to,
-                "col_filters": list(colFilters or []) + sl, "use_snapshot": True}
+    sc = snap_scope(snap, colFilters, filters)
+    if sc is not None:
+        # Template too: it pours /run's rows, and /run reads the snapshot the same way /export does.
+        body = {"definition": sc[0], "from_date": frm, "to_date": to, "col_filters": sc[1],
+                "use_snapshot": True}
     else:
         body = {"definition": {**defn, "filters": {**(defn.get("filters") or {}), **(filters or {})}},
                 "from_date": frm, "to_date": to, "col_filters": colFilters or []}
@@ -2203,10 +2243,15 @@ def mis_slice_export(job, *, defn, slug, frm, to, colFilters, levels, base, expe
     return written
 
 
-def mis_pack_plan(defn, level, frm, to, colFilters, cap):
-    j = mis_post("/sf-mis-report/values", {"definition": defn, "columns": [level], "from_date": frm,
-                                           "to_date": to, "col_filters": colFilters or [],
-                                           "with_counts": True}).json()
+def mis_pack_plan(defn, level, frm, to, colFilters, cap, snap=None):
+    body = {"definition": defn, "columns": [level], "from_date": frm, "to_date": to,
+            "col_filters": colFilters or [], "with_counts": True}
+    if snap:
+        # Counted off the snapshot (the live count runs the whole report once more). Only the
+        # schedule's own narrowing goes along: the live count reads dimension conditions only.
+        body.update({"definition": snap["defn"], "col_filters": list(snap.get("pre") or []),
+                     "use_snapshot": True})
+    j = mis_post("/sf-mis-report/values", body).json()
     combos, counts = j.get("combos") or [], j.get("counts") or []
     packs, cur = [], None
     for i, row in enumerate(combos):
@@ -2248,9 +2293,9 @@ def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filter
     defn = ({**base_defn, "filters": {**(base_defn.get("filters") or {}), **filters}}
             if filters else base_defn)
     lv = [x for x in (levels or []) if truthy(x)]
-    # Build the report ONCE (CSV dumps; a template pours its rows through /run and the packed dump
-    # sizes its files from /values, both unchanged for now). None = the old live path throughout.
-    snap = mis_snapshot(job, defn, frm, to) if not use_template and not packRows else None
+    # Build the report ONCE - CSV, template and packed alike - and read every file of the dump out
+    # of it. None = the old live path throughout.
+    snap = mis_dump_snapshot(job, base_defn, defn, filters, frm, to)
     wf = dict(defn=defn, slug=slug, frm=frm, to=to, colFilters=colFilters, useTemplate=use_template, base=out_dir,
               snap=snap)
     if not lv:
@@ -2260,7 +2305,7 @@ def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filter
     elif packRows:
         cap = MIS_PACK_TEMPLATE_ROWS if use_template else MIS_PACK_CSV_ROWS
         level = lv[0]
-        packs = mis_pack_plan(defn, level, frm, to, colFilters, cap)
+        packs = mis_pack_plan(defn, level, frm, to, colFilters, cap, snap=snap)
         if not packs:
             job["errors"].append(f"{level}: no values in this range - nothing written")
         job["total"] = len(packs)
@@ -2278,7 +2323,7 @@ def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filter
                     "sheet holds on its own, so it was written as _part files")
             try:
                 n = mis_write_file(job, filters={level: pk["values"]}, suffix=mis_pack_suffix(level, pk["values"]),
-                                   rowCap=cap if oversize and not use_template else 0, **{**wf, "snap": None})
+                                   rowCap=cap if oversize and not use_template else 0, **wf)
                 job["files"] += 1 if n is True else (n or 0)
             except Exception as e:  # noqa: BLE001
                 job["errors"].append(_clip(f"{label}: {_err_msg(e)}"))
@@ -2288,9 +2333,11 @@ def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filter
             job["errors"].append(f"{' + '.join(lv)}: single-pass export off for this schedule - exported in "
                                  f"batches of {batch} value(s)")
         if not use_template and singlePass:
+            sc = snap_scope(snap, colFilters, {})
+            sdefn, scf = sc if sc is not None else (defn, colFilters)
             try:
-                n = mis_slice_export(job, defn=defn, slug=slug, frm=frm, to=to, colFilters=colFilters,
-                                     levels=lv, base=out_dir, snap=bool(snap))
+                n = mis_slice_export(job, defn=sdefn, slug=slug, frm=frm, to=to, colFilters=scf,
+                                     levels=lv, base=out_dir, snap=sc is not None)
                 job["files"] += n
                 sliced = True
                 if not n and not job.get("cancel"):
@@ -2319,16 +2366,16 @@ def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filter
                 idx = [i for g in part for i in g["idx"]]
                 label = f"{lv[0]} {b + 1}-{b + len(part)} of {len(gs)}"
                 job["current"] = label
-                sl = snap_slice(snap, {lv[0]: vals})
-                if sl is not None:
+                sc = snap_scope(snap, colFilters, {lv[0]: vals})
+                if sc is not None:
                     # From the snapshot: the batch is a condition on the stored result, no re-aggregation.
-                    bdefn, bcf = defn, list(colFilters or []) + sl
+                    bdefn, bcf = sc
                 else:
                     bdefn, bcf = {**defn, "filters": {**(defn.get("filters") or {}), lv[0]: vals}}, colFilters
                 try:
                     n = mis_slice_export(job, defn=bdefn, slug=slug, frm=frm, to=to, colFilters=bcf,
                                          levels=lv, base=out_dir, expect=[plan[i] for i in idx], keepTotal=True,
-                                         snap=sl is not None)
+                                         snap=sc is not None)
                     if job.get("cancel"):
                         break
                     job["files"] += n
