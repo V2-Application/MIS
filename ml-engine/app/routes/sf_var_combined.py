@@ -1515,7 +1515,10 @@ GRC_COLS = [f"GRC-{w}-{m}" for m in ("QTY", "VAL") for w in VP_GRC_WINS]
 # A SNAPSHOT, like the PO book: the table holds one RUN_DATE, reloaded whole. So it gets PO's
 # treatment - stamped on the report's LAST day only. Unlike PO it also ADDS its keys to the base
 # on that day; see the SIT branch of base_parts in _build_store for why.
-SIT_TBL = "V2RETAIL.BRONZE.YWM_SIT1_BCG_RFC"
+# 03-Dec-2026: source moved off BRONZE.YWM_SIT1_BCG_RFC to GOLD.HUB_INTRANSIT_HU_ART, one row per
+# HU x variant. FINAL_DEST = the store / hub the goods are going TO (replaces KUNNR), ARTICLE = the
+# 13-digit variant (TEXT, replaces MATNR), QTY / VALUE (VALUE = QTY x MAP) replace EA_VEMNG / KBETR.
+SIT_TBL = "V2RETAIL.GOLD.HUB_INTRANSIT_HU_ART"
 SIT_COLS = ["STORE-HUB-SIT-QTY", "STORE-HUB-SIT-VAL"]
 
 # STO PICKING PENDING - BRONZE.ZWM_PICKING_PEN_PRD_RFC_SF, one row per PLANT x STO delivery
@@ -2782,7 +2785,7 @@ class CombinedReq(BaseModel):
     # builds exactly the query it built before they existed.
     ref_grc: Optional[bool] = False
     ref_po: Optional[bool] = False
-    # Store-hub in-transit (SIT_COLS), the same opt-in bargain: one scan of YWM_SIT1_BCG_RFC.
+    # Store-hub in-transit (SIT_COLS), the same opt-in bargain: one scan of HUB_INTRANSIT_HU_ART.
     ref_sit: Optional[bool] = False
     # STO picking pending (STO_COLS), the same opt-in: one scan of ZWM_PICKING_PEN_PRD_RFC_SF.
     ref_sto: Optional[bool] = False
@@ -3348,11 +3351,11 @@ def _build_store(req, use_stored=False, ordered=True, with_ref=True):
     # here and ARTICLE_NUMBER a number in the facts it joins.
     sit_agg = None
     if want_sit:
-        sit_agg = (f"(SELECT '{d1}'::DATE ANCHOR_DT, TRIM(KUNNR) ST_CD, "
-                   f"TRY_TO_NUMBER(TRIM(MATNR)) ARTICLE_NUMBER, "
-                   f'ROUND(SUM(EA_VEMNG),4) AS "{SIT_COLS[0]}", '
-                   f'ROUND(SUM(KBETR),4) AS "{SIT_COLS[1]}" '
-                   f"FROM {SIT_TBL} WHERE TRY_TO_NUMBER(TRIM(MATNR)) IS NOT NULL "
+        sit_agg = (f"(SELECT '{d1}'::DATE ANCHOR_DT, UPPER(TRIM(FINAL_DEST)) ST_CD, "
+                   f"TRY_TO_NUMBER(TRIM(ARTICLE)) ARTICLE_NUMBER, "
+                   f'ROUND(SUM(QTY),4) AS "{SIT_COLS[0]}", '
+                   f'ROUND(SUM(VALUE),4) AS "{SIT_COLS[1]}" '
+                   f"FROM {SIT_TBL} WHERE TRY_TO_NUMBER(TRIM(ARTICLE)) IS NOT NULL "
                    f"GROUP BY 1,2,3)")
 
     # STO picking pending, SIT's last-day stamp - see STO_COLS. LTRIM before the number:

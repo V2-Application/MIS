@@ -321,7 +321,7 @@ const isArtCol = (c) => c.startsWith('A__');
 const isGrcCol = (c) => /^GRC-(TD|MTD|YTD)-(QTY|VAL)$/.test(c);
 const isPoCol = (c) => /^CM(\+\d+)?-DEL-PEND-PO-(QTY|VAL)$/.test(c);
 /* STORE-HUB-SIT-QTY/VAL - what is on the road TO this row's location now, from
-   BRONZE.YWM_SIT1_BCG_RFC (EA_VEMNG / KBETR keyed on KUNNR x MATNR). A live snapshot like the PO
+   GOLD.HUB_INTRANSIT_HU_ART (QTY / VALUE keyed on FINAL_DEST x ARTICLE). A live snapshot like the PO
    book, so it lands on the LAST day; with the button on it also adds its own rows there. */
 const isSitCol = (c) => /^STORE-HUB-SIT-(QTY|VAL)$/.test(c);
 /* STO_PEN_QTY - STO picking pending at the DC, from BRONZE.ZWM_PICKING_PEN_PRD_RFC_SF (PEN_QTY =
@@ -835,10 +835,10 @@ export default function SfVarKpiReport() {
         + 'is on the LAST day only, and it adds rows there for variants with no fact row.';
     }
     if (isSitCol(c)) {
-      return `STORE-HUB IN-TRANSIT ${c.endsWith('QTY') ? 'QTY' : 'VALUE'} — BRONZE.YWM_SIT1_BCG_RFC `
-        + `(${c.endsWith('QTY') ? 'EA_VEMNG' : 'KBETR, the line value'}): dispatched and not yet `
-        + 'received, keyed on the RECEIVING location (KUNNR) and variant (MATNR). On a store row it is '
-        + 'what is on the way to that store; on DW01 it is store / DC returns heading to the hub, '
+      return `STORE-HUB IN-TRANSIT ${c.endsWith('QTY') ? 'QTY' : 'VALUE'} — GOLD.HUB_INTRANSIT_HU_ART `
+        + `(${c.endsWith('QTY') ? 'QTY' : 'VALUE, qty x MAP'}): dispatched and not yet `
+        + 'received, keyed on the RECEIVING location (FINAL_DEST) and variant (ARTICLE). On a store row it is '
+        + 'what is on the way to that store; on a hub row (DW02, DM01 ...) it is what is heading to that hub, '
         + 'which is most of the total. A snapshot as at the last load, so on a multi-day range it '
         + 'is on the LAST day only, and it adds rows there for variants that only exist in transit.';
     }
@@ -1167,7 +1167,7 @@ export default function SfVarKpiReport() {
           </button>
           <button onClick={() => setWantSit(v => !v)} disabled={busy}
             title={'STORE-HUB IN-TRANSIT — SIT Qty and Val per receiving location and variant, '
-              + 'from BRONZE.YWM_SIT1_BCG_RFC as at its last load; on a multi-day range it lands on '
+              + 'from GOLD.HUB_INTRANSIT_HU_ART as at its last refresh; on a multi-day range it lands on '
               + 'the last day only, and adds rows there for variants only in transit. Off by default.'}
             className={`text-xs px-2.5 py-1.5 rounded-lg border transition disabled:opacity-50 ${wantSit ? 'bg-orange-600 text-white border-orange-600' : 'border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300'}`}>
             SIT

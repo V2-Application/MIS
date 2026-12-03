@@ -1830,8 +1830,8 @@ PV_GRC = list(base.GRC_COLS)
 PV_ST311 = list(base.ST311_COLS)
 PV_ART_DATES = list(base.GRC_DATE_COLS)
 PV_DATES = PV_ST311 + PV_ART_DATES
-# STORE-HUB-SIT-QTY / -VAL: in transit TO the row's location (KUNNR) per variant, off
-# BRONZE.YWM_SIT1_BCG_RFC - see base.SIT_COLS. A live snapshot like pending PO, so it blanks for
+# STORE-HUB-SIT-QTY / -VAL: in transit TO the row's location (FINAL_DEST) per variant, off
+# GOLD.HUB_INTRANSIT_HU_ART (FINAL_DEST x ARTICLE) - see base.SIT_COLS. A live snapshot like pending PO, so it blanks for
 # the same reason when grouped by DATE. Appended last so a saved report's column order holds.
 PV_SIT = list(base.SIT_COLS)
 # STO_PEN_QTY: STO picking pending at the picking DC (PLANT) per variant, off
@@ -1849,8 +1849,8 @@ PV_NOTE = ("PO / GRC (PO VARIANT) - the Variant Article page's KPIs off the PO V
            "311 receipt dates (stores only, 365 days to the To date; latest / earliest across the "
            "group); F / L_GRC_DATE are the product master's first / last goods-receipt date per "
            "article, earliest / latest across the row's articles; STORE-HUB-SIT-QTY / VAL are "
-           "what is in transit TO the row's location now (YWM_SIT1_BCG_RFC, EA_VEMNG / KBETR by "
-           "receiver KUNNR - on DW01 that is stores' returns to the hub); STO_PEN_QTY is STO "
+           "what is in transit TO the row's location now (HUB_INTRANSIT_HU_ART, QTY / VALUE by "
+           "FINAL_DEST - on a hub row that is stores' returns to the hub); STO_PEN_QTY is STO "
            "picking still pending at the picking DC (ZWM_PICKING_PEN_PRD_RFC_SF PEN_QTY by PLANT x "
            "variant - store rows blank); ST_STO_PEN_QTY is the same pending keyed on the RECEIVING "
            "store (STORE x variant) - never add the two, each is the whole book. Not affected by the Windows picker. Grouped by DATE, GRC goes per day and "
@@ -4223,10 +4223,11 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
                 if want_vsit:
                     # The snapshot as loaded - it has no day to anchor on, like pending PO.
                     parts_v.append(v_part(
-                        f"(SELECT KUNNR ST_CD, TRY_TO_NUMBER(TRIM(MATNR)) ARTICLE_NUMBER, "
-                        f"EA_VEMNG, KBETR FROM {base.SIT_TBL} "
-                        f"WHERE TRY_TO_NUMBER(TRIM(MATNR)) IS NOT NULL)",
-                        {"SIT_Q": "x.EA_VEMNG", "SIT_V": "x.KBETR"}))
+                        f"(SELECT UPPER(TRIM(FINAL_DEST)) ST_CD, "
+                        f"TRY_TO_NUMBER(TRIM(ARTICLE)) ARTICLE_NUMBER, "
+                        f"QTY SIT_QTY, VALUE SIT_VAL FROM {base.SIT_TBL} "
+                        f"WHERE TRY_TO_NUMBER(TRIM(ARTICLE)) IS NOT NULL)",
+                        {"SIT_Q": "x.SIT_QTY", "SIT_V": "x.SIT_VAL"}))
                 if base.STO_COLS[0] in want_vsto:
                     # Same snapshot treatment. LTRIM first: MATERIAL is 40 digits, past NUMBER(38).
                     parts_v.append(v_part(
