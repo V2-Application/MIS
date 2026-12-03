@@ -89,7 +89,75 @@ function word(w) {
 }
 
 /** Convert any Devanagari in `text` to Roman Hinglish; anything already in Roman passes through. */
+/* ── Store codes (03-Dec-2026) ── "HB05 ki kal kya sale hai" came out as "echbi 05 …" or "ech bi jiro
+   phaiv …", which the assistant cannot match to a store. Spoken letter names and numbers are put back
+   together into the code. Real codes (SLV_MIS_STORE_MASTER, 632 stores): two letters starting D / H / R
+   plus two digits (HB05, DL12, RW03), or U plus three digits (U100). Only those shapes are joined, so
+   ordinary words ("के 100", "is 10") are left alone. */
+const LETTER_NAMES = {
+  'ए': 'A', 'बी': 'B', 'सी': 'C', 'डी': 'D', 'ई': 'E', 'एफ': 'F', 'एफ़': 'F', 'जी': 'G', 'एच': 'H', 'आई': 'I',
+  'जे': 'J', 'के': 'K', 'एल': 'L', 'एम': 'M', 'एन': 'N', 'ओ': 'O', 'पी': 'P', 'क्यू': 'Q', 'आर': 'R', 'एस': 'S',
+  'टी': 'T', 'यू': 'U', 'वी': 'V', 'डब्ल्यू': 'W', 'डबल्यू': 'W', 'एक्स': 'X', 'वाई': 'Y', 'जेड': 'Z', 'ज़ेड': 'Z',
+};
+const NUMBER_WORDS = {
+  'जीरो': '0', 'ज़ीरो': '0', 'वन': '1', 'टू': '2', 'थ्री': '3', 'फोर': '4', 'फ़ोर': '4', 'फाइव': '5', 'फ़ाइव': '5',
+  'सिक्स': '6', 'सेवन': '7', 'एट': '8', 'एइट': '8', 'नाइन': '9',
+  zero: '0', oh: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9',
+};
+const LETTER_KEYS = Object.keys(LETTER_NAMES).sort((a, b) => b.length - a.length);
+// A word made only of letter names ("एचबी" -> H,B; "hb" -> H,B), else null.
+function lettersOf(w) {
+  // English: single letters ("h b") or a capitalised pair ("HB"); a lower-case pair is a word ("do", "he", "ho").
+  if (/^[a-z]$/i.test(w) || /^[A-Z]{2}$/.test(w)) return w.toUpperCase().split('');
+  const out = [];
+  let rest = w;
+  while (rest) {
+    const k = LETTER_KEYS.find((key) => rest.startsWith(key));
+    if (!k) return null;
+    out.push(LETTER_NAMES[k]);
+    rest = rest.slice(k.length);
+  }
+  return out.length ? out : null;
+}
+function digitsOf(w) {
+  const d = w.replace(/[०-९]/g, (c) => String(DIGITS.indexOf(c)));
+  if (/^\d{1,3}$/.test(d)) return d;
+  return NUMBER_WORDS[w.toLowerCase()] ?? null;
+}
+const codeShape = (letters, digits) => {
+  const l = letters.join('');
+  if (l.length === 2 && /^[DHR]/.test(l) && digits.length >= 1 && digits.length <= 2) return l + digits.padStart(2, '0');
+  if (l === 'U' && digits.length === 3) return l + digits;
+  return null;
+};
+/** Join spoken store codes back together: "एचबी जीरो फाइव" / "h b 0 5" / "HB 5" -> "HB05". */
+export function joinStoreCodes(text) {
+  const toks = String(text || '').split(/\s+/).filter(Boolean);
+  const out = [];
+  for (let i = 0; i < toks.length;) {
+    // letters: one or two tokens, two letters at most
+    let letters = []; let j = i;
+    while (j < toks.length && letters.length < 2) {
+      const l = lettersOf(toks[j]);
+      if (!l || letters.length + l.length > 2) break;
+      letters = letters.concat(l); j += 1;
+    }
+    let digits = ''; let k = j;
+    while (k < toks.length && digits.length < 3) {
+      const d = digitsOf(toks[k]);
+      if (d == null || digits.length + d.length > 3) break;
+      digits += d; k += 1;
+    }
+    // also "hb05" / "HB5" written as one word
+    const one = !letters.length && /^([a-z]{1,2})(\d{1,3})$/i.exec(toks[i]);
+    const code = one ? codeShape(one[1].toUpperCase().split(''), one[2]) : (letters.length && digits ? codeShape(letters, digits) : null);
+    if (code) { out.push(code); i = one ? i + 1 : k; } else { out.push(toks[i]); i += 1; }
+  }
+  return out.join(' ');
+}
+
 export function toHinglish(text) {
-  if (!/[ऀ-ॿ]/.test(text || '')) return text || '';
-  return String(text).replace(/[ऀ-ॿ]+/g, (w) => word(w)).replace('।', '.');
+  const joined = joinStoreCodes(text);
+  if (!/[ऀ-ॿ]/.test(joined)) return joined;
+  return joined.replace(/[ऀ-ॿ]+/g, (w) => word(w)).replace('।', '.');
 }
