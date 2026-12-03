@@ -202,10 +202,15 @@ def login_key():
     return JSONResponse(login_crypto.issue(), headers={"Cache-Control": "no-store"})
 
 
-def _require_encrypted() -> bool:
-    """LOGIN_REQUIRE_ENCRYPTED=1 refuses a plain-text password. Off by default so a client that
-    still sends one (an old cached page, the PST service) keeps working; its sign-ins are audited."""
-    return (os.getenv("LOGIN_REQUIRE_ENCRYPTED") or "").strip() == "1"
+def _require_encrypted(username) -> bool:
+    """A plain-text password is REFUSED (owner, 03-Dec-2026: LOGIN_REQUIRE_ENCRYPTED=1 - no plain-text
+    sign-in was seen in the audit log once the encrypted page went live). LOGIN_REQUIRE_ENCRYPTED=0
+    turns it off. LOGIN_PLAINTEXT_USERS (comma-separated, default "pst-proxy") still may: the PST
+    service is a program signing in server to server, not a browser that can encrypt."""
+    if (os.getenv("LOGIN_REQUIRE_ENCRYPTED") or "1").strip() == "0":
+        return False
+    allowed = {u.strip().lower() for u in (os.getenv("LOGIN_PLAINTEXT_USERS") or "pst-proxy").split(",") if u.strip()}
+    return str(username or "").strip().lower() not in allowed
 
 
 @router.post("/login")
@@ -224,7 +229,9 @@ def login(request: Request, body: Any = Body(None)):
             raise ApiError(400, "Username and password are required")
     elif password is not None:
         plain = True
-        if _require_encrypted():
+        if _require_encrypted(username):
+            audit(username=str(username or "")[:50], action="LOGIN", ip=ip, status="blocked",
+                  details="plain-text password refused (LOGIN_REQUIRE_ENCRYPTED)")
             raise ApiError(400, {"error": "Please reload the page and sign in again.", "code": "LOGIN_ENCRYPTION_REQUIRED"})
     if not username or not password:
         raise ApiError(400, "Username and password are required")

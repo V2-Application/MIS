@@ -1,18 +1,22 @@
-fastapi==0.109.0
-uvicorn[standard]==0.27.0
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
 pandas==2.1.4
 numpy==1.26.3
 python-dotenv==1.2.4
 openpyxl==3.1.5
 xlsxwriter==3.3.1
-snowflake-connector-python==3.7.1
-pyarrow==14.0.2
+snowflake-connector-python==4.7.3
+pyarrow==23.0.1
 pyxlsb==1.0.10
 # Snowflake key-pair auth (app/sf_auth.py). Already pulled in transitively by
 # snowflake-connector-python, but pinned explicitly so a resolver change cannot
 # drop it and take every scheduled job down at login.
-cryptography==42.0.8
-python-multipart==0.0.9
+cryptography==51.0.0
+python-multipart==0.0.34
 anthropic==2.16.0
 croniter==2.0.7
 bcrypt==4.2.1
+# Pinned with the upgrade of 03-Dec-2026 (security review: Starlette / multipart / connector CVEs).
+# filelock stays < 4 (snowflake-connector caps it); its CVEs concern local lock files only.
+pyOpenSSL==26.5.1
+PyJWT==2.15.1

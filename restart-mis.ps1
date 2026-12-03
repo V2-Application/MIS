@@ -54,6 +54,23 @@ foreach ($i in 1..30) {
     Start-Sleep -Seconds 1
 }
 
+# Python packages: install requirements.txt into the live venv when it changed (same stamp as the deploy
+# workflow). Done HERE, with the app stopped, because Windows locks a running app's package files.
+$req   = Join-Path $ROOT 'ml-engine\requirements.txt'
+$py    = Join-Path $ROOT 'ml-engine\venv\Scripts\python.exe'
+$stamp = Join-Path $ROOT 'ml-engine\venv\.requirements.sha256'
+$reqHash = (Get-FileHash $req -Algorithm SHA256).Hash
+if (-not (Test-Path $stamp) -or (Get-Content $stamp -Raw).Trim() -ne $reqHash) {
+    Write-Host "`n[1b] requirements.txt changed - installing Python packages..." -ForegroundColor Cyan
+    & $py -m pip install --disable-pip-version-check -q -r $req
+    if ($LASTEXITCODE -eq 0) {
+        Set-Content -Path $stamp -Value $reqHash -Encoding ascii
+        Write-Host "  packages installed"
+    } else {
+        Write-Host "  !! pip install FAILED - see above. The app will start on whatever is installed." -ForegroundColor Red
+    }
+}
+
 if (-not $NoBuild) {
     Write-Host "`n[2/3] Building frontend..." -ForegroundColor Cyan
     Push-Location (Join-Path $ROOT 'frontend')

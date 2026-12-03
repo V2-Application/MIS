@@ -12,6 +12,9 @@ security testers also flag a readable `"password"` field even under HTTPS.
 - Each nonce works ONCE and for NONCE_TTL_S, so a captured request cannot be replayed.
 - The private key never leaves this process; nothing is written to disk.
 
+A plain-text `password` is refused (LOGIN_REQUIRE_ENCRYPTED, on by default since 03-Dec-2026), except
+for the service logins in LOGIN_PLAINTEXT_USERS (default "pst-proxy") - see auth._require_encrypted.
+
 This protects against someone READING the traffic. Against someone who can CHANGE it on plain HTTP
 (they could change the page's JavaScript too), only HTTPS helps.
 """

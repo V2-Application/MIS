@@ -138,5 +138,31 @@ class LoginPasswordEncryption(unittest.TestCase):
             lc.open_password(self.seal(k, "x", nonce="made-up"), k["kid"])
 
 
+class PlainTextLoginRefused(unittest.TestCase):
+    def setUp(self):
+        self._env = {k: os.environ.pop(k, None) for k in ("LOGIN_REQUIRE_ENCRYPTED", "LOGIN_PLAINTEXT_USERS")}
+
+    def tearDown(self):
+        for k, v in self._env.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+    def test_default_refuses_people_but_not_the_pst_service(self):
+        from app.api.auth import _require_encrypted
+        self.assertTrue(_require_encrypted("v12345"))
+        self.assertTrue(_require_encrypted("admin"))
+        self.assertFalse(_require_encrypted("PST-Proxy "))
+
+    def test_switches(self):
+        from app.api.auth import _require_encrypted
+        os.environ["LOGIN_REQUIRE_ENCRYPTED"] = "0"
+        self.assertFalse(_require_encrypted("admin"))
+        os.environ["LOGIN_REQUIRE_ENCRYPTED"] = "1"
+        os.environ["LOGIN_PLAINTEXT_USERS"] = "svc-a, svc-b"
+        self.assertFalse(_require_encrypted("svc-b"))
+        self.assertTrue(_require_encrypted("pst-proxy"))
+
+
 if __name__ == "__main__":
     unittest.main()
