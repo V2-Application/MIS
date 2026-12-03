@@ -190,7 +190,10 @@ export default function MobileAsk() {
   }, []);
   const {
     voiceOk, listening, lang, setLang, relang, voiceMsg, setVoiceMsg, start, finish, cancel, stopVoice, releaseMic,
-  } = useAskVoice({ text, setText, onDone, onSpeech, continuous: true, keepStream: false });
+  } = useAskVoice({ text, setText, onDone, onSpeech });
+  // continuous / keepStream stay OFF (03-Dec-2026): turning them on stopped voice working on real phones -
+  // restarting the recogniser outside a tap is refused on iPhone Safari and some Android builds. This is the
+  // recogniser set-up that worked; it ends by itself after a pause, which is what hands-free wants anyway.
   finishRef.current = finish;
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {

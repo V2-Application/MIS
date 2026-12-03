@@ -133,6 +133,10 @@ const VOICE_ERR = {
    (getUserMedia) and holds it until releaseMic(): an active capture keeps a one-time grant alive, so
    later sessions start instantly with no prompt. Released on unmount.
 
+   NOTE: continuous and keepStream:false are OPT-IN and UNPROVEN on real phones - turned on for /m on
+   03-Dec-2026 they stopped voice working there, so /m runs with both off. Test on a real iPhone and
+   Android before turning them on anywhere.
+
    VOICE CHAT (03-Dec-2026, mobile Ask - "bol kuch raha, likh kuch aur raha"):
    - continuous: true keeps listening through pauses until finish() / cancel(); a recogniser that ends on
      its own (Android stops after a short silence) is restarted with what was heard kept, so a sentence is
@@ -280,7 +284,8 @@ export function useAskVoice({ text, setText, onDone, onSpeech, continuous = fals
       failed = true;
       s.done = true;
       setListening(false);
-      setVoiceMsg({ kind: 'error', text: VOICE_ERR[ev.error] || `Voice input failed (${ev.error}). Type the question instead.` });
+      // The code goes on the end so a user can report exactly what the browser said.
+      setVoiceMsg({ kind: 'error', text: VOICE_ERR[ev.error] ? `${VOICE_ERR[ev.error]} (${ev.error})` : `Voice input failed (${ev.error}). Type the question instead.` });
     };
     rec.onend = () => {
       if (!live()) return;
