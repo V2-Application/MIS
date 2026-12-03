@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
-import { useLocation } from 'react-router-dom';
-import { Menu } from 'lucide-react';
+import { Link, useLocation } from 'react-router-dom';
+import { Menu, Sparkles } from 'lucide-react';
 import { useAuth } from '../contexts/useAuth';
 import { accessiblePages } from '../lib/navPages';
 import V2Mark from './brand/V2Mark';
@@ -26,8 +26,9 @@ function usePageTitle() {
 }
 
 export default function Header({ onMenuClick }) {
-  const { user } = useAuth();
+  const { user, hasPermission } = useAuth();
   const page = usePageTitle();
+  const canAsk = !!hasPermission?.('sfwg_mis_ceo:view');
 
   return (
     <header className='ck-header sticky top-0 z-10 flex h-12 min-w-0 items-center gap-2 sm:gap-3 px-3 md:px-5 transition-colors'>
@@ -60,6 +61,12 @@ export default function Header({ onMenuClick }) {
           <span className='ck-user hidden xl:block truncate max-w-[200px] mr-1.5'>
             {user.full_name || user.username}
           </span>
+        )}
+        {/* Phones: one tap to Ask, the app built for this screen size (/m). */}
+        {canAsk && (
+          <Link to='/m' className='ck-ibtn md:hidden' aria-label='Open Ask (mobile app)' title='Ask'>
+            <Sparkles size={17} strokeWidth={1.75} className='text-brand' />
+          </Link>
         )}
         <ShellSoundToggle />
         <PerfToggle />

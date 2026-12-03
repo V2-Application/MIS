@@ -32,14 +32,15 @@ export const updateCcAction = (id, body) => api.post(`/saleplan/ceo/actions/${id
 // The Ask assistant. Answers can take a while (several data lookups), so the timeouts are generous.
 export const getCcChatStatus = (check = false) => api.get('/saleplan/ceo/chat/status', { params: check ? { check: 1 } : {}, timeout: 60000 }).then((r) => r.data);
 export const exportCcChatVisuals = (body) => api.post('/saleplan/ceo/chat/visuals-excel', body, { responseType: 'blob', timeout: 300000 }).then((r) => r.data);
-export const askCc = (body) => api.post('/saleplan/ceo/chat', body, { timeout: 600000 }).then((r) => r.data);
-export const askCcWithWorkbook = (file, message, convId, context) => {
+// cfg: optional axios config, e.g. { signal } so a caller can stop waiting (the server finishes on its own).
+export const askCc = (body, cfg = {}) => api.post('/saleplan/ceo/chat', body, { timeout: 600000, ...cfg }).then((r) => r.data);
+export const askCcWithWorkbook = (file, message, convId, context, cfg = {}) => {
   const fd = new FormData();
   fd.append('file', file);
   fd.append('message', message || '');
   if (convId) fd.append('conv_id', convId);
   fd.append('context', JSON.stringify(context || {}));
-  return api.post('/saleplan/ceo/chat/template', fd, { timeout: 900000 }).then((r) => r.data);
+  return api.post('/saleplan/ceo/chat/template', fd, { timeout: 900000, ...cfg }).then((r) => r.data);
 };
 export const downloadCcChatFile = (id) => api.get(`/saleplan/ceo/chat/file/${id}`, { responseType: 'blob', timeout: 120000 }).then((r) => r.data);
 export const resetCcChat = (convId) => api.post('/saleplan/ceo/chat/reset', { conv_id: convId }).then((r) => r.data);

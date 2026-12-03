@@ -52,3 +52,11 @@ const tree = (
 ReactDOM.createRoot(document.getElementById('root')).render(
   strict ? <React.StrictMode>{tree}</React.StrictMode> : tree
 );
+
+/* Service worker for the installable Ask app (public/sw.js). Production builds only: the dev server
+   serves unhashed modules with no-store, and a worker caching those would pin a stale app. */
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => { /* the app works without it */ });
+  });
+}

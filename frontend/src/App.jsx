@@ -48,6 +48,8 @@ const MisFestSplit = lazy(() => import('./pages/MisFestSplit'));
 const SfAllocGapReport = lazy(() => import('./pages/SfAllocGapReport'));
 const SfStMjGap = lazy(() => import('./pages/SfStMjGap'));
 import ResetPassword from './pages/ResetPassword';
+// Ask - the mobile / PWA app (/m). Its own full-screen layout, outside the desktop shell.
+const MobileAsk = lazy(() => import('./pages/MobileAsk'));
 
 /** Shown while a route chunk is in flight: the V2 bag mark with a soft shimmer and
  *  "Opening page…" (static when motion is off). PageLoader carries role="status" itself. */
@@ -371,6 +373,16 @@ export default function App() {
         <Route path='/login'          element={<Login />} />
         <Route path='/unauthorized'   element={<Unauthorized />} />
         <Route path='/reset-password' element={<ResetPassword />} />
+        {/* ASK, the mobile app - the PWA's start_url (public/manifest.webmanifest). Outside AppLayout:
+            no sidebar or header, the whole phone screen is the conversation. Same permission as the
+            Command Center page whose assistant it is. */}
+        <Route path='/m' element={
+          <ErrorBoundary label="Ask" resetKey="/m">
+            <Suspense fallback={<RouteFallback />}>
+              <ProtectedRoute perm='sfwg_mis_ceo:view'><MobileAsk /></ProtectedRoute>
+            </Suspense>
+          </ErrorBoundary>
+        } />
         {/* SHELL boundary. AppLayout renders the sidebar, the header and the nav tree,
             and a throw in any of them used to unmount the ENTIRE app to a blank page on
             every route - one nav leaf missing an `icon` was enough. This catches that and

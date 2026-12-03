@@ -62,10 +62,13 @@ function ChartTip({ active, payload }) {
   );
 }
 
-function TableBlock({ v }) {
+function TableBlock({ v, compact }) {
   const rows = v.rows || [];
   const top = rows.filter((r) => typeof r.saleV === 'number').slice(0, 12)
-    .map((r) => ({ ...r, short: String(r.label || '').length > 26 ? `${String(r.label).slice(0, 25)}…` : r.label }));
+    .map((r) => {
+      const n = compact ? 16 : 26;   // phone: a narrower label axis leaves the bars room
+      return { ...r, short: String(r.label || '').length > n ? `${String(r.label).slice(0, n - 1)}…` : r.label };
+    });
   const fields = (v.fields || []).filter((f) => rows.some((r) => r[f] !== undefined && r[f] !== null));
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900">
@@ -77,7 +80,7 @@ function TableBlock({ v }) {
             <BarChart data={top} layout="vertical" margin={{ top: 4, right: 16, bottom: 4, left: 4 }}>
               <CartesianGrid horizontal={false} stroke="currentColor" strokeOpacity={0.15} />
               <XAxis type="number" tickFormatter={(x) => inr(x)} tick={{ fontSize: 10, fill: 'currentColor' }} axisLine={false} tickLine={false} />
-              <YAxis type="category" dataKey="short" width={150} tick={{ fontSize: 10.5, fill: 'currentColor' }} axisLine={false} tickLine={false} />
+              <YAxis type="category" dataKey="short" width={compact ? 96 : 150} tick={{ fontSize: 10.5, fill: 'currentColor' }} axisLine={false} tickLine={false} />
               <Tooltip content={<ChartTip />} cursor={{ fill: 'currentColor', fillOpacity: 0.06 }} />
               <Bar dataKey="saleV" fill="#2563eb" radius={[0, 4, 4, 0]} barSize={12} isAnimationActive={false} />
             </BarChart>
@@ -163,7 +166,7 @@ async function capture(node) {
   }
 }
 
-function CcAnswerDashboard({ visuals, question, asOf, children }) {
+function CcAnswerDashboard({ visuals, question, asOf, children, compact = false }) {
   const ref = useRef(null);
   const [busy, setBusy] = useState(null);
   const [err, setErr] = useState(null);
@@ -207,8 +210,8 @@ function CcAnswerDashboard({ visuals, question, asOf, children }) {
               : v.kind === 'grid'
                 ? <GridBlock key={i} v={v} />
                 : v.kind === 'article'
-                  ? <React.Fragment key={i}><Kpis v={v} /><TableBlock v={{ ...v, title: 'Best stores' }} /></React.Fragment>
-                  : <TableBlock key={i} v={v} />))}
+                  ? <React.Fragment key={i}><Kpis v={v} /><TableBlock v={{ ...v, title: 'Best stores' }} compact={compact} /></React.Fragment>
+                  : <TableBlock key={i} v={v} compact={compact} />))}
             <div className="text-[10.5px] text-slate-400">
               {visuals.every((v) => v.kind === 'grid')
                 ? 'Live MIS data from Snowflake · figures exactly as the query returned them'

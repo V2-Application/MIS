@@ -788,7 +788,11 @@ table, .tabular-nums, input[type='number'] {
    floating in 16px-sized boxes.
    ══════════════════════════════════════════════════════════════════════ */
 html { font-size: 13px; }
-body, body *:not(svg):not(svg *) {
+/* EXCEPT the mobile Ask app (.ma-root, pages/MobileAsk.jsx, 03-Dec-2026). 8pt is ~10.7px - dense
+   on a desktop grid, below readable on a phone, and iOS Safari zooms the whole page when a text
+   field under 16px is focused. That app sets its own phone type scale (pages/mobileAsk.css) and
+   puts the rem base back to 16px while it is open. */
+body, body *:not(svg):not(svg *):not(.ma-root, .ma-root *) {
   font-family: Calibri, Carlito, 'Segoe UI', sans-serif !important;
   font-size: 8pt !important;
 }

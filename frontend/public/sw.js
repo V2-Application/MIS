@@ -1,0 +1,69 @@
+/* V2 Ask - service worker. Registered by src/main.jsx in PRODUCTION BUILDS ONLY (the dev server
+   serves unhashed modules with no-store; caching them would pin developers to stale code).
+
+   What it does, and deliberately no more:
+   - /api and /health are NEVER touched: every answer, login and refresh goes to the network.
+   - Page loads (navigations): network first, so a deploy is picked up on the next open; the last
+     good index.html is the fallback, so the installed app still opens offline and shows its
+     "You are offline" state with the saved conversation instead of the browser's error page.
+   - /assets/* (hashed, immutable): cache first.
+   - Other same-origin static files (icons, fonts, manifest): stale-while-revalidate.
+   Bump VERSION to drop every old cache on the next activation. */
+const VERSION = 'v1';
+const SHELL = `ask-shell-${VERSION}`;
+const ASSETS = `ask-assets-${VERSION}`;
+const ASSET_MAX = 80;   // hashed names change every deploy: keep the newest, drop the rest
+const PRECACHE = ['/m', '/manifest.webmanifest', '/pwa/icon-192.png', '/pwa/icon-512.png', '/favicon.svg'];
+
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(PRECACHE)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', (e) => {
+  e.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== SHELL && k !== ASSETS).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api') || url.pathname.startsWith('/health')) return;
+
+  if (req.mode === 'navigate') {
+    e.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res.ok) { const copy = res.clone(); caches.open(SHELL).then((c) => c.put('/m', copy)); }
+          return res;
+        })
+        .catch(() => caches.match('/m').then((r) => r || Response.error())),
+    );
+    return;
+  }
+
+  if (url.pathname.startsWith('/assets/')) {
+    e.respondWith(
+      caches.match(req).then((hit) => hit || fetch(req).then((res) => {
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(ASSETS).then((c) => c.put(req, copy).then(() => c.keys())
+            .then((keys) => Promise.all(keys.slice(0, Math.max(0, keys.length - ASSET_MAX)).map((k) => c.delete(k)))));
+        }
+        return res;
+      })),
+    );
+    return;
+  }
+
+  e.respondWith(
+    caches.open(SHELL).then((c) => c.match(req).then((hit) => {
+      const net = fetch(req).then((res) => { if (res.ok) c.put(req, res.clone()); return res; }).catch(() => hit);
+      return hit || net;
+    })),
+  );
+});
