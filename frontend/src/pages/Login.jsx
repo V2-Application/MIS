@@ -66,7 +66,9 @@ export default function Login() {
         navigate(from, { replace: true });
       }
     } catch (err) {
-      const msg = err.response?.data?.error || 'Login failed. Please try again.';
+      // err.response: the server's answer; otherwise a message from encrypting the password (loginCrypto.js).
+      const msg = err.response?.data?.error || (!err.response && !err.request && err.message)
+        || 'Login failed. Please try again.';
       setError(msg);
     } finally {
       setLoading(false);

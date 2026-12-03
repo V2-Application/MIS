@@ -98,5 +98,45 @@ class DumpFolders(unittest.TestCase):
         self.assertFalse(self.ok(r"D:\dumps\..\secrets"))                          # .. folded away first
 
 
+class LoginPasswordEncryption(unittest.TestCase):
+    """app/api/login_crypto.py: the password arrives RSA-OAEP-SHA256 encrypted with a one-time nonce."""
+
+    def seal(self, issued, password, nonce=None):
+        import base64
+        import json
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+        pub = serialization.load_der_public_key(base64.b64decode(issued["key"]))
+        ct = pub.encrypt(json.dumps({"p": password, "n": nonce or issued["nonce"]}).encode(),
+                         padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
+        return base64.b64encode(ct).decode()
+
+    def test_round_trip_and_single_use(self):
+        from app.api import login_crypto as lc
+        k = lc.issue()
+        blob = self.seal(k, "Pässw0rd ✓")
+        self.assertEqual(lc.open_password(blob, k["kid"]), "Pässw0rd ✓")
+        with self.assertRaises(lc.LoginCryptoError) as cm:          # the same request again: a replay
+            lc.open_password(blob, k["kid"])
+        self.assertEqual(cm.exception.code, "stale")
+
+    def test_old_key_and_garbage(self):
+        from app.api import login_crypto as lc
+        k = lc.issue()
+        with self.assertRaises(lc.LoginCryptoError) as cm:
+            lc.open_password(self.seal(k, "x"), "not-this-process")
+        self.assertEqual(cm.exception.code, "stale")
+        for junk in ("", "AAAA", "!!not base64!!", None):
+            with self.assertRaises(lc.LoginCryptoError) as cm:
+                lc.open_password(junk, k["kid"])
+            self.assertEqual(cm.exception.code, "bad")
+
+    def test_unknown_nonce_refused(self):
+        from app.api import login_crypto as lc
+        k = lc.issue()
+        with self.assertRaises(lc.LoginCryptoError):
+            lc.open_password(self.seal(k, "x", nonce="made-up"), k["kid"])
+
+
 if __name__ == "__main__":
     unittest.main()

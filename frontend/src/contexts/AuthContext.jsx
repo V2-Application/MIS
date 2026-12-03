@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { AuthContext } from './useAuth';
 import axios from 'axios';
 import { CLIENT_MODE, setApiToken, setRefreshHandler } from '../services/api';
+import { sealPassword } from '../services/loginCrypto';
 // permGate answers "may this user press this button, on this page" from plain
 // JSX, without a hook. It needs both halves of the answer — what the user
 // holds and what the catalogue defines — pushed in whenever the session changes.
@@ -194,7 +195,16 @@ export function AuthProvider({ children }) {
 
   // ── Login ─────────────────────────────────────────────────
   const login = useCallback(async (username, password) => {
-    const res = await authApi.post('/login', { username, password });
+    // The password goes encrypted (services/loginCrypto.js). A one-time key that went stale (the
+    // server restarted, or the nonce was used) is fetched again once.
+    const send = async () => authApi.post('/login', { username, ...(await sealPassword(authApi, password)) });
+    let res;
+    try {
+      res = await send();
+    } catch (err) {
+      if (err?.response?.data?.code !== 'LOGIN_KEY_STALE') throw err;
+      res = await send();
+    }
     // No broadcast: other tabs are on /login too and will fetch their own
     // session from the refresh cookie.
     applySession(res.data, { broadcast: false });

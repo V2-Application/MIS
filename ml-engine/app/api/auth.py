@@ -25,6 +25,7 @@ from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import JSONResponse
 
 from . import authstore as db
+from . import login_crypto
 from .authstore import T, audit
 from .common import parallel
 from .env import JWT_SECRET
@@ -195,11 +196,36 @@ def _ms_until(ts) -> float:
 
 
 # ── POST /login ──────────────────────────────────────────────────────────────
+@router.get("/login-key")
+def login_key():
+    """The public key and a one-time nonce the sign-in page encrypts the password with (login_crypto.py)."""
+    return JSONResponse(login_crypto.issue(), headers={"Cache-Control": "no-store"})
+
+
+def _require_encrypted() -> bool:
+    """LOGIN_REQUIRE_ENCRYPTED=1 refuses a plain-text password. Off by default so a client that
+    still sends one (an old cached page, the PST service) keeps working; its sign-ins are audited."""
+    return (os.getenv("LOGIN_REQUIRE_ENCRYPTED") or "").strip() == "1"
+
+
 @router.post("/login")
 def login(request: Request, body: Any = Body(None)):
     b = _body(body)
     username, password = b.get("username"), b.get("password")
     ip, ua = client_ip(request), _session_ua(request)
+    plain = False
+    if b.get("password_enc") is not None:
+        try:
+            password = login_crypto.open_password(b.get("password_enc"), b.get("kid"))
+        except login_crypto.LoginCryptoError as e:
+            if e.code == "stale":
+                raise ApiError(400, {"error": "The sign-in page was out of date - please try again.",
+                                     "code": "LOGIN_KEY_STALE"})
+            raise ApiError(400, "Username and password are required")
+    elif password is not None:
+        plain = True
+        if _require_encrypted():
+            raise ApiError(400, {"error": "Please reload the page and sign in again.", "code": "LOGIN_ENCRYPTION_REQUIRED"})
     if not username or not password:
         raise ApiError(400, "Username and password are required")
     if not isinstance(username, str) or not isinstance(password, str):
@@ -238,7 +264,8 @@ def login(request: Request, body: Any = Body(None)):
                          {"id": user["id"], "ip": ip[:45] if ip else None}),
         lambda: load_access(user["id"]))
     token, refresh = issue_tokens(user, access["permissions"], ip, ua, access["roles"])
-    audit(user_id=user["id"], username=user["username"], action="LOGIN", ip=ip, status="success")
+    audit(user_id=user["id"], username=user["username"], action="LOGIN", ip=ip, status="success",
+          details="plain-text password (not encrypted)" if plain else None)
 
     resp = JsJSONResponse({"access_token": token,
                            "user": _user_out(user, user["must_change_password"], access["permissions"], access["roles"]),
