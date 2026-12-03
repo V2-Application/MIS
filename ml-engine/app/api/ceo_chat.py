@@ -1038,7 +1038,17 @@ def context_note(ctx):
         where = (f"The user is on the MIS page \"{js_str(or_(ctx.get('page'), page_path))}\" ({js_str(page_path)}). \"This page / yahan / is report mein\" means that page's data - "
                  f"find its tables with list_datasets (match the page name). The Command Center snapshot is as of {js_str(ctx['asof'])}; live tables may be newer - say which you used.")
     today = (datetime.now(timezone.utc) + timedelta(hours=5.5)).strftime("%Y-%m-%d")
-    return f"[Context] Today is {today} (IST). Command Center data as of {js_str(ctx['asof'])} (D-1). {where}{quick}"
+    # Spoken questions (mobile Ask, 03-Dec-2026): the phone's speech recogniser mishears Hinglish, store
+    # codes most of all ("HB05" arrives as "echbi 05" / "ech bi jiro phaiv"). Tell the model, so it reads
+    # the question by sound instead of answering "store not found".
+    voice = (" [Spoken question] This question was dictated and turned into text by the phone's speech recogniser, so words may be "
+             "misheard or spelt by sound (Hinglish written phonetically). Read it by what it sounds like. Store codes are two letters "
+             "starting D, H or R plus two digits (HB05, DL12, RW03) or U plus three digits (U100); letters and numbers may arrive spelt "
+             "out or in pieces (\"echbi 05\", \"ech bi jiro phaiv\", \"h b 5\" = HB05). \"kl\"/\"kal\" here means yesterday's data. "
+             "If a code is still unclear, check it against the store master and say in one short line which store you took it to be. "
+             "Answer in short, plain sentences that read well aloud."
+             if ctx.get("via") == "voice" else "")
+    return f"[Context] Today is {today} (IST). Command Center data as of {js_str(ctx['asof'])} (D-1). {where}{quick}{voice}"
 
 
 # ── answer dashboard: built ONLY from what the tools returned in this answer ─────────────────
@@ -1323,6 +1333,8 @@ async def handle(request_body, user, question, content_blocks, with_template=Fal
     # Quick = text only and fast; a workbook fill always runs in full.
     if get(request_body, "mode") == "quick" and not with_template and not attach and not truthy(conv.get("workbook")):
         ctx["mode"] = "quick"
+    if get(request_body, "via") == "voice":
+        ctx["via"] = "voice"
     if attach:
         conv["workbook"] = attach
     conv["updated"] = now_ms()

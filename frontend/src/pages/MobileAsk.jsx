@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowUp, Check, ChevronRight, Languages, LogOut, MessageSquarePlus, Mic, Moon, MoreVertical, PlusSquare, RefreshCw, Share, Smartphone, Square, Sun, WifiOff, X,
+  ArrowUp, Check, ChevronRight, Languages, LogOut, MessageSquarePlus, Mic, Moon, MoreVertical, PlusSquare, RefreshCw, Share, Smartphone, Square, Sun, Volume2, VolumeX, WifiOff, X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/useAuth';
 import { useTheme } from '../contexts/useTheme';
@@ -32,6 +32,37 @@ const isStandalone = () => typeof window !== 'undefined'
   && (window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true);
 const INSTALL_HIDE_KEY = 'ma-install-hidden-until';
 const buzz = (ms = 8) => { try { navigator.vibrate?.(ms); } catch { /* no haptics */ } };
+
+/* Reading an answer aloud (03-Dec-2026, "like Claude voice"): the phone's own voice (speechSynthesis - free,
+   on-device). Only the opening of the answer is read - the direct answer, not the tables - with the MIS
+   short forms said in full ("Rs 11.37 L" -> "11.37 lakh rupees", "LYSP" -> "last year same period"). */
+const canSpeak = typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+const SPEAK_KEY = 'ma-speak-answers';
+function forSpeech(md) {
+  const lines = String(md || '').split('\n')
+    .filter((l) => !/^\s*\|/.test(l) && !/^\s*[-*_]{3,}\s*$/.test(l))   // no tables or rules
+    .map((l) => l.replace(/^\s*#+\s*/, '').replace(/^\s*[-*•]\s+/, '').replace(/^\s*\d+\.\s+/, ''))
+    .map((l) => l.trim()).filter(Boolean)
+    .map((l) => (/[.!?:]$/.test(l.replace(/[*_`]+$/, '')) ? l : `${l}.`));   // each point its own sentence
+  let t = lines.join(' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*_`~]/g, '').replace(/\s+/g, ' ').trim();
+  t = t.replace(/Rs\.?\s?([\d.,]+)\s?Cr\b/gi, '$1 crore rupees').replace(/Rs\.?\s?([\d.,]+)\s?L\b/g, '$1 lakh rupees')
+    .replace(/Rs\.?\s?([\d.,]+)\s?K\b/g, '$1 thousand rupees').replace(/Rs\.?\s?/g, 'rupees ')
+    .replace(/([\d.]+)\s?Cr\b/g, '$1 crore').replace(/([\d.]+)\s?L\b/g, '$1 lakh')
+    .replace(/[−–]\s?(?=\d)/g, 'minus ').replace(/\+(?=\d)/g, 'plus ').replace(/%/g, ' percent')
+    .replace(/\bLYSP\b/g, 'last year same period').replace(/\bLFL\b/g, 'like for like').replace(/\bMTD\b/g, 'month to date')
+    .replace(/\bYTD\b/g, 'year to date').replace(/\bGM\b/g, 'G M').replace(/\bD-1\b/g, '').replace(/\bbps\b/g, 'basis points')
+    .replace(/\b0?(\d{1,2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b/g, '$1 $2')   // 02-Dec -> 2 Dec
+    .replace(/[()]/g, '').replace(/\s+/g, ' ').trim();
+  // The direct answer: whole sentences up to ~320 characters.
+  const out = [];
+  // Sentence ends are a stop followed by a space - "11.37" stays one number.
+  for (const sentence of t.split(/(?<=[.!?])\s+/)) {
+    if (out.length && (out.join(' ') + sentence).length > 320) break;
+    out.push(sentence.trim());
+  }
+  return out.join(' ');
+}
 
 function useStoredChat(who) {
   const key = `pm:${who}:mobile-ask`;
@@ -174,14 +205,13 @@ export default function MobileAsk() {
   const sendRef = useRef(null);
   const firstName = (user?.full_name || user?.username || '').split(/\s+/)[0];
 
-  // Voice never sends by itself (03-Dec-2026: speech recognition gets words wrong, and a wrong question
-  // went straight to the assistant). What was heard lands in the box for a look: fix a word, then Send.
-  const [review, setReview] = useState(false);
+  // Voice sends by itself, like Claude's voice mode (user, 03-Dec-2026). Misheard words are handled by the
+  // assistant: the question goes with via: 'voice', which tells it to read the text by sound (ceo_chat.py).
   const silenceRef = useRef(null);
   const handsFree = useRef(false);
   const [hfUi, setHfUi] = useState(false);   // mirrors handsFree for the hint text
   const setHF = (v) => { handsFree.current = v; setHfUi(v); };
-  const onDone = useCallback(() => { clearTimeout(silenceRef.current); setReview(true); buzz(10); }, []);
+  const onDone = useCallback((heard) => { clearTimeout(silenceRef.current); buzz(10); sendRef.current?.(heard, { voice: true }); }, []);
   // Hands-free (tapped) listening ends by itself after a pause; held listening ends when let go.
   const finishRef = useRef(null);
   const onSpeech = useCallback(() => {
@@ -264,23 +294,56 @@ export default function MobileAsk() {
 
   const context = useMemo(() => ({ asof: asOf, win: 'MTD', cmp: 'LYSP', cohort: 'ALL', filters: {} }), [asOf]);
 
-  const send = async (q) => {
+  // ── Answers read aloud ──
+  const [speakOn, setSpeakOnState] = useState(() => { try { return localStorage.getItem(SPEAK_KEY) !== '0'; } catch { return true; } });
+  const setSpeakOn = (v) => { setSpeakOnState(v); try { localStorage.setItem(SPEAK_KEY, v ? '1' : '0'); } catch { /* fine */ } };
+  const [speaking, setSpeaking] = useState(false);
+  const stopSpeaking = () => { if (canSpeak) window.speechSynthesis.cancel(); setSpeaking(false); };
+  // iPhone only lets a page speak after it has spoken during a tap: a silent word on the mic press unlocks it.
+  const unlockSpeech = () => {
+    if (!canSpeak) return;
+    try { const u = new window.SpeechSynthesisUtterance(' '); u.volume = 0; window.speechSynthesis.speak(u); } catch { /* fine */ }
+  };
+  const speak = (md) => {
+    const said = forSpeech(md);
+    if (!canSpeak || !said) return;
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const u = new window.SpeechSynthesisUtterance(said);
+    const voices = synth.getVoices();
+    const want = lang === 'hi-IN' ? ['hi-IN', 'en-IN'] : ['en-IN', 'hi-IN'];
+    // Best voice for the language: a natural / online one first (much clearer), then any.
+    const good = (x) => /natural|online|google|enhanced|premium/i.test(x.name || '');
+    const of = (l) => voices.filter((x) => x.lang?.replace('_', '-') === l);
+    const v = want.map((l) => of(l).find(good) || of(l)[0]).find(Boolean);
+    if (v) u.voice = v;
+    u.lang = v?.lang || want[0];
+    u.rate = 1;
+    u.onend = () => setSpeaking(false);
+    u.onerror = () => setSpeaking(false);
+    setSpeaking(true);
+    synth.speak(u);
+  };
+  useEffect(() => () => { if (canSpeak) window.speechSynthesis.cancel(); }, []);
+
+  const send = async (q, { voice = false } = {}) => {
     const message = (q ?? text).trim();
     if (!message || busy || !online) return;
     buzz(10);
     stopVoice();
-    setReview(false);
+    stopSpeaking();
     taRef.current?.blur();
-    setMsgs((m) => [...m, { role: 'user', text: message, at: timeNow() }]);
+    setMsgs((m) => [...m, { role: 'user', text: message, at: timeNow(), voice }]);
     setText(''); setBusySince(Date.now());
     const ctl = new AbortController();
     abortRef.current = ctl;
     try {
-      const r = await askCc({ conv_id: convId, message, context, mode: 'quick' }, { signal: ctl.signal });
+      const r = await askCc({ conv_id: convId, message, context, mode: 'quick', ...(voice ? { via: 'voice' } : {}) }, { signal: ctl.signal });
       setConvId(r.conv_id);
       const lost = r.new_conversation ? [{ role: 'note', text: 'The earlier conversation had expired, so this started a new one.' }] : [];
       setMsgs((m) => [...m, ...lost, { role: 'assistant', text: r.answer, at: timeNow() }]);
       buzz(12);
+      if (voice && speakOn) speak(r.answer);   // asked by voice: answer by voice
     } catch (e) {
       if (e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError') {
         setMsgs((m) => [...m, { role: 'note', text: 'Stopped waiting for this answer.' }]);
@@ -300,7 +363,7 @@ export default function MobileAsk() {
   // ── Voice ──
   // TAP the mic: hands-free - it listens through short pauses and stops by itself ~2 s after you stop
   //   speaking (or tap ✓). HOLD the mic: it listens while held; let go to finish, SLIDE LEFT to cancel.
-  // Either way the words go into the box for review (onDone above) - nothing is sent until Send.
+  // Either way, when listening ends what was heard is sent (onDone above), like Claude's voice mode.
   // Cancel (✕) throws the words away at any time.
   const holding = useRef(false);
   const pressedAt = useRef(0);
@@ -315,7 +378,8 @@ export default function MobileAsk() {
     pressedAt.current = Date.now();
     startX.current = x;
     setCancelArmed(false);
-    setReview(false);
+    stopSpeaking();
+    unlockSpeech();
     buzz(15);
     setText('');
     const r = await start({ fresh: true });
@@ -332,7 +396,7 @@ export default function MobileAsk() {
   const doCancel = () => {
     clearTimeout(silenceRef.current);
     holding.current = false; setHF(false);
-    setCancelArmed(false); setReview(false);
+    setCancelArmed(false);
     buzz(20);
     cancel();
   };
@@ -347,12 +411,12 @@ export default function MobileAsk() {
     buzz(8);
     finish();
   };
-  const clearText = () => { setText(''); setReview(false); stopVoice(); taRef.current?.focus(); };
+  const clearText = () => { setText(''); stopVoice(); taRef.current?.focus(); };
 
   const newChat = () => {
     if (busy) stop();
     if (convId) resetCcChat(convId).catch(() => {});
-    setConvId(null); setMsgs([]); setText(''); stopVoice(); setReview(false);
+    setConvId(null); setMsgs([]); setText(''); stopVoice(); stopSpeaking();
     buzz();
   };
   const signOut = async () => { releaseMic(); setSheet(false); await logout(); navigate('/login', { replace: true }); };
@@ -451,7 +515,7 @@ export default function MobileAsk() {
               {/* Plain text, not a button-like icon: the only mic to press is the one in the composer below. */}
               <div className="mt-8 flex flex-col items-center gap-1 text-[13.5px] text-content-muted">
                 <span><b className="text-content">Tap the mic</b> below and speak - or hold it while you talk</span>
-                <span>You check the words before anything is sent. Or just type.</span>
+                <span>It asks as soon as you finish, and reads the answer back. Or just type.</span>
                 <span aria-hidden="true" className="mt-2 text-[18px] text-brand">↓</span>
               </div>
             </section>
@@ -462,7 +526,7 @@ export default function MobileAsk() {
               {m.role === 'user' ? (
                 <div className="ma-in flex flex-col items-end">
                   <div className="max-w-[86%] whitespace-pre-wrap break-words rounded-[20px] rounded-br-md bg-brand px-4 py-2.5 text-[15px] leading-snug text-white shadow-glow-1">{m.text}</div>
-                  {m.at && <div className="mt-1 pr-1 text-[11px] text-content-muted">{m.at}</div>}
+                  {m.at && <div className="mt-1 flex items-center gap-1 pr-1 text-[11px] text-content-muted">{m.voice && <Mic size={11} aria-label="Spoken" />}{m.at}</div>}
                 </div>
               ) : m.role === 'assistant' ? (
                 <article className="ma-in min-w-0">
@@ -512,13 +576,13 @@ export default function MobileAsk() {
                     : 'Let go when done · slide ← to cancel'}
               </div>
             </div>
-          ) : review && hasText ? (
+          ) : speaking ? (
             <div role="status" className="mb-2 flex items-center gap-2 rounded-xl bg-brand-soft px-3 py-2 text-[13.5px] text-content">
-              <Check size={15} className="shrink-0 text-brand" aria-hidden="true" />
-              <span className="flex-1">Is this what you said? Fix any word, then send.</span>
-              <button type="button" onClick={() => { pressStart(); pressEnd(); }} disabled={!voiceOk || busy || !online}
-                      className="-my-1 flex min-h-[34px] items-center gap-1 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-medium text-content-secondary">
-                <Mic size={13} aria-hidden="true" /> Again
+              <span aria-hidden="true" className="ma-wave shrink-0"><i /><i /><i /><i /></span>
+              <span className="flex-1">Reading the answer aloud…</span>
+              <button type="button" onClick={stopSpeaking}
+                      className="-my-1 flex min-h-[34px] items-center gap-1 rounded-full border border-line bg-card px-3 text-[12.5px] font-medium text-content">
+                <Square size={11} fill="currentColor" aria-hidden="true" /> Stop
               </button>
             </div>
           ) : voiceMsg && (
@@ -576,7 +640,7 @@ export default function MobileAsk() {
           </div>
           <div className="mt-1.5 text-center text-[11.5px] text-content-muted">
             {!voiceOk ? 'Type your question - voice needs the HTTPS address'
-              : listening ? '✕ cancels · nothing is sent until you press Send'
+              : listening ? '✕ cancels · it asks as soon as you finish'
                 : 'Tap the mic to speak, or hold it · or type'}
           </div>
         </div>
@@ -600,6 +664,18 @@ export default function MobileAsk() {
             </div>
           </div>
           <div className="divide-y divide-line overflow-hidden rounded-2xl border border-line">
+            {canSpeak && (
+              <button type="button" role="switch" aria-checked={speakOn} onClick={() => { buzz(); if (speakOn) stopSpeaking(); setSpeakOn(!speakOn); }} className={`${row} text-content`}>
+                {speakOn ? <Volume2 size={18} className="text-content-secondary" /> : <VolumeX size={18} className="text-content-secondary" />}
+                <span className="flex-1">
+                  <span className="block">Read answers aloud</span>
+                  <span className="block text-[12px] text-content-muted">When you ask by voice</span>
+                </span>
+                <span aria-hidden="true" className={`relative h-6 w-10 rounded-full transition-colors ${speakOn ? 'bg-brand' : 'bg-line-strong'}`}>
+                  <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-[left] ${speakOn ? 'left-[18px]' : 'left-0.5'}`} />
+                </span>
+              </button>
+            )}
             <button type="button" onClick={toggleTheme} className={`${row} text-content`}>
               {theme === 'dark' ? <Sun size={18} className="text-content-secondary" /> : <Moon size={18} className="text-content-secondary" />}
               <span className="flex-1">{theme === 'dark' ? 'Day theme' : 'Evening theme'}</span>
