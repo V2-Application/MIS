@@ -77,6 +77,7 @@ const SfMisStockTrend = lazy(() => import('./pages/SfMisTrend').then(m => ({ def
 const SfMisMajcatMonth = lazy(() => import('./pages/SfMisMajcatMonth'));
 const UserManagement = lazy(() => import('./pages/admin/UserManagement'));
 const RoleManagement = lazy(() => import('./pages/admin/RoleManagement'));
+const SessionManagement = lazy(() => import('./pages/admin/SessionManagement'));
 const Welcome = lazy(() => import('./pages/Welcome'));
 const DumpScheduler = lazy(() => import('./pages/DumpScheduler'));
 // Command HUD design-system showcase (Phase 2). Any signed-in user: it shows no business data.
@@ -339,6 +340,8 @@ function AppLayout() {
             <Route path='/sf-mis-disp-vs-sale' element={<ProtectedRoute perm='sfwg_mis_disp_sale:view'><MisDispVsSale /></ProtectedRoute>} />
             <Route path='/admin/users'              element={<ProtectedRoute perm='admin:view'><UserManagement /></ProtectedRoute>} />
             <Route path='/admin/roles'              element={<ProtectedRoute perm='admin:view'><RoleManagement /></ProtectedRoute>} />
+            {/* Who is signed in, where - V2Pulse's Access console > Sessions, for MIS. Sign out needs admin:manage (server-checked). */}
+            <Route path='/admin/sessions'           element={<ProtectedRoute perm='admin:view'><SessionManagement /></ProtectedRoute>} />
             <Route path='/aks/plan-live-360'          element={<ProtectedRoute perm='aks_plan360:view'><Aks.AksPlanLive360 /></ProtectedRoute>} />
             <Route path='/aks/plan-store-live'        element={<ProtectedRoute perm='aks_plan360:view'><Aks.AksPlanStoreLive /></ProtectedRoute>} />
             {/* DAY WISE FESTIVAL SPLIT - V2Pulse PLN_FEST_SPLIT (PULSE.PLN_FEST_SPLIT), Plans folder permission */}

@@ -16,6 +16,10 @@ export const unlockUser      = (id)      => api.post(`/admin/users/${id}/unlock`
 export const resetPassword   = (id, pw)  => api.post(`/admin/users/${id}/reset-password`, { new_password: pw });
 export const getUserPerms    = (id)      => api.get(`/admin/users/${id}/permissions`);
 
+// ── Sessions (who is signed in, where) ──────────────────────────────────────
+export const getSessions     = ()        => api.get('/admin/sessions');
+export const revokeSession   = (id)      => api.post(`/admin/sessions/${id}/revoke`);
+
 // ── Roles ───────────────────────────────────────────────────────────────────
 export const getRoles        = ()        => api.get('/admin/roles');
 export const createRole      = (data)    => api.post('/admin/roles', data);

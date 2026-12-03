@@ -42,8 +42,13 @@ if (import.meta.hot) {
   import.meta.hot.dispose((data) => { data.token = _accessToken; });
 }
 
+/* "app" when running as the installed PWA (its own window), so Admin > Sessions can tell App from Browser. */
+export const CLIENT_MODE = typeof window !== 'undefined'
+  && (window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true) ? 'app' : 'browser';
+
 api.interceptors.request.use(config => {
   if (_accessToken) config.headers.Authorization = `Bearer ${_accessToken}`;
+  config.headers['X-Client-Mode'] = CLIENT_MODE;
   return config;
 });
 

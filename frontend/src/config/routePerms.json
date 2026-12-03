@@ -158,6 +158,9 @@
     "/admin/roles": [
       "admin:view"
     ],
+    "/admin/sessions": [
+      "admin:view"
+    ],
     "/aks/master-data/new-table": [
       "aks_md_newtable:view"
     ],

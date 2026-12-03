@@ -3,7 +3,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 // export stays a component — see useAuth.js for why that matters.
 import { AuthContext } from './useAuth';
 import axios from 'axios';
-import { setApiToken, setRefreshHandler } from '../services/api';
+import { CLIENT_MODE, setApiToken, setRefreshHandler } from '../services/api';
 // permGate answers "may this user press this button, on this page" from plain
 // JSX, without a hook. It needs both halves of the answer — what the user
 // holds and what the catalogue defines — pushed in whenever the session changes.
@@ -11,7 +11,8 @@ import { setPermState } from '../services/permGate';
 import { clearPageMemory } from '../lib/pageMemory';
 
 // Separate axios instance for auth calls (no interceptors to avoid circular refresh loops)
-const authApi = axios.create({ baseURL: '/api/auth', withCredentials: true, timeout: 10000 });
+const authApi = axios.create({ baseURL: '/api/auth', withCredentials: true, timeout: 10000,
+  headers: { 'X-Client-Mode': CLIENT_MODE } });   // App vs Browser on Admin > Sessions
 
 // Single-flight refresh: React StrictMode mounts effects twice in dev, multiple
 // 401 interceptors can fire in parallel, and cross-tab broadcast can trigger a

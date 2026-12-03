@@ -32,6 +32,7 @@ from .http import ApiError, client_ip
 from .jsjson import JsJSONResponse, iso_z
 from .origins import is_reset_link_origin, normalize_origin
 from .security import require_auth
+from .sessiontrack import APP_UA_MARK, mode_of, sid_of_hash
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -121,20 +122,30 @@ def _num(v):
     return int(v) if v is not None and float(v).is_integer() else v
 
 
-def sign_access(user: dict, permissions: list, roles: list) -> str:
+def sign_access(user: dict, permissions: list, roles: list, sid: str | None = None) -> str:
+    """sid ties the token to its session (refresh-token row) - see sessiontrack.py."""
     now = int(time.time())
     payload = {"id": _num(user["id"]), "username": user["username"], "email": user.get("email"),
                "full_name": user.get("full_name"), "permissions": permissions, "roles": roles or [],
                "iat": now, "exp": now + ACCESS_EXPIRY_S}
+    if sid:
+        payload["sid"] = sid
     return jwt.encode(payload, JWT_SECRET, algorithm="HS256")
 
 
+def _session_ua(request: Request) -> str:
+    """The user agent stored with a session, marked when it comes from the installed app (Sessions page)."""
+    ua = request.headers.get("user-agent") or ""
+    return f"{APP_UA_MARK}{ua}" if mode_of(request) == "app" else ua
+
+
 def issue_tokens(user: dict, permissions: list, ip, ua, roles) -> tuple[str, str]:
-    access = sign_access(user, permissions, roles)
     raw = secrets.token_hex(48)
+    h = _sha256(raw)
+    access = sign_access(user, permissions, roles, sid_of_hash(h))
     db.exec_(f"""INSERT INTO {T['REFRESH']} (user_id, token_hash, ip_address, user_agent, expires_at)
                  SELECT @uid, @hash, @ip, @ua, DATEADD(millisecond, @ms, CURRENT_TIMESTAMP())""",
-             {"uid": user["id"], "hash": _sha256(raw), "ip": str(ip)[:45] if ip else None,
+             {"uid": user["id"], "hash": h, "ip": str(ip)[:45] if ip else None,
               "ua": (ua or "")[:500] or None, "ms": REFRESH_EXPIRY_MS})
     return access, f"{raw}.{_rt_sig(raw)}"
 
@@ -188,7 +199,7 @@ def _ms_until(ts) -> float:
 def login(request: Request, body: Any = Body(None)):
     b = _body(body)
     username, password = b.get("username"), b.get("password")
-    ip, ua = client_ip(request), request.headers.get("user-agent") or ""
+    ip, ua = client_ip(request), _session_ua(request)
     if not username or not password:
         raise ApiError(400, "Username and password are required")
     if not isinstance(username, str) or not isinstance(password, str):
@@ -272,12 +283,12 @@ def refresh(request: Request):
         db.exec_(f"UPDATE {T['REFRESH']} SET revoked_at = CURRENT_TIMESTAMP() WHERE token_hash = @hash AND revoked_at IS NULL",
                  {"hash": h})
         token, new_rt = issue_tokens(user, access["permissions"], client_ip(request),
-                                     request.headers.get("user-agent") or "", access["roles"])
+                                     _session_ua(request), access["roles"])
         resp = JsJSONResponse({"access_token": token, "user": out_user, "permission_catalog": access["catalog"]})
         _set_rt(resp, request, new_rt, REFRESH_EXPIRY_MS)
         return resp
 
-    token = sign_access(user, access["permissions"], access["roles"])
+    token = sign_access(user, access["permissions"], access["roles"], sid_of_hash(h))
     resp = JsJSONResponse({"access_token": token, "user": out_user, "permission_catalog": access["catalog"]})
     _set_rt(resp, request, cookie, int(remaining))
     return resp

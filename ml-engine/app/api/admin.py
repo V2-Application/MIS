@@ -13,6 +13,7 @@ import pytz
 from fastapi import APIRouter, Body, Depends, Request
 
 from . import authstore as db
+from . import sessiontrack
 from .auth import hash_password
 from .authstore import SEQ, T, audit
 from .common import js_number, parallel, parse_int
@@ -496,3 +497,73 @@ def audit_log(request: Request, user: dict = Depends(can_view)):
 @router.get("/audit-log/actions")
 def audit_actions(user: dict = Depends(can_view)):
     return JsJSONResponse(db.rows(f"SELECT action, COUNT(*) AS n FROM {T['AUDIT']} GROUP BY action ORDER BY action"))
+
+
+# ── Sessions: who is signed in, where (Admin > Sessions, 03-Dec-2026) ────────────────────────────
+# A session = one live row of AUTH_REFRESH_TOKENS (not revoked, not expired). Last active, and app vs
+# browser for sessions seen since the service started, come from memory (sessiontrack.py).
+def _session_rows(me_sid):
+    rows = db.rows(f"""SELECT t.id, t.user_id, t.token_hash, t.ip_address, t.user_agent, t.created_at, t.expires_at,
+                              u.username, u.full_name, u.email, rl.roles
+                         FROM {T['REFRESH']} t
+                         LEFT JOIN {T['USERS']} u ON u.id = t.user_id
+                         LEFT JOIN (SELECT ur.user_id, LISTAGG(r.name, ', ') WITHIN GROUP (ORDER BY r.name) AS roles
+                                      FROM {T['USER_ROLES']} ur JOIN {T['ROLES']} r ON r.id = ur.role_id
+                                     GROUP BY ur.user_id) rl ON rl.user_id = t.user_id
+                        WHERE t.revoked_at IS NULL AND t.expires_at > CURRENT_TIMESTAMP()""")
+    out = []
+    for r in rows:
+        sid = sessiontrack.sid_of_hash(r.pop("token_hash"))
+        ua = r.get("user_agent") or ""
+        hit = sessiontrack.seen(sid) if sid else None
+        mode = hit[2] if hit else ("app" if ua.startswith(sessiontrack.APP_UA_MARK) else "browser")
+        signed_in = r["created_at"]
+        last = datetime.fromtimestamp(hit[0], tz=timezone.utc) if hit else None
+        out.append({
+            "id": _js_int(r["id"]), "user_id": _js_int(r["user_id"]), "username": r.get("username"),
+            "full_name": r.get("full_name"), "email": r.get("email"), "roles": r.get("roles"),
+            "mode": mode, "user_agent": ua[len(sessiontrack.APP_UA_MARK):] if ua.startswith(sessiontrack.APP_UA_MARK) else ua,
+            "ip": (hit[1] if hit and hit[1] else r.get("ip_address")),
+            "signed_in": iso_z(signed_in) if isinstance(signed_in, datetime) else signed_in,
+            "last_active": iso_z(last) if last else None,
+            "expires_at": iso_z(r["expires_at"]) if isinstance(r["expires_at"], datetime) else r["expires_at"],
+            "current": bool(me_sid) and sid == me_sid,
+        })
+    out.sort(key=lambda s: s["last_active"] or s["signed_in"] or "", reverse=True)
+    return out
+
+
+@router.get("/sessions")
+def sessions(user: dict = Depends(can_view)):
+    rows = _session_rows(user.get("sid"))
+    app_rows = [s for s in rows if s["mode"] == "app"]
+    br_rows = [s for s in rows if s["mode"] != "app"]
+    return JsJSONResponse({
+        "sessions": rows,
+        "stats": {"users": len({s["user_id"] for s in rows}), "sessions": len(rows),
+                  "app": len(app_rows), "app_users": len({s["user_id"] for s in app_rows}),
+                  "browser": len(br_rows), "browser_users": len({s["user_id"] for s in br_rows})},
+        "tracking_since": iso_z(sessiontrack.STARTED),
+    })
+
+
+@router.post("/sessions/{rid}/revoke")
+def revoke_session(rid: str, request: Request, user: dict = Depends(can_manage)):
+    sid_row = _js_int(rid)
+    if sid_row is None:
+        raise ApiError(400, "Invalid session id")
+    rec = db.one(f"""SELECT t.token_hash, t.user_id, u.username FROM {T['REFRESH']} t
+                       LEFT JOIN {T['USERS']} u ON u.id = t.user_id
+                      WHERE t.id = @id AND t.revoked_at IS NULL""", {"id": sid_row})
+    if not rec:
+        raise ApiError(404, "That session has already ended")
+    sid = sessiontrack.sid_of_hash(rec["token_hash"])
+    if sid and sid == user.get("sid"):
+        raise ApiError(400, "This is your own session - use Sign out instead")
+    db.exec_(f"UPDATE {T['REFRESH']} SET revoked_at = CURRENT_TIMESTAMP() WHERE id = @id AND revoked_at IS NULL",
+             {"id": sid_row})
+    sessiontrack.revoke(sid)
+    audit(user_id=user.get("id"), username=user.get("username"), action=sessiontrack.REVOKE_ACTION,
+          resource=sid, ip=client_ip(request), status="success",
+          details=f"Signed out {rec.get('username') or rec['user_id']} (session {sid_row})")
+    return JsJSONResponse({"message": "Signed out"})

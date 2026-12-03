@@ -33,6 +33,7 @@ import {
   GitCompareArrows, Boxes, Play, Table2, LayoutGrid, LineChart, Activity, Share2,
   SlidersHorizontal, ListOrdered, Map as MapIcon,
   Truck, ClipboardList, PackageSearch, GraduationCap, Scale, ShoppingCart, PackageOpen, Workflow,
+  MonitorSmartphone,
 } from 'lucide-react';
 
 export const GROUPS = [
@@ -188,6 +189,7 @@ export const GROUPS = [
     items: [
       { to: '/admin/users', label: 'User Management', icon: Users,       perm: 'admin:view' },
       { to: '/admin/roles', label: 'Role Management', icon: ShieldCheck, perm: 'admin:view' },
+      { to: '/admin/sessions', label: 'Sessions', icon: MonitorSmartphone, perm: 'admin:view' },
     ],
   },
 ];

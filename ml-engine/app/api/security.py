@@ -16,6 +16,7 @@ import jwt
 from fastapi import Depends, Request
 
 from . import authstore
+from . import sessiontrack
 from .env import JWT_SECRET
 from .http import ApiError, client_ip
 
@@ -129,6 +130,15 @@ def require_auth(request: Request) -> dict:
         raise ApiError(401, "Invalid token")
     if is_proxy_token(user):
         user = _acting_user(request, user)
+    else:
+        # Admin > Sessions: refuse a session an administrator signed out (the refresh row is revoked
+        # too, so the 401 ends in /login), and stamp "last active". Tokens from before 03-Dec-2026
+        # carry no sid; they gain one at their next refresh.
+        sid = user.get("sid")
+        if sid:
+            if sessiontrack.is_revoked(sid):
+                raise ApiError(401, {"error": "Your session was signed out by an administrator.", "code": "SESSION_REVOKED"})
+            sessiontrack.touch(sid, client_ip(request), sessiontrack.mode_of(request))
     request.state.user = user
     return user
 
