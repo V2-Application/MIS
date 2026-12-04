@@ -163,7 +163,7 @@ CATALOG = [
     {"name": "BRONZE.MIS_VERT_INV_ART",
      "area": "Inventory",
      "page": "Vertical Inventory (Article)",
-     "about": "Inventory movement per plant x article x storage location for one AS_OF_DATE: ST_CD, SEG, DIV, SUB_DIV, MJ, GEN_ART, CLR, ART, SLOC, SRC, OP_Q/OP_V (opening), IN_Q, OUT_Q, CL_Q/CL_V (closing), NEG_Q/NEG_V, MAP (moving avg price), ART_TYPE, GI201_Q/GI241_Q (net goods issue to cost centre / asset since 01-Jun-2025, on their own rows SLOC 'GI-201'/'GI-241', SRC 'VW_STORE_AGEING_201_241', with NULL stock).",
+     "about": "Inventory movement per plant x article x storage location for one AS_OF_DATE: ST_CD, SEG, DIV, SUB_DIV, MJ, GEN_ART, CLR, ART, SLOC, SRC, OP_Q/OP_V (opening), IN_Q, OUT_Q, CL_Q/CL_V (closing), NEG_Q/NEG_V, MAP (moving avg price), ART_TYPE, GI201_Q/GI241_Q (net goods issue to cost centre / asset since 01-Jun-2025, on their own rows SLOC 'GI-201'/'GI-241', SRC 'VW_STORE_AGEING_201_241'; the same qty is the CL_Q/CL_V of those rows, so exclude SLOC GI-201/GI-241 for physical stock).",
      "grain": "as_of x plant x article x sloc",
      "date": "AS_OF_DATE",
      "rows": "1 B",

@@ -26,15 +26,13 @@ const DEFAULT_DIMS = ['ST_CD', 'ST_TYP', 'SEG', 'DIV', 'SUB_DIV', 'MJ', 'GEN_ART
 // ART_TYPE is offered as a chip and a filter but not ticked by default - it would split every MJ row.
 const DIM_LABEL = { ST_CD: 'Plant', ST_TYP: 'ST_TYP', SRC: 'SRC', SEG: 'SEG', DIV: 'DIV', SUB_DIV: 'SUB_DIV', MJ: 'MJ', GEN_ART: 'GEN_ART', CLR: 'CLR', ART: 'ARTICLE', SLOC: 'SLOC' };
 const CARD = [['OP_Q', 'OP-STK-Q'], ['OP_V', 'OP-STK-V'], ['IN_Q', 'IN-Q'], ['OUT_Q', 'OUT-Q'], ['CL_Q', 'CL-STK-Q'], ['CL_V', 'CL-STK-V'],
-              ['NEG_Q', 'NEG-CL-STK-Q'], ['NEG_V', 'NEG-CL-STK-V'], ['GI201_Q', 'GI-201-Q'], ['GI241_Q', 'GI-241-Q']];
+              ['NEG_Q', 'NEG-CL-STK-Q'], ['NEG_V', 'NEG-CL-STK-V']];
 const HINT = {
   OP_Q: "Opening: the source's previous available day, net (negative articles included)",
   CL_Q: 'Closing: the as-of day, net (negative articles included)',
   IN_Q: 'Moved in between the OP and CL readings. ET_STOCK_DATA rows: MATDOC receipts (SHKZG S), LGORT 0099 = stock in transit; DC bins: LTAP NLTYP + NISTM. PTL / PRD / hub PRD / pick: no movement source, 0',
   OUT_Q: 'Moved out between the OP and CL readings. ET_STOCK_DATA rows: MATDOC issues (SHKZG H), LGORT 0099 = stock in transit; DC bins: LTAP VLTYP + VISTM. PTL / PRD / hub PRD / pick: no movement source, 0',
   NEG_Q: 'Negative closing: articles below zero at this plant x SLOC',
-  GI201_Q: 'Goods issue to cost centre (201) minus reversals (202), net, since 01-Jun-2025 - a running total as at the build, not the as-of day. Own rows: SLOC GI-201 (VW_STORE_AGEING_201_241_DETAIL)',
-  GI241_Q: 'Goods issue to asset (241) minus reversals (242), net, since 01-Jun-2025 - a running total as at the build, not the as-of day. Own rows: SLOC GI-241 (VW_STORE_AGEING_201_241_DETAIL)',
   SRC: 'Which table the row comes from',
   SLOC_DESC: 'T001L storage-location name; derived codes (MSA_, PTL-, -PRD, HUB_) are their own name',
   MAP: 'Moving average price: AVG(VERPR) of the article over its plants in MBEW, Rs per piece (not scaled by K · Lakh)',
@@ -353,7 +351,7 @@ export default function SfVertInvArt({ report = null }) {
           ZWM_PICKING_PEN_PRD_RFC_SF day only, closing only) — the same pieces, so do not add the two.
           Articles are SEG APP / GM / MKT / NT (hard tags, packing), DIV not SCRAP, counted in pieces (EA) — fabric, trims and SCRAP are left out. OP and CL are net stock (negative articles included); NEG-CL shows the negatives alone.
           IN / OUT are the moves between the two readings (MATDOC for ET_STOCK_DATA rows, LTAP for DC bins), so OP + IN − OUT = CL there.
-          GI-201 / GI-241 are the net goods issues to cost centre / asset (less 202 / 242 reversals) since 01-Jun-2025, a running total as at the build (not the as-of day), on their own SLOC GI-201 / GI-241 rows (SRC VW_STORE_AGEING_201_241).
+          GI-201 / GI-241 are the net goods issues to cost centre / asset (less 202 / 242 reversals) since 01-Jun-2025, a running total as at the build (not the as-of day), shown as the CL-STK-Q / CL-STK-V (qty x MAP) of their own SLOC GI-201 / GI-241 rows (SRC VW_STORE_AGEING_201_241) - untick those two SLOCs for physical stock.
         </p>
       </div>
       )}

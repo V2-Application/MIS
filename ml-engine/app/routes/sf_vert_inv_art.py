@@ -115,7 +115,10 @@ BUILD_MEASURES = vi.MEASURES + ["IN_Q", "OUT_Q"]
 GI_SRC = "VW_STORE_AGEING_201_241"
 GI_MEASURES = ["GI201_Q", "GI241_Q"]
 STORED_MEASURES = BUILD_MEASURES + GI_MEASURES
-MEASURES = ["OP_Q", "OP_V", "IN_Q", "OUT_Q", "CL_Q", "CL_V", "NEG_Q", "NEG_V"] + GI_MEASURES
+# Not offered as measures since 04-Dec-2026 (user ask): GI-201 / GI-241 are SLOC values now and their
+# quantity is the CL-STK-Q / CL-STK-V of those SLOC rows (untick them to keep stock totals pure). The
+# two columns stay stored for Ask.
+MEASURES = ["OP_Q", "OP_V", "IN_Q", "OUT_Q", "CL_Q", "CL_V", "NEG_Q", "NEG_V"]
 LABELS = {**vi.LABELS, "GEN_ART": "GEN_ART", "CLR": "CLR", "ART": "ARTICLE", "ART_DESC": "ARTICLE_DESC",
           "MAP": "MAP", "IN_Q": "IN-Q", "OUT_Q": "OUT-Q", "GI201_Q": "GI-201-Q", "GI241_Q": "GI-241-Q"}
 # Per-article attributes that ride along with ART: shown, sorted on, never grouped by.
@@ -427,7 +430,7 @@ def _moves_sql(src):
 # asset) minus reversed (202 / 242) SINCE 01-Jun-2025, for articles last issued in the past 365 days.
 # It is a running total read when the date is built, NOT a figure of the as-of day (the view has no
 # date axis), so a date built later shows a bigger number.
-# Added as their OWN rows (SLOC GI-201 / GI-241, SRC GI_SRC, every stock measure NULL; user ask 2026-12-04:
+# Added as their OWN rows (SLOC GI-201 / GI-241, SRC GI_SRC, the qty as CL_Q / CL_V = qty x MAP; user ask 2026-12-04:
 # show them under SLOC, not SRC, so the real LAST_ISSUE_SLOC is summed away):
 # on 03-Dec, 80 % of the 201 qty and 88 % of the 241 qty sat on store x article pairs with no stock
 # row left (the article was used up), so a join onto the stock rows would have dropped it. Product
@@ -435,7 +438,7 @@ def _moves_sql(src):
 # FAB / ACC items). Stores AND DCs (DCs post 201 too) - filter ST_TYP to separate them.
 GI_VIEW = f"{DB}.SILVER.VW_STORE_AGEING_201_241_DETAIL"
 _GI_SQL = f"""INSERT INTO {OUT_TBL} (AS_OF_DATE, ST_CD, SEG, "DIV", SUB_DIV, MJ, GEN_ART, CLR, ART,
-                    SLOC, SRC, ART_TYPE, GI201_Q, GI241_Q, MAP, BUILT_AT)
+                    SLOC, SRC, ART_TYPE, GI201_Q, GI241_Q, CL_Q, CL_V, NEG_Q, NEG_V, MAP, BUILT_AT)
   WITH pm AS (SELECT ARTICLE_NUMBER ART, TRIM(SEGMENT) SEG, TRIM(DIVISION) "DIV", TRIM(SUB_DIVISION) SUB_DIV,
                      TRIM(MAJOR_CATEGORY_DESCRIPTION) MJ, TRIM(GEN_ARTICLE_NUMBER) GEN_ART, TRIM(COLOR) CLR,
                      TRIM(ARTICLE_TYPE) ART_TYPE
@@ -449,6 +452,7 @@ _GI_SQL = f"""INSERT INTO {OUT_TBL} (AS_OF_DATE, ST_CD, SEG, "DIV", SUB_DIV, MJ,
                FROM {GI_VIEW} WHERE TRIM(MOVEMENT_TYPE) IN ('201','241') GROUP BY 1, 2, 3)
   SELECT %(ds)s::DATE, g.ST_CD, pm.SEG, pm."DIV", pm.SUB_DIV, pm.MJ, pm.GEN_ART, pm.CLR, g.ART,
          'GI-' || g.MVT, '{GI_SRC}', pm.ART_TYPE, IFF(g.MVT = '201', g.Q, NULL), IFF(g.MVT = '241', g.Q, NULL),
+         g.Q, ROUND(g.Q * mp.MAP, 2), IFF(g.Q < 0, g.Q, NULL), IFF(g.Q < 0, ROUND(g.Q * mp.MAP, 2), NULL),
          ROUND(mp.MAP, 2), %(now)s
     FROM g JOIN pm ON pm.ART = g.ART LEFT JOIN mp ON mp.ART = g.ART
    WHERE NVL(g.Q, 0) <> 0"""
