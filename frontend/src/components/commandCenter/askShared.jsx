@@ -371,3 +371,196 @@ export function useAskVoice({ text, setText, onDone, onSpeech, continuous = fals
 
   return { voiceOk, listening, ready, lang, setLang, relang, voiceMsg, setVoiceMsg, toggleMic, start, finish, cancel, stopVoice, releaseMic };
 }
+
+/* Voice input through Sarvam (04-Dec-2026, mobile Ask first). The phone RECORDS the question and the server
+   writes it down (ml-engine app/api/ask_stt.py, saaras:v4, Roman-script Hinglish). Same interface as
+   useAskVoice, so a screen can swap one for the other; the browser recogniser stays the fallback.
+   - No live words while speaking: the text arrives ~1-2 s after the question ends.
+   - Hands-free end: a level meter (Web Audio) calls onSpeech() while there is voice, so the caller's
+     silence timer works as before. Nothing heard in 8 s ends the session without sending anything.
+   - The microphone is opened per question and released straight after - an open capture keeps iPhone
+     audio in record mode, which silenced the read-aloud answer (04-Dec-2026).
+   - Sarvam's sync API takes 30 s; recording stops itself at maxMs (28 s) and sends what it has.
+   - lang / setLang can come from outside (the screen's language switch); it is sent as a hint.
+   - autoStopMs: the hook ends the question itself after that much quiet (desktop panel, which has no
+     silence timer of its own); 0 leaves it to the caller's onSpeech timer (mobile). */
+const RecorderOk = typeof window !== 'undefined' && 'MediaRecorder' in window && !!navigator.mediaDevices?.getUserMedia;
+const pickMime = () => ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']
+  .find((t) => { try { return window.MediaRecorder.isTypeSupported?.(t); } catch { return false; } }) || '';
+
+export function useSarvamVoice({ text, setText, onDone, onSpeech, onFail, transcribe, lang: langIn, setLang: setLangIn, maxMs = 28000, autoStopMs = 0 }) {
+  const cb = useRef({});
+  useEffect(() => { cb.current = { onDone, onSpeech, onFail, transcribe }; }, [onDone, onSpeech, onFail, transcribe]);
+  const textRef = useRef('');
+  useEffect(() => { textRef.current = text; }, [text]);
+  const [ownLang, setOwnLang] = useState(() => { try { return window.localStorage.getItem('cc-voice-lang') || 'hi-IN'; } catch { return 'hi-IN'; } });
+  const lang = langIn || ownLang;
+  const setLang = setLangIn || ((v) => { setOwnLang(v); try { window.localStorage.setItem('cc-voice-lang', v); } catch { /* memory only */ } });
+  const langRef = useRef(lang);
+  useEffect(() => { langRef.current = lang; }, [lang]);
+  const [listening, setListening] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [voiceMsg, setVoiceMsg] = useState(null);
+  // { rec, stream, chunks, ctx, meter, timers, before, heard, meterOk, finishing, done, cancelled, abort }
+  const sess = useRef(null);
+  const voiceOk = RecorderOk && typeof window !== 'undefined' && window.isSecureContext;
+
+  const teardown = (s) => {
+    clearInterval(s.meter); clearTimeout(s.quietT); clearTimeout(s.capT); clearTimeout(s.readyT);
+    try { s.ctx?.close(); } catch { /* closed */ }
+    s.stream?.getTracks().forEach((t) => t.stop());
+  };
+  const kill = (s) => {
+    if (!s) return;
+    s.cancelled = true;
+    s.abort?.abort();
+    try { if (s.rec && s.rec.state !== 'inactive') s.rec.stop(); } catch { /* stopped */ }
+    teardown(s);
+  };
+  useEffect(() => () => kill(sess.current), []);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Throw away this question: the box goes back to what it held before the mic.
+  const cancel = () => {
+    const s = sess.current; sess.current = null;
+    kill(s);
+    setListening(false); setReady(false); setTranscribing(false); setVoiceMsg(null);
+    if (s) setText(s.before);
+  };
+  // End the session quietly (sending, clearing, speaking an answer).
+  const stopVoice = () => {
+    const s = sess.current; sess.current = null;
+    kill(s);
+    setListening(false); setReady(false); setTranscribing(false); setVoiceMsg(null);
+  };
+  const releaseMic = stopVoice;   // nothing is held between questions
+  const relang = (v) => setLang(v);   // the hint is read when the recording is sent
+
+  const upload = async (s) => {
+    if (s.done) return;
+    s.done = true;
+    teardown(s);
+    if (s.cancelled || sess.current !== s) return;
+    if (s.meterOk && !s.heard) {
+      sess.current = null; setText(s.before);
+      setVoiceMsg({ kind: 'error', text: VOICE_ERR['no-speech'] });
+      return;
+    }
+    const blob = new Blob(s.chunks, { type: s.rec?.mimeType || s.chunks[0]?.type || 'audio/webm' });
+    setTranscribing(true);
+    setVoiceMsg({ kind: 'info', text: 'Likh rahe hain… · Writing down your question' });
+    s.abort = new AbortController();
+    try {
+      const r = await cb.current.transcribe(blob, langRef.current, { signal: s.abort.signal });
+      if (sess.current !== s) return;
+      sess.current = null;
+      const heard = toHinglish(String(r?.text || '').trim());
+      if (!heard) { setText(s.before); setVoiceMsg({ kind: 'error', text: VOICE_ERR['no-speech'] }); return; }
+      const full = join(s.before, heard);
+      setText(full);
+      setVoiceMsg(null);
+      if (cb.current.onDone) cb.current.onDone(full);
+      else setVoiceMsg({ kind: 'info', text: 'Got it - check the text, then send.' });
+    } catch (e) {
+      if (sess.current !== s || e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError') return;
+      sess.current = null;
+      setText(s.before);
+      const why = e?.response?.data?.error || e?.message || 'no answer';
+      setVoiceMsg({ kind: 'error', text: `Could not write down the question: ${why}` });
+      cb.current.onFail?.(why, e?.response?.status);
+    } finally {
+      setTranscribing(false);
+    }
+  };
+
+  // Graceful stop: the recorder hands over the audio, then it is sent.
+  const finish = () => {
+    const s = sess.current;
+    if (!s || s.finishing) return;
+    s.finishing = true;
+    setListening(false); setReady(false);
+    clearInterval(s.meter);
+    try { if (s.rec.state !== 'inactive') s.rec.stop(); else upload(s); } catch { upload(s); }
+    setTimeout(() => upload(s), 2000);   // a recorder that never reports onstop
+  };
+
+  // Returns { started, waitedMs } like useAskVoice.start - waitedMs is how long the mic permission took.
+  const start = async ({ fresh = false } = {}) => {
+    if (!voiceOk) return { started: false, waitedMs: 0 };
+    stopVoice();
+    const t0 = Date.now();
+    setVoiceMsg({ kind: 'info', text: 'Opening the microphone…' });
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+    } catch (e) {
+      setVoiceMsg({ kind: 'error', text: e?.name === 'NotAllowedError'
+        ? 'Microphone permission was refused - allow the microphone for this site, then reload.'
+        : `Could not open the microphone: ${e?.message || e}` });
+      return { started: false, waitedMs: Date.now() - t0 };
+    }
+    const waitedMs = Date.now() - t0;
+    let rec;
+    try {
+      const mime = pickMime();
+      rec = new window.MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined);
+    } catch (e) {
+      stream.getTracks().forEach((t) => t.stop());
+      setVoiceMsg({ kind: 'error', text: `This phone cannot record here: ${e?.message || e}` });
+      cb.current.onFail?.('recorder', 0);
+      return { started: false, waitedMs };
+    }
+    const s = { rec, stream, chunks: [], before: fresh ? '' : (textRef.current || ''), heard: false, meterOk: false, finishing: false, done: false, cancelled: false };
+    sess.current = s;
+    rec.ondataavailable = (ev) => { if (ev.data?.size) s.chunks.push(ev.data); };
+    rec.onstop = () => upload(s);
+    const isReady = () => {
+      if (sess.current !== s || s.finishing) return;
+      setReady(true);
+      setVoiceMsg({ kind: 'info', text: langRef.current === 'hi-IN' ? 'Sun rahe hain… Hinglish mein boliye' : 'Listening… speak in English' });
+    };
+    rec.onstart = isReady;
+    s.readyT = setTimeout(isReady, 700);   // a phone that never reports onstart
+    // Level meter: voice above the room's own noise floor counts as speech.
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AC();
+      ctx.resume?.();
+      const an = ctx.createAnalyser();
+      an.fftSize = 1024;
+      ctx.createMediaStreamSource(stream).connect(an);
+      const buf = new Uint8Array(an.fftSize);
+      let floor = 1;
+      s.ctx = ctx;
+      s.meter = setInterval(() => {
+        an.getByteTimeDomainData(buf);
+        let sum = 0;
+        for (let k = 0; k < buf.length; k += 1) { const d = (buf[k] - 128) / 128; sum += d * d; }
+        const rms = Math.sqrt(sum / buf.length);
+        if (rms > 0) s.meterOk = true;
+        floor = Math.min(floor * 1.01, Math.max(rms, 0.002));   // drifts up slowly, drops at once
+        if (rms > Math.max(0.02, floor * 3)) { s.heard = true; s.lastVoice = Date.now(); cb.current.onSpeech?.(); }
+        else if (autoStopMs && s.heard && Date.now() - s.lastVoice > autoStopMs) finish();
+      }, 100);
+    } catch { /* no meter: the user ends with ✓ or by letting go */ }
+    s.quietT = setTimeout(() => {
+      if (sess.current === s && !s.heard && s.meterOk) { cancel(); setVoiceMsg({ kind: 'error', text: VOICE_ERR['no-speech'] }); }
+    }, 8000);
+    s.capT = setTimeout(() => { if (sess.current === s) finish(); }, maxMs);
+    try { rec.start(); } catch (e) {
+      sess.current = null; teardown(s);
+      setVoiceMsg({ kind: 'error', text: `Could not start recording: ${e?.message || e}` });
+      return { started: false, waitedMs };
+    }
+    setListening(true); setReady(false);
+    return { started: true, waitedMs };
+  };
+
+  const toggleMic = async () => {
+    if (!voiceOk || transcribing) return;
+    if (listening) { finish(); return; }
+    await start();
+  };
+
+  return { voiceOk, listening, ready, transcribing, live: false, toggleMic, lang, setLang, relang, voiceMsg, setVoiceMsg, start, finish, cancel, stopVoice, releaseMic };
+}

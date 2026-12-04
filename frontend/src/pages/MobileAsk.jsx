@@ -7,8 +7,8 @@ import { useAuth } from '../contexts/useAuth';
 import { useTheme } from '../contexts/useTheme';
 import { useMotionPrefs } from '../lib/motionPrefs';
 import V2Mark from '../components/brand/V2Mark';
-import { Markdown, useAskVoice } from '../components/commandCenter/askShared';
-import { askCc, getCcChatStatus, getCcPulse, resetCcChat } from '../services/commandCenterApi';
+import { Markdown, useAskVoice, useSarvamVoice } from '../components/commandCenter/askShared';
+import { askCc, getAskSttStatus, getCcChatStatus, getCcPulse, resetCcChat, transcribeAsk } from '../services/commandCenterApi';
 import './mobileAsk.css';
 
 /* ── ASK · the mobile app (/m) ────────────────────────────────────────────────────────────
@@ -218,9 +218,26 @@ export default function MobileAsk() {
     clearTimeout(silenceRef.current);
     if (handsFree.current) silenceRef.current = setTimeout(() => finishRef.current?.(), 2200);
   }, []);
+  // Speech to text (04-Dec-2026): Sarvam when the server has it (records, then writes it down - store codes and
+  // Hinglish heard far better); the browser's own recogniser when it does not, or after Sarvam fails once.
+  const browserVoice = useAskVoice({ text, setText, onDone, onSpeech });
+  const [sttReady, setSttReady] = useState(false);
+  const [sttDown, setSttDown] = useState(null);   // why Sarvam was dropped for this visit
+  useEffect(() => { getAskSttStatus().then((r) => setSttReady(!!r?.configured)).catch(() => setSttReady(false)); }, []);
+  const onSttFail = useCallback((why) => setSttDown(why || 'failed'), []);
+  const sarvamVoice = useSarvamVoice({
+    text, setText, onDone, onSpeech, onFail: onSttFail, transcribe: transcribeAsk, lang: browserVoice.lang, setLang: browserVoice.setLang,
+  });
+  const sarvamOn = sttReady && !sttDown && sarvamVoice.voiceOk;
+  const mic = sarvamOn ? sarvamVoice : browserVoice;
   const {
-    voiceOk, listening, ready, lang, setLang, relang, voiceMsg, setVoiceMsg, start, finish, cancel, stopVoice, releaseMic,
-  } = useAskVoice({ text, setText, onDone, onSpeech });
+    voiceOk, listening, ready, lang, setLang, relang, start, finish, cancel, stopVoice, releaseMic,
+  } = mic;
+  const transcribing = sarvamOn && sarvamVoice.transcribing;
+  const liveWords = !sarvamOn;
+  // After a Sarvam failure its message stays on screen (the browser recogniser takes the next question).
+  const voiceMsg = mic.voiceMsg || (sttDown ? sarvamVoice.voiceMsg : null);
+  const setVoiceMsg = (v) => { mic.setVoiceMsg(v); if (!v) sarvamVoice.setVoiceMsg(null); };
   // continuous / keepStream stay OFF (03-Dec-2026): turning them on stopped voice working on real phones -
   // restarting the recogniser outside a tap is refused on iPhone Safari and some Android builds. This is the
   // recogniser set-up that worked; it ends by itself after a pause, which is what hands-free wants anyway.
@@ -395,7 +412,7 @@ export default function MobileAsk() {
   const startX = useRef(0);
   const [cancelArmed, setCancelArmed] = useState(false);
   const pressStart = async (x = 0) => {
-    if (!voiceOk || busy) return;
+    if (!voiceOk || busy || transcribing) return;
     if (listening) { buzz(8); clearTimeout(silenceRef.current); finish(); return; }   // ✓ while hands-free
     if (holding.current) return;
     holding.current = true;
@@ -642,7 +659,8 @@ export default function MobileAsk() {
                       enterKeyHint="send" autoComplete="off" autoCorrect="on" spellCheck
                       onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
                       aria-label="Your question"
-                      placeholder={listening ? (ready ? 'Ab boliye…' : 'Ruko, mic khul raha hai…') : 'Type your question…'}
+                      placeholder={listening ? (!ready ? 'Ruko, mic khul raha hai…' : liveWords ? 'Ab boliye…' : 'Ab boliye… words appear when you finish')
+                        : transcribing ? 'Likh rahe hain…' : 'Type your question…'}
                       className={`max-h-[132px] min-h-[46px] flex-1 resize-none bg-transparent py-3 text-[16px] leading-[22px] text-content placeholder:text-content-muted focus:outline-none ${cancelArmed ? 'line-through opacity-50' : ''}`} />
             {hasText && (
               <button type="button" onClick={clearText} aria-label="Clear"

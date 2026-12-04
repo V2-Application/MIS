@@ -34,7 +34,16 @@ export const getCcChatStatus = (check = false) => api.get('/saleplan/ceo/chat/st
 export const exportCcChatVisuals = (body) => api.post('/saleplan/ceo/chat/visuals-excel', body, { responseType: 'blob', timeout: 300000 }).then((r) => r.data);
 // cfg: optional axios config, e.g. { signal } so a caller can stop waiting (the server finishes on its own).
 export const askCc = (body, cfg = {}) => api.post('/saleplan/ceo/chat', body, { timeout: 600000, ...cfg }).then((r) => r.data);
-export const askCcWithWorkbook = (file, message, convId, context, cfg = {}) => {
+// Ask voice -> text (Sarvam, ml-engine app/api/ask_stt.py): the recorded question in, { text, language } out.
+export const getAskSttStatus = () => api.get('/saleplan/ceo/chat/stt/status').then((r) => r.data);
+export const transcribeAsk = (blob, lang, cfg = {}) => {
+  const fd = new FormData();
+  const ext = /mp4|aac|m4a/.test(blob.type) ? 'm4a' : /ogg/.test(blob.type) ? 'ogg' : 'webm';
+  fd.append('audio', blob, `question.${ext}`);
+  if (lang) fd.append('lang', lang);
+  return api.post('/saleplan/ceo/chat/stt', fd, { timeout: 45000, ...cfg }).then((r) => r.data);
+};
+export const askCcWithWorkbook =(file, message, convId, context, cfg = {}) => {
   const fd = new FormData();
   fd.append('file', file);
   fd.append('message', message || '');

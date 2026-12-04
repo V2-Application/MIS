@@ -1,11 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight, Download, FileSpreadsheet, Maximize2, Mic, MicOff, Minimize2, Paperclip, RotateCcw, Send, Sparkles, X,
 } from 'lucide-react';
 import {
-  getCcChatStatus, askCc, askCcWithWorkbook, downloadCcChatFile, resetCcChat,
+  getCcChatStatus, askCc, askCcWithWorkbook, downloadCcChatFile, resetCcChat, getAskSttStatus, transcribeAsk,
 } from '../../services/commandCenterApi';
-import { DataUsed, Markdown, SheetChips, SUGGESTED, useAskVoice } from './askShared';
+import { DataUsed, Markdown, SheetChips, SUGGESTED, useAskVoice, useSarvamVoice } from './askShared';
 import CcAnswerDashboard from './CcAnswerDashboard';
 import NeonButton from '../hud/NeonButton';
 import { useMotionPrefs } from '../../lib/motionPrefs';
@@ -32,7 +32,25 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
   const [text, setText] = useState('');
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
-  const { voiceOk, listening, lang, setLang, voiceMsg, setVoiceMsg, toggleMic, stopVoice, releaseMic } = useAskVoice({ text, setText });
+  // Speech to text (04-Dec-2026, as on mobile /m): Sarvam when the server has it - records, then writes the
+  // question into the box (ends itself after 2 s of quiet); the browser recogniser when it does not, or after
+  // Sarvam fails once in this visit.
+  const browserVoice = useAskVoice({ text, setText });
+  const [sttReady, setSttReady] = useState(false);
+  const [sttDown, setSttDown] = useState(null);
+  useEffect(() => {
+    if (open && !sttReady && !sttDown) getAskSttStatus().then((r) => setSttReady(!!r?.configured)).catch(() => {});
+  }, [open, sttReady, sttDown]);
+  const onSttFail = useCallback((why) => setSttDown(why || 'failed'), []);
+  const sarvamVoice = useSarvamVoice({
+    text, setText, onFail: onSttFail, transcribe: transcribeAsk, lang: browserVoice.lang, setLang: browserVoice.setLang, autoStopMs: 2000,
+  });
+  const sarvamOn = sttReady && !sttDown && sarvamVoice.voiceOk;
+  const mic = sarvamOn ? sarvamVoice : browserVoice;
+  const { voiceOk, listening, lang, setLang, toggleMic, stopVoice, releaseMic } = mic;
+  const transcribing = sarvamOn && sarvamVoice.transcribing;
+  const voiceMsg = mic.voiceMsg || (sttDown ? sarvamVoice.voiceMsg : null);
+  const setVoiceMsg = (v) => { mic.setVoiceMsg(v); if (!v) sarvamVoice.setVoiceMsg(null); };
   const endRef = useRef(null);
   const fileRef = useRef(null);
 
@@ -240,8 +258,8 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
                     title={pageCan('upload', CC) ? 'Attach an Excel template (.xlsx)' : 'You do not have permission to attach files here (sfwg_mis_ceo:upload).'}
                     className={toolBtn}><Paperclip size={18} /></button>
             <div className="flex flex-col items-center">
-              <button type="button" onClick={toggleMic} disabled={!voiceOk || busy}
-                      title={voiceOk ? (listening ? 'Stop listening' : 'Speak your question') : 'Voice needs Chrome on an HTTPS address (or localhost)'}
+              <button type="button" onClick={toggleMic} disabled={!voiceOk || busy || transcribing}
+                      title={voiceOk ? (listening ? 'Stop listening' : transcribing ? 'Writing down your question…' : 'Speak your question') : 'Voice needs Chrome on an HTTPS address (or localhost)'}
                       className={`rounded-full p-2 ${listening ? `bg-[#C4161D] text-white shadow-glow-1 ${motionOK ? 'hud-pulse' : ''}` : 'text-content-secondary hover:bg-raised hover:text-brand'} focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 disabled:opacity-40`}>
                 {listening ? <MicOff size={18} /> : <Mic size={18} />}
               </button>

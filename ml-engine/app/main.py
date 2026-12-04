@@ -191,6 +191,8 @@ from .api import saleplan_files as _api_sp_files  # noqa: E402
 from .api import saleplan_dumps as _api_sp_dumps  # noqa: E402
 app.include_router(_api_sp_dumps.router, prefix="/api/saleplan", tags=["api"])   # dump-now runners, books, templates
 app.include_router(_api_sp_files.router, prefix="/api/saleplan", tags=["api"])
+from .api import ask_stt as _api_ask_stt  # noqa: E402
+app.include_router(_api_ask_stt.router, prefix="/api/saleplan/ceo/chat/stt", tags=["api"])   # Ask voice -> text (Sarvam)
 from .api import ceo_chat as _api_ceo_chat  # noqa: E402
 # Ask / chat first: the more specific prefix must answer before the CEO router's own paths.
 app.include_router(_api_ceo_chat.router, prefix="/api/saleplan/ceo/chat", tags=["api"])
