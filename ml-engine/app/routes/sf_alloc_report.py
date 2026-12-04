@@ -52,12 +52,15 @@ LVL = alc.ARS_GEN_CLR
 
 # ── dimensions ───────────────────────────────────────────────────────────────────────────────
 EXTRACT_GROUPS = [
-    ("The run", ["SHIPPED", "ALLOC_FAMILY", "LISTED_REASON", "ALLOC_REASON"]),
+    ("The run", ["SHIPPED", "ALLOC_FAMILY", "LISTED_REASON", "ALLOC_REASON", "ALLOC_REMARKS"]),
     ("Store", ["ST_CD", "RDC"]),
     ("Article", ["SEG", "DIV", "SUB_DIV", "MAJ_CAT", "SSN", "SIZE_APPLICABLE", "GEN_ART",
                  "GEN_ART_DESC", "CLR", "RNG_SEG", "M_RNG_SEG", "FAB_MAIN_MVGR_1", "FAB_MAIN_MVGR_2",
-                 "FAB", "FIT", "ALC_GRID", "ART_TYPE"]),
+                 "FAB", "FIT", "ALC_GRID", "ART_TYPE", "ART_TYPE_FINAL"]),
 ]
+# Every text column of the extract is a row choice: one the lists above miss still shows, under Article.
+_listed = {c for _g, cs in EXTRACT_GROUPS for c in cs}
+EXTRACT_GROUPS[2][1].extend(c for c in alc._AG_TEXT if c not in _listed)
 EXTRACT_DIMS = [c for _g, cs in EXTRACT_GROUPS for c in cs]
 SM_MAP = alc.SM_MAP                                              # SM_ZONE -> ZONE (lookup column)
 PM_MAP = {k: a for k, a in _tna.PROD_DIM_MAP.items()}            # PM_DIV -> DIV (lookup alias)
