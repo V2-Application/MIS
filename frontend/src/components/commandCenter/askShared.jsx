@@ -385,6 +385,8 @@ export function useAskVoice({ text, setText, onDone, onSpeech, continuous = fals
    - autoStopMs: the hook ends the question itself after that much quiet (desktop panel, which has no
      silence timer of its own); 0 leaves it to the caller's onSpeech timer (mobile). */
 const RecorderOk = typeof window !== 'undefined' && 'MediaRecorder' in window && !!navigator.mediaDevices?.getUserMedia;
+const isIOSDevice = typeof navigator !== 'undefined'
+  && (/iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 const pickMime = () => ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']
   .find((t) => { try { return window.MediaRecorder.isTypeSupported?.(t); } catch { return false; } }) || '';
 
@@ -402,6 +404,7 @@ export function useSarvamVoice({ text, setText, onDone, onSpeech, onFail, transc
   const [ready, setReady] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [voiceMsg, setVoiceMsg] = useState(null);
+  const [lastDiag, setLastDiag] = useState(null);   // the last recording: seconds, size, level, what came back
   // { rec, stream, chunks, ctx, meter, timers, before, heard, meterOk, finishing, done, cancelled, abort }
   const sess = useRef(null);
   const voiceOk = RecorderOk && typeof window !== 'undefined' && window.isSecureContext;
@@ -410,6 +413,7 @@ export function useSarvamVoice({ text, setText, onDone, onSpeech, onFail, transc
     clearInterval(s.meter); clearTimeout(s.quietT); clearTimeout(s.capT); clearTimeout(s.readyT);
     try { s.ctx?.close(); } catch { /* closed */ }
     s.stream?.getTracks().forEach((t) => t.stop());
+    if (s.meterStream && s.meterStream !== s.stream) s.meterStream.getTracks().forEach((t) => t.stop());
   };
   const kill = (s) => {
     if (!s) return;
@@ -447,11 +451,14 @@ export function useSarvamVoice({ text, setText, onDone, onSpeech, onFail, transc
       return;
     }
     const blob = new Blob(s.chunks, { type: s.rec?.mimeType || s.chunks[0]?.type || 'audio/webm' });
+    const diag = { sec: Math.round((Date.now() - s.startedAt) / 100) / 10, kb: Math.round(blob.size / 102.4) / 10, mime: blob.type,
+                   peak: Math.round((s.peak || 0) * 1000) / 1000, ios: isIOSDevice };
     setTranscribing(true);
     setVoiceMsg({ kind: 'info', text: 'Likh rahe hain… · Writing down your question' });
     s.abort = new AbortController();
     try {
-      const r = await cb.current.transcribe(blob, langRef.current, { signal: s.abort.signal });
+      const r = await cb.current.transcribe(blob, langRef.current, { signal: s.abort.signal, diag });
+      setLastDiag({ ...diag, heard: r?.text || '', at: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) });
       if (sess.current !== s) return;
       sess.current = null;
       const heard = toHinglish(String(r?.text || '').trim());
@@ -492,7 +499,8 @@ export function useSarvamVoice({ text, setText, onDone, onSpeech, onFail, transc
     setVoiceMsg({ kind: 'info', text: 'Opening the microphone…' });
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+      stream = await navigator.mediaDevices.getUserMedia(isIOSDevice ? { audio: true }
+        : { audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
     } catch (e) {
       setVoiceMsg({ kind: 'error', text: e?.name === 'NotAllowedError'
         ? 'Microphone permission was refused - allow the microphone for this site, then reload.'
@@ -510,7 +518,7 @@ export function useSarvamVoice({ text, setText, onDone, onSpeech, onFail, transc
       cb.current.onFail?.('recorder', 0);
       return { started: false, waitedMs };
     }
-    const s = { rec, stream, chunks: [], before: fresh ? '' : (textRef.current || ''), heard: false, meterOk: false, finishing: false, done: false, cancelled: false };
+    const s = { rec, stream, chunks: [], before: fresh ? '' : (textRef.current || ''), heard: false, meterOk: false, finishing: false, done: false, cancelled: false, startedAt: Date.now(), peak: 0 };
     sess.current = s;
     rec.ondataavailable = (ev) => { if (ev.data?.size) s.chunks.push(ev.data); };
     rec.onstop = () => upload(s);
@@ -520,7 +528,7 @@ export function useSarvamVoice({ text, setText, onDone, onSpeech, onFail, transc
       setVoiceMsg({ kind: 'info', text: langRef.current === 'hi-IN' ? 'Sun rahe hain… Hinglish mein boliye' : 'Listening… speak in English' });
     };
     rec.onstart = isReady;
-    s.readyT = setTimeout(isReady, 700);   // a phone that never reports onstart
+    s.readyT = setTimeout(isReady, isIOSDevice ? 1200 : 700);   // a phone that never reports onstart
     // Level meter: voice above the room's own noise floor counts as speech.
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
@@ -528,7 +536,8 @@ export function useSarvamVoice({ text, setText, onDone, onSpeech, onFail, transc
       ctx.resume?.();
       const an = ctx.createAnalyser();
       an.fftSize = 1024;
-      ctx.createMediaStreamSource(stream).connect(an);
+      s.meterStream = isIOSDevice && stream.clone ? stream.clone() : stream;
+      ctx.createMediaStreamSource(s.meterStream).connect(an);
       const buf = new Uint8Array(an.fftSize);
       let floor = 1;
       s.ctx = ctx;
@@ -538,8 +547,11 @@ export function useSarvamVoice({ text, setText, onDone, onSpeech, onFail, transc
         for (let k = 0; k < buf.length; k += 1) { const d = (buf[k] - 128) / 128; sum += d * d; }
         const rms = Math.sqrt(sum / buf.length);
         if (rms > 0) s.meterOk = true;
-        floor = Math.min(floor * 1.01, Math.max(rms, 0.002));   // drifts up slowly, drops at once
-        if (rms > Math.max(0.02, floor * 3)) { s.heard = true; s.lastVoice = Date.now(); cb.current.onSpeech?.(); }
+        floor = Math.min(floor * 1.01, Math.max(rms, 0.001));   // drifts up slowly, drops at once
+        if (rms > s.peak) s.peak = rms;
+        // iPhone (04-Dec-2026): its mic level is far lower than Android's - a fixed 0.02 bar took only the first
+        // word as speech, so hands-free ended 2 s later ("hii", "di"). Voice = well above the room's own floor.
+        if (rms > Math.max(0.006, floor * 2.5)) { s.heard = true; s.lastVoice = Date.now(); cb.current.onSpeech?.(); }
         else if (autoStopMs && s.heard && Date.now() - s.lastVoice > autoStopMs) finish();
       }, 100);
     } catch { /* no meter: the user ends with ✓ or by letting go */ }
@@ -562,5 +574,5 @@ export function useSarvamVoice({ text, setText, onDone, onSpeech, onFail, transc
     await start();
   };
 
-  return { voiceOk, listening, ready, transcribing, live: false, toggleMic, lang, setLang, relang, voiceMsg, setVoiceMsg, start, finish, cancel, stopVoice, releaseMic };
+  return { voiceOk, listening, ready, transcribing, live: false, toggleMic, lastDiag, lang, setLang, relang, voiceMsg, setVoiceMsg, start, finish, cancel, stopVoice, releaseMic };
 }

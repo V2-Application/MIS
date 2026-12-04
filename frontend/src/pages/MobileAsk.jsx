@@ -716,6 +716,13 @@ export default function MobileAsk() {
                         className={`min-h-[40px] rounded-lg text-[13.5px] font-medium ${lang === k ? 'bg-card text-content shadow-glow-1 ring-1 ring-line' : 'text-content-secondary'}`}>{l}</button>
               ))}
             </div>
+            {/* Which recogniser is in use, and what the last recording held - for a voice problem report. */}
+            <div className="mt-1.5 text-[11.5px] leading-snug text-content-muted">
+              Voice: {sarvamOn ? 'Sarvam' : `phone's own${sttDown ? ` (Sarvam off: ${sttDown})` : ''}`}
+              {sarvamOn && sarvamVoice.lastDiag && (
+                <span className="block">Last {sarvamVoice.lastDiag.at}: {sarvamVoice.lastDiag.sec} s · {sarvamVoice.lastDiag.kb} KB · {sarvamVoice.lastDiag.mime || '?'} · level {sarvamVoice.lastDiag.peak} · “{sarvamVoice.lastDiag.heard}”</span>
+              )}
+            </div>
           </div>
           <div className="divide-y divide-line overflow-hidden rounded-2xl border border-line">
             {canSpeak && (

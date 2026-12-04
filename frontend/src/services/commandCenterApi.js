@@ -36,8 +36,9 @@ export const exportCcChatVisuals = (body) => api.post('/saleplan/ceo/chat/visual
 export const askCc = (body, cfg = {}) => api.post('/saleplan/ceo/chat', body, { timeout: 600000, ...cfg }).then((r) => r.data);
 // Ask voice -> text (Sarvam, ml-engine app/api/ask_stt.py): the recorded question in, { text, language } out.
 export const getAskSttStatus = () => api.get('/saleplan/ceo/chat/stt/status').then((r) => r.data);
-export const transcribeAsk = (blob, lang, cfg = {}) => {
+export const transcribeAsk = (blob, lang, { diag, ...cfg } = {}) => {
   const fd = new FormData();
+  if (diag) fd.append('diag', JSON.stringify(diag));   // logged with the result: what the phone recorded
   const ext = /mp4|aac|m4a/.test(blob.type) ? 'm4a' : /ogg/.test(blob.type) ? 'ogg' : 'webm';
   fd.append('audio', blob, `question.${ext}`);
   if (lang) fd.append('lang', lang);
