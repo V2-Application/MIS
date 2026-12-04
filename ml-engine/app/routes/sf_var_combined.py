@@ -2538,7 +2538,8 @@ def _stored_sale_agg(a, b):
 
 
 def _stock_pick(anchors, tags=None, where=None):
-    """For each anchor day, each store's LATEST reported stock day on or before it.
+    """For each anchor day, the stock rows reported ON that day - missing means 0 (see below; the
+    carry-forward reasoning that follows is history, superseded 04-Dec-2026).
 
     Returns (ANCHOR_DT, ST_CD, KPI, DT) so a 27-Aug row sees the stock position as of 27-Aug and a
     28-Aug row sees it as of 28-Aug. Anchoring the whole range on its last day gave every row the
@@ -2565,8 +2566,13 @@ def _stock_pick(anchors, tags=None, where=None):
     # or the other; `tags` stays for the ones that only ever hold plain KPIs.
     kpi_in = where or ((" AND KPI IN (" + ", ".join(_q(t) for t in tags) + ")") if tags else "")
     # _dt(), not _q(): an anchor may be a SqlExpr, which must not be quoted (view mode).
-    parts = [f"SELECT {_dt(d)} ANCHOR_DT, ST_CD, KPI, MAX(DT) DT FROM {STOCK_TBL} "
-             f"WHERE DT <= {_dt(d)}{kpi_in} GROUP BY 2,3"
+    # EXACT DAY, NO CARRY-FORWARD (owner's rule, 04-Dec-2026). Stock is read ON the anchor day
+    # (normally today - 1); a store / tag with no row that day is 0. The old `DT <= anchor` +
+    # MAX(DT) kept a storage type's last stock alive after SAP emptied it: HF04's LQ_F04 stopped
+    # on 22-Oct (stock moved to V01) yet LQ_V02 kept showing those 43,552 pcs into December.
+    # Same (ANCHOR_DT, ST_CD, KPI, DT) shape, so every caller's join is unchanged.
+    parts = [f"SELECT DISTINCT {_dt(d)} ANCHOR_DT, ST_CD, KPI, DT FROM {STOCK_TBL} "
+             f"WHERE DT = {_dt(d)}{kpi_in}"
              for d in anchors]
     return "(" + " UNION ALL ".join(parts) + ")"
 
