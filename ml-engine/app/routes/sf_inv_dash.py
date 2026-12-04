@@ -191,7 +191,7 @@ def _build(conn, d, user=None):
                  SUM(IFF(NVL(sm.ST_TYP,'') <> 'STORE' AND NOT ({et} AND v.SLOC = '0099'), v.CL_Q, 0)) WH_Q,
                  SUM(IFF(NVL(sm.ST_TYP,'') <> 'STORE' AND NOT ({et} AND v.SLOC = '0099'), v.CL_V, 0)) WH_V
             FROM {art.OUT_TBL} v LEFT JOIN sm ON sm.ST_CD = v.ST_CD LEFT JOIN pm ON pm.ART = v.ART
-           WHERE v.AS_OF_DATE = '{ds}' AND NVL(v.SRC, '') NOT IN ('GI-201', 'GI-241')  -- consumption rows, no stock
+           WHERE v.AS_OF_DATE = '{ds}' AND NVL(v.SRC, '') NOT IN ('VW_STORE_AGEING_201_241', 'GI-201', 'GI-241')  -- consumption rows, no stock
            GROUP BY 1, 2, 3, 4),
         sl AS (
           SELECT s.ST_CD, pm.G, pm.C, pm.SZ,

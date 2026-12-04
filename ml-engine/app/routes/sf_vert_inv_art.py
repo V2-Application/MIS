@@ -111,7 +111,8 @@ PM_HIERARCHY = ["MERCHANDISE_CATEGORY_CODE", "MERCHANDISE_CATEGORY_DESCRIPTION",
 # The stored order (the build SQL's column order) and the display order (IN / OUT sit between OP and CL).
 BUILD_MEASURES = vi.MEASURES + ["IN_Q", "OUT_Q"]
 # GI201_Q / GI241_Q (user ask 2026-12-03): net goods issue to cost centre (201) / to asset (241) - see
-# _GI_SQL. They live on their own rows (SRC GI-201 / GI-241), never on a stock row.
+# _GI_SQL. They live on their own rows (SLOC GI-201 / GI-241, SRC GI_SRC), never on a stock row.
+GI_SRC = "VW_STORE_AGEING_201_241"
 GI_MEASURES = ["GI201_Q", "GI241_Q"]
 STORED_MEASURES = BUILD_MEASURES + GI_MEASURES
 MEASURES = ["OP_Q", "OP_V", "IN_Q", "OUT_Q", "CL_Q", "CL_V", "NEG_Q", "NEG_V"] + GI_MEASURES
@@ -426,7 +427,8 @@ def _moves_sql(src):
 # asset) minus reversed (202 / 242) SINCE 01-Jun-2025, for articles last issued in the past 365 days.
 # It is a running total read when the date is built, NOT a figure of the as-of day (the view has no
 # date axis), so a date built later shows a bigger number.
-# Added as their OWN rows (SRC GI-201 / GI-241, SLOC = LAST_ISSUE_SLOC, every stock measure NULL):
+# Added as their OWN rows (SLOC GI-201 / GI-241, SRC GI_SRC, every stock measure NULL; user ask 2026-12-04:
+# show them under SLOC, not SRC, so the real LAST_ISSUE_SLOC is summed away):
 # on 03-Dec, 80 % of the 201 qty and 88 % of the 241 qty sat on store x article pairs with no stock
 # row left (the article was used up), so a join onto the stock rows would have dropped it. Product
 # columns come from the product master under the report's UNIVERSE (drops ~1 % of the qty: non-EA /
@@ -442,11 +444,11 @@ _GI_SQL = f"""INSERT INTO {OUT_TBL} (AS_OF_DATE, ST_CD, SEG, "DIV", SUB_DIV, MJ,
        mp AS (SELECT LTRIM(TRIM(MATNR),'0') ART,
                      AVG(TRY_TO_DECIMAL(VERPR,18,3) / NULLIF(TRY_TO_DECIMAL(PEINH,18,3),0)) MAP
                 FROM {MBEW_TBL} WHERE TRY_TO_DECIMAL(VERPR,18,3) > 0 GROUP BY 1),
-       g AS (SELECT TRIM(STORE_CODE) ST_CD, TRIM(LAST_ISSUE_SLOC) SLOC, TRIM(MOVEMENT_TYPE) MVT,
+       g AS (SELECT TRIM(STORE_CODE) ST_CD, TRIM(MOVEMENT_TYPE) MVT,
                     LTRIM(TRIM(ARTICLE_NUMBER),'0') ART, SUM(NET_QTY_CONSUMED) Q
-               FROM {GI_VIEW} WHERE TRIM(MOVEMENT_TYPE) IN ('201','241') GROUP BY 1, 2, 3, 4)
+               FROM {GI_VIEW} WHERE TRIM(MOVEMENT_TYPE) IN ('201','241') GROUP BY 1, 2, 3)
   SELECT %(ds)s::DATE, g.ST_CD, pm.SEG, pm."DIV", pm.SUB_DIV, pm.MJ, pm.GEN_ART, pm.CLR, g.ART,
-         g.SLOC, 'GI-' || g.MVT, pm.ART_TYPE, IFF(g.MVT = '201', g.Q, NULL), IFF(g.MVT = '241', g.Q, NULL),
+         'GI-' || g.MVT, '{GI_SRC}', pm.ART_TYPE, IFF(g.MVT = '201', g.Q, NULL), IFF(g.MVT = '241', g.Q, NULL),
          ROUND(mp.MAP, 2), %(now)s
     FROM g JOIN pm ON pm.ART = g.ART LEFT JOIN mp ON mp.ART = g.ART
    WHERE NVL(g.Q, 0) <> 0"""
@@ -454,7 +456,7 @@ _GI_SQL = f"""INSERT INTO {OUT_TBL} (AS_OF_DATE, ST_CD, SEG, "DIV", SUB_DIV, MJ,
 
 def _add_gi(cur, ds, now):
     """(Re)writes the date's GI-201 / GI-241 rows; the caller holds the transaction."""
-    cur.execute(f"DELETE FROM {OUT_TBL} WHERE AS_OF_DATE = '{ds}' AND SRC IN ('GI-201', 'GI-241')")
+    cur.execute(f"DELETE FROM {OUT_TBL} WHERE AS_OF_DATE = '{ds}' AND SRC IN ('{GI_SRC}', 'GI-201', 'GI-241')")
     cur.execute(_GI_SQL.replace("%(ds)s", _q(ds)).replace("%(now)s", now))
 
 
