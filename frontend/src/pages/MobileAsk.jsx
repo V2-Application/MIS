@@ -300,8 +300,9 @@ export default function MobileAsk() {
   const [speakOn, setSpeakOnState] = useState(() => { try { return localStorage.getItem(SPEAK_KEY) !== '0'; } catch { return true; } });
   const setSpeakOn = (v) => { setSpeakOnState(v); try { localStorage.setItem(SPEAK_KEY, v ? '1' : '0'); } catch { /* fine */ } };
   const [speaking, setSpeaking] = useState(false);
+  const speakTok = useRef(0);   // the latest speak() - an older watchdog leaves it alone
   const [speakingIdx, setSpeakingIdx] = useState(-1);   // which answer is being read (its 🔊 shows Stop)
-  const stopSpeaking = () => { if (canSpeak) window.speechSynthesis.cancel(); setSpeaking(false); setSpeakingIdx(-1); };
+  const stopSpeaking = () => { speakTok.current += 1; if (canSpeak) window.speechSynthesis.cancel(); setSpeaking(false); setSpeakingIdx(-1); };
   // iPhone only lets a page speak after it has spoken during a tap: a silent word on the mic press unlocks it.
   const unlockSpeech = () => {
     if (!canSpeak) return;
@@ -312,6 +313,10 @@ export default function MobileAsk() {
   const speak = (md, idx = -1) => {
     const said = forSpeech(md);
     if (!canSpeak || !said) return;
+    // No sound on iPhone (04-Dec-2026): the mic capture held open between questions (useAskVoice keepStream)
+    // keeps iOS audio in record mode - web speech is then muted / sent to the earpiece while the orange mic
+    // dot stays lit. Close the mic before speaking; the next mic tap opens it again.
+    releaseMic();
     const synth = window.speechSynthesis;
     synth.cancel();
     synth.resume();   // Chrome / iOS can be left paused after a cancel
@@ -332,6 +337,15 @@ export default function MobileAsk() {
         setVoiceMsg({ kind: 'error', text: `The phone did not play the answer (${e.error}). Tap 🔊 on the answer to hear it.` });
       }
     };
+    // A phone that never starts the voice (no onstart in 4 s) must not show "Reading..." forever.
+    let started = false;
+    u.onstart = () => { started = true; };
+    const token = ++speakTok.current;
+    setTimeout(() => {
+      if (token !== speakTok.current || started || synth.speaking) return;
+      synth.cancel(); setSpeaking(false); setSpeakingIdx(-1);
+      setVoiceMsg({ kind: 'error', text: 'The phone did not start reading. Turn off silent mode, then tap 🔊 on the answer.' });
+    }, 4000);
     setSpeaking(true); setSpeakingIdx(idx);
     synth.speak(u);
   };
