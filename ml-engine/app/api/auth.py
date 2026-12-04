@@ -124,10 +124,13 @@ def _num(v):
 
 
 def sign_access(user: dict, permissions: list, roles: list, sid: str | None = None) -> str:
-    """sid ties the token to its session (refresh-token row) - see sessiontrack.py."""
+    """sid ties the token to its session (refresh-token row) - see sessiontrack.py.
+    The permission list is NOT put in the token (04-Dec-2026): after the per-page RBAC it reached
+    512 names / ~11 KB for an admin, the Authorization header passed the 16 KB limit and every call
+    failed with 431. security.require_auth loads it by user id instead (cached 60 s)."""
     now = int(time.time())
     payload = {"id": _num(user["id"]), "username": user["username"], "email": user.get("email"),
-               "full_name": user.get("full_name"), "permissions": permissions, "roles": roles or [],
+               "full_name": user.get("full_name"), "roles": roles or [],
                "iat": now, "exp": now + ACCESS_EXPIRY_S}
     if sid:
         payload["sid"] = sid

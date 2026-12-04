@@ -26,6 +26,37 @@ def _decode(token: str) -> dict:
     return jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
 
 
+# Tokens carry no permission list (auth.sign_access); it is read here by user id. 60 s cache, so a
+# role change reaches a signed-in user within a minute (before, only at the next token refresh).
+_PERM_TTL_S, _PERM_MAX = 60, 2000
+_perm_cache: dict = {}
+_perm_lock = threading.Lock()
+
+
+def _permissions_of(user_id) -> list:
+    now = time.monotonic()
+    with _perm_lock:
+        hit = _perm_cache.get(user_id)
+        if hit and now - hit[1] <= _PERM_TTL_S:
+            return hit[0]
+    try:
+        perms = authstore.user_permissions(user_id)
+    except Exception as e:  # noqa: BLE001
+        raise ApiError(503, f"Could not load your permissions: {e}")
+    with _perm_lock:
+        if len(_perm_cache) >= _PERM_MAX:
+            _perm_cache.clear()
+        _perm_cache[user_id] = (perms, now)
+    return perms
+
+
+def _with_permissions(user: dict) -> dict:
+    """A token from before 04-Dec-2026 still carries its list; a new one gets it looked up."""
+    if "permissions" not in user and user.get("id") is not None:
+        user["permissions"] = _permissions_of(user["id"])
+    return user
+
+
 def _bearer(request: Request) -> str | None:
     h = request.headers.get("authorization") or ""
     return h[7:] if h.startswith("Bearer ") else None
@@ -128,6 +159,7 @@ def require_auth(request: Request) -> dict:
         raise ApiError(401, {"error": "Token expired", "code": "TOKEN_EXPIRED"})
     except jwt.PyJWTError:
         raise ApiError(401, "Invalid token")
+    user = _with_permissions(user)
     if is_proxy_token(user):
         user = _acting_user(request, user)
     else:
