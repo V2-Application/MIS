@@ -645,4 +645,13 @@ def with_next_run(row):
         nxt = runs[0] if runs else None
     except Exception:  # noqa: BLE001
         pass
-    return {**row, "NEXT_RUN": nxt}
+    # PREV_RUN: the slot it should already have run for. Against LAST_RUN_AT it tells "ran" from
+    # "missed today" - a DONE pill four days old is not a job that ran today.
+    prv = None
+    if not truthy(row.get("RUN_ONCE")):
+        try:
+            prv = engine.prev_run(row.get("CRON_EXPR"), row.get("TIMEZONE") or DEFAULT_TZ,
+                                  start_at=row.get("START_AT"))
+        except Exception:  # noqa: BLE001
+            pass
+    return {**row, "NEXT_RUN": nxt, "PREV_RUN": prv}

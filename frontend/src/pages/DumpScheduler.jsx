@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import {
   CalendarClock, Plus, Play, Pencil, Copy, Trash2, Power, X, Square,
   CheckCircle, XCircle, Loader2, SkipForward, Clock, History, Activity, RefreshCw,
-  ChevronDown, Search, FolderOpen, Filter,
+  ChevronDown, Search, FolderOpen, Filter, AlertTriangle,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 // A failure that never reached the server has no response body to read; apiError names the
@@ -288,7 +288,7 @@ const SORT_MODES = [
 ];
 const UNFILED = 'Unfiled';
 // Status groups in the order they want attention.
-const STATUS_GROUPS = ['Failing', 'Running', 'Paused', 'OK', 'Not run yet'];
+const STATUS_GROUPS = ['Failing', 'Not run', 'Running', 'Paused', 'OK', 'Not run yet'];
 const TIME_GROUPS = ['Night (00-06)', 'Morning (06-12)', 'Afternoon (12-17)', 'Evening (17-24)', 'Repeating / other'];
 // The leading token of a name, which is how the jobs here are already named: ST-MJ-FIT-TR -> ST,
 // DC-MJ-WEAVE-02-TR -> DC, MR-DC-VERTICAL-ALL-GRID -> MR.
@@ -939,6 +939,54 @@ function relTime(dt) {
   if (say === 'just now') return say;
   return ahead ? `in ${say}` : `${say} ago`;
 }
+// "today 07:15" / "yesterday 17:31" / "4 d ago" — the last-run line. For a daily job the useful
+// question is "did it go TODAY", which "2 h ago" makes you work out against the clock.
+function whenLabel(dt) {
+  if (!dt) return '—';
+  const d = new Date(dt);
+  if (isNaN(d)) return '—';
+  const day = dayLabel(d);
+  if (day === 'Today' || day === 'Yesterday') return `${day.toLowerCase()} ${timeOnly(d)}`;
+  return relTime(dt);
+}
+const isToday = (dt) => !!dt && dayLabel(dt) === 'Today';
+
+// ── Did the job run for its slot? ─────────────────────────────────────────────
+// PREV_RUN (from the server, same cron engine as NEXT_RUN) is the last time the job SHOULD have
+// fired. A run at or after it — scheduled or Run now — means it is current; none means it missed
+// that slot, however green its last pill is: a DONE from four days ago on a daily job is the case
+// this exists for. Busy, paused and run-once jobs are left as they are, and a job created after
+// its slot has not missed anything. GRACE covers a slot that has just passed and whose dump has
+// not started yet (dumps run one at a time).
+const SLOT_SKEW_MS = 5 * 60000;
+const SLOT_GRACE_MS = 15 * 60000;
+function slotState(s) {
+  if (!s || !s.ENABLED || s.RUN_ONCE || !s.PREV_RUN || isBusy(s.LAST_STATUS)) return null;
+  const slot = new Date(s.PREV_RUN).getTime();
+  if (isNaN(slot)) return null;
+  const made = s.CREATED_AT ? new Date(s.CREATED_AT).getTime() : NaN;
+  if (!isNaN(made) && made > slot) return null;
+  const last = s.LAST_RUN_AT ? new Date(s.LAST_RUN_AT).getTime() : NaN;
+  if (!isNaN(last) && last >= slot - SLOT_SKEW_MS) return { kind: 'ran', slot };
+  if (Date.now() - slot < SLOT_GRACE_MS) return { kind: 'due', slot };
+  return { kind: 'missed', slot };
+}
+const isMissed = (s) => slotState(s)?.kind === 'missed';
+// Done = the last run succeeded AND it is current for its slot (not a stale DONE that has since
+// missed a run, which counts under Not run instead).
+// ONE state per job, so the chips never overlap: busy wins, then a missed slot (an old FAILED or
+// DONE that has since missed a run is "Not run", not "Failing" / "Done"), then the last outcome.
+function jobState(s) {
+  if (!s) return null;
+  if (isBusy(s.LAST_STATUS)) return 'busy';
+  if (slotState(s)?.kind === 'missed') return 'missed';
+  if (s.LAST_STATUS === 'FAILED') return 'failed';
+  if (s.LAST_STATUS === 'DONE' && slotState(s)?.kind !== 'due') return 'done';
+  return null;
+}
+const isDoneNow = (s) => jobState(s) === 'done';
+const isFailing = (s) => jobState(s) === 'failed';
+
 function fmtDur(ms) {
   if (ms === null || ms === undefined) return '—';
   const s = Math.round(ms / 1000);
@@ -2225,6 +2273,28 @@ export default function DumpScheduler() {
   // another is a NEW type on every render, so React would unmount and remount the whole status
   // block on each 4s poll tick — losing the tooltip you were reading and flashing the row.
   const renderStatus = (s) => {
+    const slot = slotState(s);
+    // Missed its slot: that is the state, not the old outcome. The old outcome stays, smaller.
+    if (slot && slot.kind !== 'ran') {
+      const missed = slot.kind === 'missed';
+      const when = `${isToday(slot.slot) ? 'today' : dayLabel(slot.slot).toLowerCase()} ${timeOnly(slot.slot)}`;
+      return (
+        <>
+          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border ${missed
+            ? 'bg-amber-50 text-amber-800 border-amber-300'
+            : 'bg-blue-50 text-blue-700 border-blue-200'}`}
+            title={missed
+              ? `Due ${fmt(slot.slot)} and has not run since. Last run: ${s.LAST_RUN_AT ? `${s.LAST_STATUS} ${fmt(s.LAST_RUN_AT)}` : 'never'}.`
+              : `Due ${fmt(slot.slot)} — should start shortly.`}>
+            {missed ? <AlertTriangle size={13} /> : <Clock size={13} />}{missed ? 'NOT RUN' : 'DUE'}
+          </span>
+          <span className="block text-[10px] text-amber-700 mt-0.5">due {when}</span>
+          <span className="block text-[10px] text-gray-400" title={s.LAST_RUN_AT ? fmt(s.LAST_RUN_AT) : undefined}>
+            {s.LAST_RUN_AT ? `last ${String(s.LAST_STATUS || '').toLowerCase()} ${whenLabel(s.LAST_RUN_AT)}` : 'never run'}
+          </span>
+        </>
+      );
+    }
     if (!s.LAST_STATUS) return <span className="text-gray-300 text-xs">never run</span>;
     const st = rowStatus(s);
     // ONE sub-line for both RUNNING and QUEUED: the breadcrumb while it works,
@@ -2447,13 +2517,15 @@ export default function DumpScheduler() {
   // leave standing — a chip reading "2" that then filters the list down to 2 is the only way for
   // it to be readable as "there are 2 failing jobs" rather than "2 rows survive".
   const counts = useMemo(() => {
-    let failed = 0, busy = 0, paused = 0;
+    let failed = 0, busy = 0, paused = 0, missed = 0, done = 0;
     for (const s of schedules) {
-      if (s.LAST_STATUS === 'FAILED') failed++;
+      if (isFailing(s)) failed++;
+      if (isMissed(s)) missed++;
+      if (isDoneNow(s)) done++;
       if (isBusy(s.LAST_STATUS)) busy++;
       if (!s.ENABLED) paused++;
     }
-    return { all: schedules.length, failed, busy, paused };
+    return { all: schedules.length, failed, busy, paused, missed, done };
   }, [schedules]);
 
   // ── Grouping ────────────────────────────────────────────────────────────────
@@ -2482,9 +2554,10 @@ export default function DumpScheduler() {
       case 'grain':  return grainOf(s.NAME);
       case 'owner':  return isMine(s) ? `You (${myName})` : (s.OWNER_USERNAME || '(unowned)');
       case 'status':
-        if (s.LAST_STATUS === 'FAILED') return 'Failing';
+        if (isFailing(s)) return 'Failing';
         if (isBusy(s.LAST_STATUS)) return 'Running';
         if (!s.ENABLED) return 'Paused';
+        if (isMissed(s)) return 'Not run';
         return s.LAST_STATUS ? 'OK' : 'Not run yet';
       case 'time':   return cronBucket(s.CRON_EXPR);
       default:       return 'All jobs';
@@ -2525,7 +2598,7 @@ export default function DumpScheduler() {
     const m = new Map();
     const bump = (g, s) => {
       g.n++;
-      if (s.LAST_STATUS === 'FAILED') g.failed++;
+      if (isFailing(s)) g.failed++;
       if (isBusy(s.LAST_STATUS)) g.busy++;
     };
     for (const s of schedules) {
@@ -2553,9 +2626,11 @@ export default function DumpScheduler() {
   const visibleSchedules = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return schedules.filter(s => {
-      if (statusFilter === 'failed' && s.LAST_STATUS !== 'FAILED') return false;
+      if (statusFilter === 'failed' && !isFailing(s)) return false;
       if (statusFilter === 'busy'   && !isBusy(s.LAST_STATUS)) return false;
       if (statusFilter === 'paused' && s.ENABLED) return false;
+      if (statusFilter === 'missed' && !isMissed(s)) return false;
+      if (statusFilter === 'done'   && !isDoneNow(s)) return false;
       if (railGroup) {
         const k = groupOf(s);
         if (railGroup !== k && railGroup !== k + SUB_SEP + grainOf(s.NAME)) return false;
@@ -2578,7 +2653,8 @@ export default function DumpScheduler() {
       // Paused jobs have no next run; they go to the bottom rather than the top.
       next: (a, b) => (ts(a.ENABLED ? a.NEXT_RUN : null) || Infinity) - (ts(b.ENABLED ? b.NEXT_RUN : null) || Infinity),
       last: (a, b) => (ts(b.LAST_RUN_AT) || 0) - (ts(a.LAST_RUN_AT) || 0),
-      failing: (a, b) => ((b.LAST_STATUS === 'FAILED') - (a.LAST_STATUS === 'FAILED'))
+      failing: (a, b) => (isFailing(b) - isFailing(a))
+        || (isMissed(b) - isMissed(a))
         || (isBusy(b.LAST_STATUS) - isBusy(a.LAST_STATUS))
         || String(a.NAME).localeCompare(String(b.NAME), undefined, { numeric: true }),
     }[sortBy] || (() => 0);
@@ -2593,7 +2669,7 @@ export default function DumpScheduler() {
        tick-all box. `parent` is what folding the group hides. */
     const section = (key, label, depth, items, leaf, parent) => ({
       key, label, depth, items, leaf, parent,
-      failed: items.filter(s => s.LAST_STATUS === 'FAILED').length,
+      failed: items.filter(isFailing).length,
       busy: items.filter(s => isBusy(s.LAST_STATUS)).length,
       paused: items.filter(s => !s.ENABLED).length,
     });
@@ -2731,12 +2807,18 @@ export default function DumpScheduler() {
           {chip('all', 'All', counts.all, {
             on: 'bg-gray-800 text-white border-gray-800',
             off: 'bg-white text-gray-600 border-gray-200' })}
+          {counts.done > 0 && chip('done', 'Done', counts.done, {
+            on: 'bg-green-600 text-white border-green-600',
+            off: 'bg-white text-green-700 border-green-300' })}
           {counts.busy > 0 && chip('busy', 'Running', counts.busy, {
             on: 'bg-blue-600 text-white border-blue-600',
             off: 'bg-white text-blue-700 border-blue-200' })}
           {counts.failed > 0 && chip('failed', 'Failing', counts.failed, {
             on: 'bg-red-600 text-white border-red-600',
             off: 'bg-white text-red-600 border-red-200' })}
+          {counts.missed > 0 && chip('missed', 'Not run', counts.missed, {
+            on: 'bg-amber-600 text-white border-amber-600',
+            off: 'bg-white text-amber-700 border-amber-300' })}
           {counts.paused > 0 && chip('paused', 'Paused', counts.paused, {
             on: 'bg-gray-600 text-white border-gray-600',
             off: 'bg-white text-gray-500 border-gray-200' })}
@@ -2933,9 +3015,16 @@ export default function DumpScheduler() {
                         apart, and the absolute stamp made you do the subtraction on every row. */}
                     <td className="px-3 py-2.5 align-top whitespace-nowrap">
                       {renderStatus(s)}
-                      {s.LAST_RUN_AT && (
+                      {s.LAST_RUN_AT && !(slotState(s) && slotState(s).kind !== 'ran') && (
                         <span className="block text-[10px] text-gray-400 mt-0.5" title={fmt(s.LAST_RUN_AT)}>
-                          {relTime(s.LAST_RUN_AT)}
+                          {whenLabel(s.LAST_RUN_AT)}
+                        </span>
+                      )}
+                      {/* Ran for its last slot, but not today, and today's slot is still ahead —
+                          a 17:30 job read at 09:30 is fine, not stale. */}
+                      {slotState(s)?.kind === 'ran' && !isToday(s.LAST_RUN_AT) && isToday(s.NEXT_RUN) && (
+                        <span className="block text-[10px] text-blue-600" title={fmt(s.NEXT_RUN)}>
+                          today's due {timeOnly(s.NEXT_RUN)}
                         </span>
                       )}
                     </td>
@@ -3001,7 +3090,7 @@ export default function DumpScheduler() {
                 {s.LAST_RUN_AT && (
                   <>
                     <span className="text-gray-300">·</span>
-                    <span className="text-gray-400" title={fmt(s.LAST_RUN_AT)}>last {relTime(s.LAST_RUN_AT)}</span>
+                    <span className="text-gray-400" title={fmt(s.LAST_RUN_AT)}>last {whenLabel(s.LAST_RUN_AT)}</span>
                   </>
                 )}
               </div>

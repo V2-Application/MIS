@@ -935,6 +935,34 @@ def next_runs(cron_expr, tz=None, n: int = 5, start_at=None, end_at=None) -> lis
     return out
 
 
+
+def prev_run(cron_expr, tz=None, start_at=None, max_steps: int = 2000):
+    """The most recent fire time at or before now (ISO, UTC), or None - the slot a schedule should
+    already have run for. The cron iterator only walks forward, so walk from a week back and keep
+    the last fire <= now; a very frequent cron (that would take > max_steps) retries from 2 h back.
+    Fires before start_at are not slots."""
+    tz = DEFAULT_TZ if tz is None else tz
+    now = now_ms()
+    floor = None
+    if truthy(start_at):
+        s = js_date_ms(start_at)
+        if not _isnan(s):
+            floor = s
+    for back in (8 * 86400000, 2 * 3600000):
+        it = parse_expression(cron_expr, tz, now - back, None)
+        last = None
+        for _ in range(max_steps):
+            try:
+                t = it.next()
+            except Exception:  # noqa: BLE001
+                return last
+            if js_date_ms(t) > now:
+                if last is not None and floor is not None and js_date_ms(last) < floor:
+                    return None
+                return last
+            last = t
+    return None
+
 # ══ node-cron 3.0.3: validate() and the firing matcher ════════════════════════════════════════
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september",
            "october", "november", "december")
