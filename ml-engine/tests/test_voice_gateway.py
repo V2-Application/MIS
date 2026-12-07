@@ -13,6 +13,7 @@ os.environ.setdefault("JWT_SECRET", "unit-test-only")
 os.environ["VOICE_CALL_ENABLED"] = "1"
 os.environ["VOICE_STT_PROVIDER"] = "sarvam"
 os.environ.setdefault("SARVAM_API_KEY", "unit-test-only")
+os.environ["CC_SDK_PRELOAD"] = "0"   # no background SDK import in unit tests
 os.environ["VOICE_LOG_DIR"] = __import__("tempfile").mkdtemp(prefix="voice-test-")   # keep fake calls out of logs/voice.log
 
 from fastapi import FastAPI  # noqa: E402

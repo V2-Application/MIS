@@ -63,6 +63,25 @@ class _LazySdk:
 
 AnthropicSdk = _LazySdk()
 
+
+def _preload_sdk(delay_s: float = 20.0) -> None:
+    """Load the package (and build the client) on a background thread soon after startup. Loading it
+    on first use ran on the event loop: 07-Dec-2026 that froze the whole server for ~40 s on the first
+    question after a restart (the laptop's import alone took 39.7 s), and a voice call starting then lost
+    its speech stream. Startup still does not wait for it."""
+    import threading
+    import time as _time
+
+    def run():
+        _time.sleep(delay_s)
+        try:
+            if AnthropicSdk:
+                AnthropicSdk.AsyncAnthropic   # noqa: B018 - the import itself is the point
+                client()
+        except Exception as e:  # noqa: BLE001 - first use will try again and report it
+            logging.getLogger("cc-chat").info("[cc-chat] SDK preload skipped: %s", e)
+    threading.Thread(target=run, name="cc-sdk-preload", daemon=True).start()
+
 log = logging.getLogger("cc-chat")
 router = JsRouter()
 view = require_permission("sfwg_mis_ceo:view")
@@ -2404,3 +2423,7 @@ async def reset(request: Request, user: dict = Depends(run)):
         return jresp(200, {"ok": True})
     except Exception as e:  # noqa: BLE001
         return _unhandled(e)
+
+
+if os.getenv("CC_SDK_PRELOAD", "1") != "0":   # off in unit tests that replace the client
+    _preload_sdk()

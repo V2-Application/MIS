@@ -145,6 +145,13 @@ Phase 3, the full turn with warm caches (from the final transcript; add about 85
 | "Kal company ki total sale kitni thi?" | 3.7 s | 4.1 s | 1 (`get_yesterday`) |
 | A question with two lookups | 4.3-5.6 s | 4.7-6.0 s | 2 |
 
+- Phase 4, one 10-question call (4 min, mixed Hinglish and English, follow-ups, one barge-in), from the end of
+  the caller's speech: the filler or answer starts in 2.4-5.6 s (median 3.4 s). Every question was answered and
+  every follow-up kept its context ("usmein", "sirf Bihar ka", "stock kitna pada hai" answered for Bihar).
+  Barge-in closed the reply 63 ms after `interrupt`.
+- Loading the `anthropic` package took 39.7 s on this laptop. ceo_chat loaded it on first use, on the event loop,
+  so every request (and a starting call's speech stream) froze. It is now loaded on a background thread 20 s after
+  startup (`CC_SDK_PRELOAD=0` turns that off).
 - Questions that need data are over the 1.2 s target: one data round trip adds about 2.5-3 s. Phase 4 adds a
   short filler line ("ek second, dekh raha hoon") the moment Claude asks for data.
 - The first answer of a call would wait for a cold prompt cache (about 12 s). The call therefore warms the
