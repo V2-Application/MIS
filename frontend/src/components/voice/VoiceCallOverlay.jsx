@@ -78,7 +78,7 @@ export function VoiceCallOverlay({ ctx, onClose, maxMinutes, lang, convId, title
     maxMinutes, lang, convId, onEvent,
     onEnded: ({ durationMs, reason }) => setSummary({ durationMs, reason }),
   });
-  const { state, error, notice, muted, speaker, captions, startedAt, reconnecting, start, end, toggleMute, toggleSpeaker, userLevel, aiLevel } = call;
+  const { state, error, notice, warning, muted, speaker, captions, startedAt, reconnecting, start, end, toggleMute, toggleSpeaker, userLevel, aiLevel } = call;
   const live = !['idle', 'ended', 'error'].includes(state);
   const now = useTicker(live && !!startedAt);
   const capEnd = useRef(null);
@@ -135,6 +135,7 @@ export function VoiceCallOverlay({ ctx, onClose, maxMinutes, lang, convId, title
             <div className="vc-state" role="status" aria-live="polite">{shownState}</div>
             {state === 'error' && <p className="vc-error">{error}</p>}
             {state === 'ended' && notice && <p className="vc-note">{notice}</p>}
+            {live && warning && <p className="vc-note" role="status">{warning}</p>}
             {state === 'listening' && !captions.length && (
               <p className="vc-hint">Go ahead - ask about sale, stock, stores or plans. Hindi, English or Hinglish.</p>
             )}

@@ -9,7 +9,7 @@ desktop Ask panel. Started 07-Dec-2026, delivered in phases:
 | 2 | Voice gateway (WebSocket), ticket sign-in, streaming speech-to-text, live captions | done |
 | 3 | Claude (streaming, same tools and data access as text chat) + text-to-speech | done |
 | 4 | Fillers while a query runs, tables into the chat, transcript titled "Voice call · mm:ss" | done |
-| 5 | Hardening, test checklist, cost report | next |
+| 5 | Hardening, test checklist, cost report | done |
 
 ## Pieces
 
@@ -26,7 +26,8 @@ desktop Ask panel. Started 07-Dec-2026, delivered in phases:
 | `ml-engine/app/api/voice/voice_llm.py` | one spoken answer: Claude streamed, the chat's data tools, voice rules, prompt-cache pre-warm |
 | `ml-engine/app/api/voice/chunker.py` | model text to speakable sentences, cut as they complete |
 | `ml-engine/app/api/voice/tts_*.py` | `ITtsProvider` + `TtsPool` (a connected stream kept ready): Sarvam bulbul:v3 (default), ElevenLabs |
-| `ml-engine/app/api/voice/metrics.py` | `logs/voice.log`: timings and usage, never words or audio |
+| `ml-engine/app/api/voice/metrics.py` | `logs/voice.log`: timings, usage and cost, never words or audio |
+| `ml-engine/app/api/voice/report.py` | `python -m app.api.voice.report [--days N] [--user U]`: calls, speed, problems, cost |
 | `ml-engine/tests/test_voice_gateway.py` | sign-in, origin, message checks, flood check, turn flow, barge-in |
 
 ## Settings (`ml-engine/.env`)
@@ -41,7 +42,10 @@ desktop Ask panel. Started 07-Dec-2026, delivered in phases:
 | `VOICE_STT_PROVIDER` | `sarvam` | `sarvam` or `deepgram` |
 | `SARVAM_API_KEY` | | already used by the Ask mic |
 | `DEEPGRAM_API_KEY`, `DEEPGRAM_MODEL`, `DEEPGRAM_LANGUAGE` | | only with `VOICE_STT_PROVIDER=deepgram` |
-| `VOICE_COST_STT_PER_MIN`, `VOICE_COST_LLM_IN_PER_MTOK`, `VOICE_COST_LLM_OUT_PER_MTOK`, `VOICE_COST_TTS_PER_KCHAR` | | optional rupee rates; with them each call's line in `voice.log` carries `cost_inr` |
+| `VOICE_MAX_CALLS` | `10` | live calls on the server at once; more are refused with "too many calls" |
+| `VOICE_ANSWER_TIMEOUT_S` | `45` | one spoken answer gives up after this and says sorry |
+| `VOICE_LLM_USD_IN_PER_MTOK`, `_OUT_`, `_CACHE_READ_`, `_CACHE_WRITE_` | 2, 10, 0.10, 2.50 | the model's prices (Sonnet 5.5 list) for `llm_usd` |
+| `VOICE_COST_STT_PER_MIN`, `VOICE_COST_TTS_PER_KCHAR`, `VOICE_USD_INR` | | Sarvam's rupee rates from your plan, and the dollar rate: with all three each call also carries `stt_inr`, `tts_inr`, `cost_inr` |
 
 | `VOICE_MODEL` | `claude-sonnet-5-5` | the model for spoken answers (text chat keeps `CC_CHAT_MODEL`) |
 | `VOICE_EFFORT` | `low` | `low`, `medium` or `high`: lower answers sooner |
@@ -162,6 +166,81 @@ Phase 3, the full turn with warm caches (from the final transcript; add about 85
   said goes into the next turn as a note, so the assistant knows where it was cut off.
 - Echo guard: a transcript that arrives while the assistant's voice is still playing, with no barge-in
   from the page, is not taken as a question.
+
+## Protections (Phase 5)
+
+| Risk | What happens |
+|---|---|
+| Too many calls at once | Beyond `VOICE_MAX_CALLS` the ticket is refused (503), and a socket that slipped in closes with 4503. |
+| One user opening many calls | One live call per user, and `VOICE_CALLS_PER_HOUR`; the daily question limit of the text chat counts voice questions too. |
+| An answer that hangs (slow data, provider stall) | Cut off after `VOICE_ANSWER_TIMEOUT_S`; the caller hears "Sorry, I couldn't get that answer just now". |
+| The speech-to-text stream drops | Reconnected once, without telling the caller; a second drop ends the call ("stt-lost"). |
+| The voice service fails | The answer still comes as a caption and goes into the chat; the call screen says the voice is not available. |
+| A very long "question" | Cut at 800 characters before it reaches the model. |
+| Flooding the socket | Frame size, message size, JSON shape and audio rate are checked (see Messages); a breach closes the call. |
+| Words or audio in logs | `voice.log` holds timings, counts and costs only. The words live only in the user's own chat conversation. |
+| Who may call | Permission `sfwg_mis_ceo:run`, a single-use 30 s ticket tied to the caller's address, our own Origin only. The data tools are the text chat's, with the same access. |
+
+## Cost
+
+Every call's `call_end` line in `voice.log` carries the token counts (fresh input, output, cache reads, cache
+writes; the call-start warm-up included), the speech-to-text seconds and the characters spoken, plus
+`llm_usd`. `python -m app.api.voice.report` adds them up:
+
+```text
+Voice calls, last 7 day(s)
+  calls 22 by 2 people, 21.5 min, 35 questions
+  answers: {'ok': 30, 'interrupted': 2}  (needed data: 70%)
+  speed: transcript 171 ms after the end of speech (+600 ms silence); first audio p50 2875 ms, p90 6140 ms after the transcript
+  cost: model $0.0777 ...; Sarvam speech-to-text Rs ? (VOICE_COST_STT_PER_MIN), voice Rs ? (VOICE_COST_TTS_PER_KCHAR)
+```
+
+Measured 07-Dec on a real 4-question, 73 s call: tokens fresh in 99, out 714, cache read 101,601, cache
+write 19,802, so `llm_usd` 0.067, about $0.017 per question. Cache writes are three quarters of it: each answer adds
+the data it fetched to the cached conversation, and a call starting more than 5 minutes after the last one
+writes the instructions and tools again (about 14k tokens, $0.036). Sarvam's share depends on your plan rates
+(29.8 s of speech-to-text and 630 characters spoken on that call).
+
+## Turn it on in production (PowerShell, on the server)
+
+```powershell
+cd <MIS_APPLICATION>\ml-engine
+notepad .env     # add: VOICE_CALL_ENABLED=1  (SARVAM_API_KEY and CC_ANTHROPIC_API_KEY are already there)
+.\..\restart-mis.ps1
+# check: the phone icon appears in Ask (/m and the desktop panel) after a page reload
+venv\Scripts\python -m app.api.voice.report --days 1
+```
+
+Switching it off again is `VOICE_CALL_ENABLED=0` and a restart; the text chat is not affected either way.
+
+## Test checklist
+
+Automated (`venv\Scripts\python -m unittest tests.test_voice_gateway -v`, no network): tickets single-use /
+expiry / address; refusals 4401, 4403, 4503, 4400, 4413, 4429; turn flow with voice; filler before data; barge-in
+during the answer and during the filler; server full; answer time limit; voice lost (answer still shown);
+speech-to-text reconnect; cost arithmetic; flood check after a stall.
+
+By hand, on a phone (Android Chrome and iPhone Safari, installed PWA and browser) and on the desktop panel:
+
+| # | Do | Expect |
+|---|---|---|
+| 1 | Tap the phone icon, allow the mic | "Connecting", then "Listening" within ~2 s; the timer runs |
+| 2 | Deny the mic | A clear message how to allow it; no call starts |
+| 3 | Ask "Kal ki sale kitni thi?" | Your words as a live caption; a "one moment" line within ~2-3 s; the answer in Hinglish with crore / lakh |
+| 4 | Ask 8-10 questions in a row, with follow-ups ("usmein", "sirf Bihar ka", "aur stock?") | Each answered in context; nothing dropped |
+| 5 | Ask in English | Answer in English |
+| 6 | Talk over an answer | It stops at once and listens |
+| 7 | Mute, speak, unmute | Nothing is heard while muted |
+| 8 | Speaker off / on (phone) | Sound moves between earpiece-level and loud |
+| 9 | Hide captions / show captions | The panel toggles; the call goes on |
+| 10 | Stay silent 60 s | "Are you still there?", then the call ends |
+| 11 | Lock the phone or switch apps for a moment, come back | The call is still on (or ends cleanly, with a message) |
+| 12 | Turn Wi-Fi off and on mid-call | "Reconnecting...", then the call goes on (once) |
+| 13 | Start a call on a second device with the same login | The first one ends: "continued on another screen" |
+| 14 | End the call | The chat shows "Voice call · mm:ss" with each question and answer (tables on desktop) |
+| 15 | Type a follow-up after the call | It continues the call's conversation |
+| 16 | Bluetooth headset | Mic and voice both go through it |
+| 17 | Next day: `python -m app.api.voice.report --days 1` | The calls, speeds and cost are listed; no words |
 
 ## Try it locally (PowerShell)
 

@@ -37,6 +37,16 @@ def calls_per_hour() -> int:
     return _int("VOICE_CALLS_PER_HOUR", 20, 1, 500)
 
 
+def max_calls() -> int:
+    """Live calls on this server at once (every call holds two provider streams and a model turn)."""
+    return _int("VOICE_MAX_CALLS", 10, 1, 200)
+
+
+def answer_timeout_s() -> int:
+    """One spoken answer, data calls included, gives up after this and says sorry."""
+    return _int("VOICE_ANSWER_TIMEOUT_S", 45, 10, 180)
+
+
 def stt_provider() -> str:
     return (os.getenv("VOICE_STT_PROVIDER") or "sarvam").strip().lower()
 

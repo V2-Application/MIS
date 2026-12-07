@@ -93,6 +93,11 @@ async def ticket(request: Request, user: dict = Depends(run)):
     if gap:
         return _err(503, f"Voice calls are not set up yet: {gap} is missing on the server.", notConfigured=True)
     who = _who(user)
+    with _lock:
+        busy = len(_active) >= config.max_calls() and who not in _active
+    if busy:
+        metrics.event("refused", why="busy", live=len(_active))
+        return _err(503, "Too many calls on the server right now - please try again in a few minutes.")
     if not _rate_ok(who):
         return _err(429, "Too many calls in the last hour - please try again later.")
     try:
@@ -146,6 +151,8 @@ class VoiceCall:
         self.m: metrics.CallMetrics | None = None
         self._send_lock = asyncio.Lock()
         self._audio_in = 0             # bytes received this call (the flood check)
+        self._stt_audio_s = 0.0        # speech-to-text audio of streams replaced by a reconnect
+        self._stt_restarts = 0
         self._t0 = time.monotonic()
         self._last_activity = time.monotonic()
         self._last_keepalive = time.monotonic()
@@ -201,7 +208,13 @@ class VoiceCall:
     async def run(self) -> None:
         with _lock:
             old = _active.get(self.who)
-            _active[self.who] = self
+            full = old is None and len(_active) >= config.max_calls()
+            if not full:
+                _active[self.who] = self
+        if full:   # the ticket was issued just before the server filled up
+            metrics.event("refused", why="busy", live=len(_active))
+            await self.ws.close(code=4503, reason="too many calls")
+            return
         if old:
             await old.kick(4409, "replaced by a newer call", "replaced")
         watchdog = None
@@ -256,7 +269,8 @@ class VoiceCall:
             with _lock:
                 if _active.get(self.who) is self:
                     _active.pop(self.who, None)
-            usage = self.m.end(self._ended_reason, self.stt.audio_seconds if self.stt else 0) if self.m else None
+            stt_s = self._stt_audio_s + (self.stt.audio_seconds if self.stt else 0)
+            usage = self.m.end(self._ended_reason, stt_s) if self.m else None
             if self._ended_reason != "replaced":
                 await self.send({"type": "ended", "reason": self._ended_reason,
                                  "seconds": usage["seconds"] if usage else 0})
@@ -412,13 +426,40 @@ class VoiceCall:
         elif ev.kind == "error":
             metrics.event("stt_error", call=self.id, fatal=ev.fatal, why=str(ev.text)[:120],
                           audio_s=round(getattr(self.stt, "audio_bytes", 0) / 32000, 1))
+            if ev.fatal and self._stt_restarts < 1:
+                # One silent reconnect per call. Not from here: this runs on the old stream's reader,
+                # which closing that stream cancels.
+                self._stt_restarts += 1
+                asyncio.create_task(self._recover_stt())
+                return
             await self.send({"type": "error", "code": "stt", "message": "The speech service had a problem." if ev.fatal else ev.text,
                              "fatal": ev.fatal})
             if ev.fatal:
                 await self._end_from_server("stt-lost", 1011)
 
+    async def _recover_stt(self) -> None:
+        old = self.stt
+        t0 = time.monotonic()
+        try:
+            new = make_stt()
+            await new.start(self.lang, self.on_stt)
+        except Exception as e:  # noqa: BLE001
+            metrics.event("stt_reconnect", call=self.id, ok=False, why=type(e).__name__)
+            await self.send({"type": "error", "code": "stt", "message": "The speech service had a problem.", "fatal": True})
+            await self._end_from_server("stt-lost", 1011)
+            return
+        self._stt_audio_s += old.audio_seconds if old else 0
+        self.stt = new
+        metrics.event("stt_reconnect", call=self.id, ok=True, ms=int((time.monotonic() - t0) * 1000))
+        if old:
+            try:
+                await old.close()
+            except Exception:  # noqa: BLE001
+                pass
+
     async def on_turn(self, text: str) -> None:
         """One finished turn of the caller."""
+        text = text[:800]   # a minute of speech; anything longer is not a question
         busy = self._reply is not None and not self._reply.done()
         if (busy or time.monotonic() < self._speaking_until) and not self._barged and time.monotonic() < self._speaking_until + 0.3:
             # Heard while the assistant's voice is still playing and the page did not report a barge-in:
@@ -456,6 +497,10 @@ class VoiceCall:
         t0 = time.monotonic()
         res = await asyncio.gather(voice_llm.prewarm(), cc.voice_store_hint("HB05"), self._asof_task,
                                    return_exceptions=True)
+        if self.m and isinstance(res[0], dict):   # the warm-up is billed too
+            self.m.cache_write += res[0].get("written", 0)
+            self.m.cache_read += res[0].get("read", 0)
+            self.m.tokens_in += res[0].get("input", 0)
         metrics.event("prepared", call=self.id, ms=int((time.monotonic() - t0) * 1000),
                       cache=None if isinstance(res[0], BaseException) else res[0],
                       errors=[type(r).__name__ for r in res if isinstance(r, BaseException)] or None)
@@ -469,6 +514,11 @@ class VoiceCall:
             await cc.save_conv(t.result())
         except Exception:  # noqa: BLE001
             log.warning("voice call %s: conversation save failed", self.id)
+
+    async def _voice_lost(self, e: Exception) -> None:
+        metrics.event("tts_error", call=self.id, why=str(e)[:120])
+        await self.send({"type": "error", "code": "tts", "fatal": False,
+                         "message": "The voice is not available right now - answers are shown as text."})
 
     async def _say_only(self, text: str) -> None:
         """Speak a fixed line (limits, errors) - no model."""
@@ -518,9 +568,23 @@ class VoiceCall:
                 pass
             ctx = await voice_llm.build_ctx(text, asof)
             note, self._interrupted_note = self._interrupted_note, None
-            tts = await self.tts.take()
-            pump = asyncio.create_task(self._pump_audio(tts, marks))
+            try:
+                tts = await self.tts.take()
+            except TtsError as e:   # no voice for this answer: it still comes as a caption
+                await self._voice_lost(e)
+            voice_ok = tts is not None
+            pump = asyncio.create_task(self._pump_audio(tts, marks)) if tts else None
             chunker = SentenceChunker()
+
+            async def tts_say(line: str) -> None:
+                nonlocal voice_ok
+                if not voice_ok:
+                    return
+                try:
+                    await tts.say(line)
+                except TtsError as e:
+                    voice_ok = False
+                    await self._voice_lost(e)
             fillers: list[str] = []
             holder: asyncio.Task | None = None
 
@@ -529,7 +593,7 @@ class VoiceCall:
                 if not p:
                     return
                 spoken.append(p)
-                await tts.say(p)
+                await tts_say(p)
                 await self.send({"type": "caption", "who": "ai", "text": " ".join(spoken), "final": False})
 
             async def on_text(delta: str) -> None:
@@ -547,14 +611,14 @@ class VoiceCall:
                 if rnd == 0 and not spoken:
                     line = filler(self.lang)
                     fillers.append(line)
-                    await tts.say(line)
+                    await tts_say(line)
                     await self.send({"type": "caption", "who": "ai", "text": line, "final": False, "filler": True})
 
             async def hold_line() -> None:
                 await asyncio.sleep(HOLD_AFTER_S)
                 line = hold(self.lang)
                 fillers.append(line)
-                await tts.say(line)
+                await tts_say(line)
 
             async def on_tools(names) -> None:
                 nonlocal holder
@@ -571,9 +635,11 @@ class VoiceCall:
                         except Exception:  # noqa: BLE001
                             pass
 
-            res = await voice_llm.answer(conv, f"{note}\n{text}" if note else text, ctx, on_text=on_text,
-                                         on_tool_start=on_tool_start, on_tools=on_tools, on_visual=on_visual,
-                                         usage=usage, marks=marks)
+            res = await asyncio.wait_for(
+                voice_llm.answer(conv, f"{note}\n{text}" if note else text, ctx, on_text=on_text,
+                                 on_tool_start=on_tool_start, on_tools=on_tools, on_visual=on_visual,
+                                 usage=usage, marks=marks),
+                config.answer_timeout_s())
             if holder and not holder.done():
                 holder.cancel()
             rest = chunker.flush()
@@ -581,8 +647,14 @@ class VoiceCall:
                 await say(rest)
             if not spoken:
                 await say("Sorry, I don't have an answer for that.")
-            await tts.end()
-            await pump
+            if tts and voice_ok:
+                try:
+                    await tts.end()
+                    await pump
+                except TtsError as e:   # the voice dropped mid-answer: the caption below still has it all
+                    await self._voice_lost(e)
+            elif pump:
+                pump.cancel()
             await self.send({"type": "caption", "who": "ai", "text": " ".join(spoken), "final": True})
             self._turn_metrics(t_final, marks, usage, tts, res.get("tools") or [], "ok")
         except asyncio.CancelledError:
@@ -602,7 +674,7 @@ class VoiceCall:
             self._turn_metrics(t_final, marks, usage, tts, [], "interrupted")
             raise
         except Exception as e:  # noqa: BLE001
-            log.warning("voice call %s: reply failed: %s", self.id, e)
+            log.warning("voice call %s: reply failed: %s %s", self.id, type(e).__name__, e)
             if holder and not holder.done():
                 holder.cancel()
             if pump:
@@ -624,10 +696,13 @@ class VoiceCall:
         if self.m:
             self.m.tokens_in += usage.get("input", 0)
             self.m.tokens_out += usage.get("output", 0)
+            self.m.cache_read += usage.get("cacheRead", 0)
+            self.m.cache_write += usage.get("cacheWrite", 0)
             self.m.tts_chars += tts.chars if tts else 0
         metrics.event("reply", call=self.id, outcome=outcome, llm_first_ms=ms("llm_first"), tts_first_ms=ms("tts_first"),
                       total_ms=int((time.monotonic() - t_final) * 1000), tools=tools, tokens_in=usage.get("input", 0),
-                      tokens_out=usage.get("output", 0), cache_read=usage.get("cacheRead", 0), tts_chars=tts.chars if tts else 0)
+                      tokens_out=usage.get("output", 0), cache_read=usage.get("cacheRead", 0),
+                      cache_write=usage.get("cacheWrite", 0), tts_chars=tts.chars if tts else 0)
 
 
 HOLD_AFTER_S = 5.0   # data still loading this long after the calls went out: one more short line

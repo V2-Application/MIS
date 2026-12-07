@@ -72,6 +72,7 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
   const [captions, setCaptions] = useState([]);
   const [startedAt, setStartedAt] = useState(null);
   const [reconnecting, setReconnecting] = useState(false);
+  const [warning, setWarning] = useState(null);   // a problem the call carries on through (no voice: text only)
 
   const r = useRef({});            // audio graph, socket and timers of the live call
   const stateRef = useRef('idle');
@@ -188,6 +189,7 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
       case 'idle_warning': caption('ai', 'Are you still there?', true); break;
       case 'error':
         if (m.fatal) x.fatalMsg = String(m.message || '');
+        else if (m.code === 'tts' && m.message) setWarning(String(m.message).slice(0, 200));
         break;
       case 'ended': x.endedReason = m.reason; break;
       case 'audio_format': {
@@ -384,7 +386,7 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
   useEffect(() => () => { if (r.current.ctx) teardown(); }, [teardown]);
 
   return {
-    state, error, notice, muted, speaker, captions, startedAt, reconnecting,
+    state, error, notice, warning, muted, speaker, captions, startedAt, reconnecting,
     start, end, toggleMute, toggleSpeaker,
     userLevel, aiLevel,
   };

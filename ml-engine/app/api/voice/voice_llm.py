@@ -72,7 +72,8 @@ async def prewarm() -> dict:
                                        messages=[{"role": "user", "content": "warmup"}],
                                        output_config={"effort": EFFORT()}, betas=["server-side-fallback-2026-07-01"])
     u = getattr(r, "usage", None)
-    return {"written": getattr(u, "cache_creation_input_tokens", 0) or 0, "read": getattr(u, "cache_read_input_tokens", 0) or 0}
+    return {"written": getattr(u, "cache_creation_input_tokens", 0) or 0, "read": getattr(u, "cache_read_input_tokens", 0) or 0,
+            "input": getattr(u, "input_tokens", 0) or 0}
 
 
 async def answer(conv: dict, user_text: str, ctx: dict, *, on_text, on_tool_start=None, on_tools=None, on_visual=None,
@@ -113,7 +114,8 @@ async def answer(conv: dict, user_text: str, ctx: dict, *, on_text, on_tool_star
                     marks.setdefault("tool_start", time.monotonic())
                     await on_tool_start(rnd)
             resp = await stream.get_final_message()
-        for k, src in (("input", "input_tokens"), ("output", "output_tokens"), ("cacheRead", "cache_read_input_tokens")):
+        for k, src in (("input", "input_tokens"), ("output", "output_tokens"), ("cacheRead", "cache_read_input_tokens"),
+                       ("cacheWrite", "cache_creation_input_tokens")):
             usage[k] = usage.get(k, 0) + (getattr(resp.usage, src, 0) or 0)
         stop = resp.stop_reason
         content = [cc.block_dict(b) for b in (resp.content or [])]

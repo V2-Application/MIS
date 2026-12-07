@@ -23,9 +23,9 @@ from starlette.websockets import WebSocketDisconnect  # noqa: E402
 import asyncio  # noqa: E402
 
 from app.api import ceo_chat as cc  # noqa: E402
-from app.api.voice import gateway, tickets, voice_llm  # noqa: E402
+from app.api.voice import config, gateway, metrics, tickets, voice_llm  # noqa: E402
 from app.api.voice.stt_base import ISttProvider, SttEvent  # noqa: E402
-from app.api.voice.tts_base import ITtsProvider, TtsStream  # noqa: E402
+from app.api.voice.tts_base import ITtsProvider, TtsError, TtsStream  # noqa: E402
 
 ORIGIN = {"origin": "http://localhost:5174"}
 USER = {"id": 1, "username": "unit"}
@@ -343,6 +343,104 @@ class Socket(unittest.TestCase):
         self.bad_after_start(flood, 4429)
 
 
+class BrokenTtsStream(FakeTtsStream):
+    async def say(self, text):
+        raise TtsError("voice service down")
+
+
+class FlakyStt(FakeStt):
+    """The first stream drops (fatal) on the first audio; the reconnected one works."""
+    made = 0
+
+    async def start(self, lang, on_event):
+        await super().start(lang, on_event)
+        FlakyStt.made += 1
+        self.first = FlakyStt.made == 1
+
+    async def send(self, pcm):
+        if self.first:
+            self.first = False
+            await self.on(SttEvent("error", text="speech stream closed (1011)", fatal=True))
+            return
+        await super().send(pcm)
+
+
+class Hardening(Socket):
+    """Phase 5: server-wide call limit, answer time limit, voice loss, speech-to-text reconnect."""
+
+    def test_server_full(self):
+        os.environ["VOICE_MAX_CALLS"] = "1"
+        gateway._active["someone-else"] = object()
+        try:
+            self.closed_with(self.url(), ORIGIN, 4503)
+        finally:
+            gateway._active.pop("someone-else", None)
+            os.environ.pop("VOICE_MAX_CALLS", None)
+
+    def test_answer_time_limit(self):
+        FakeLlm.slow = True
+        orig = config.answer_timeout_s
+        config.answer_timeout_s = lambda: 0.3
+        try:
+            with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+                self._started(ws)
+                self.speak(ws)
+                got = self.collect(ws, lambda m: m.get("type") == "error" and m.get("code") == "reply")
+                self.assertFalse(got[-1]["fatal"])
+                sorry = self.collect(ws, lambda m: m.get("who") == "ai" and m.get("final"))[-1]
+                self.assertIn("Sorry", sorry["text"])
+        finally:
+            config.answer_timeout_s = orig
+
+    def test_voice_lost_answer_still_shown(self):
+        class BrokenTts(FakeTts):
+            async def open(self, lang):
+                return BrokenTtsStream()
+        gateway.make_tts = lambda: BrokenTts()
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self._started(ws)
+            self.speak(ws)
+            got = self.collect(ws, lambda m: m.get("who") == "ai" and m.get("final"))
+            warn = [m for m in got if isinstance(m, dict) and m.get("type") == "error"]
+            self.assertTrue(warn and warn[0]["code"] == "tts" and not warn[0]["fatal"])
+            self.assertFalse(any(isinstance(m, bytes) for m in got))
+            self.assertEqual(got[-1]["text"], "Kal ki total sale lagbhag 20 crore thi. Pichhle hafte se 5 percent zyada.")
+
+    def test_stt_reconnects_once(self):
+        FlakyStt.made = 0
+        gateway.make_stt = lambda: FlakyStt()
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self._started(ws)
+            ws.send_bytes(b"\1\0" * 640)      # the first stream drops on this
+            ws.send_text('{"type":"ping"}')
+            self.collect(ws, lambda m: m.get("type") == "pong")
+            for _ in range(20):                  # the reconnect runs as its own task
+                if FlakyStt.made == 2:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(FlakyStt.made, 2)
+            self.speak(ws)
+            got = self.collect(ws, lambda m: m.get("who") == "ai" and m.get("final"))
+            self.assertFalse(any(isinstance(m, dict) and m.get("type") in ("ended", "error") for m in got))
+
+
+class Cost(unittest.TestCase):
+    def test_llm_cost_counts_cache(self):
+        c = metrics.cost(60, tok_in=1000, tok_out=2000, cache_read=100_000, cache_write=20_000, tts_chars=500)
+        # 1000*2 + 2000*10 + 100000*0.10 + 20000*2.50 = 82000 per million
+        self.assertAlmostEqual(c["llm_usd"], 0.082)
+        self.assertIsNone(c["cost_inr"])
+
+    def test_rupees_when_rates_set(self):
+        os.environ.update(VOICE_COST_STT_PER_MIN="0.5", VOICE_COST_TTS_PER_KCHAR="2", VOICE_USD_INR="85")
+        try:
+            c = metrics.cost(120, 0, 0, 0, 0, 1500)
+            self.assertEqual((c["stt_inr"], c["tts_inr"], c["cost_inr"]), (1.0, 3.0, 4.0))
+        finally:
+            for k in ("VOICE_COST_STT_PER_MIN", "VOICE_COST_TTS_PER_KCHAR", "VOICE_USD_INR"):
+                os.environ.pop(k, None)
+
+
 class FloodCheck(unittest.TestCase):
     def call(self, age_s):
         c = object.__new__(gateway.VoiceCall)
@@ -356,6 +454,15 @@ class FloodCheck(unittest.TestCase):
     def test_faster_than_real_time_refused(self):
         c = self.call(2)    # 2 s into the call: 10 s of audio is a flood
         self.assertFalse(all(c._take_audio(1280) for _ in range(250)))
+
+
+def load_tests(loader, tests, pattern):
+    """Hardening reuses Socket's helpers; run only its own tests, not Socket's a second time."""
+    suite = unittest.TestSuite()
+    for cls in (Tickets, Socket, Hardening, Cost, FloodCheck):
+        names = [n for n in loader.getTestCaseNames(cls) if cls is not Hardening or n in vars(Hardening)]
+        suite.addTests(cls(n) for n in names)
+    return suite
 
 
 if __name__ == "__main__":
