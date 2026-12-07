@@ -66,8 +66,9 @@ def owned_kind_sql(col: str = "VIEW_KIND") -> str:
 
 
 _sched_env = os.getenv("DUMP_SCHEDULER_ENABLED")
-# OFF unless DUMP_SCHEDULER_ENABLED says otherwise (Node defaulted to on). Sale Plan fires every MIS
-# schedule too, so an unset value here must never mean "run them all a second time".
+# OFF unless DUMP_SCHEDULER_ENABLED says otherwise (Node defaulted to on). Production sets 1: since
+# 02-Dec-2026 Sale Plan no longer fires MIS schedules, so this app is the only one that does. Dev and
+# PCs on the same Snowflake leave it unset/0, so an unset value must never mean "run them a second time".
 SCHEDULER_ENABLED = not re.match(r"^(0|false|no|off)$", trim("0" if _sched_env is None else _sched_env), re.I)
 
 # ══ Instance identity / constants (index.js) ══════════════════════════════════════════════════
@@ -1949,8 +1950,8 @@ def _sweep_root(base):
 
 
 def init_dump_scheduler():
-    """initDumpScheduler. Crons off (DUMP_SCHEDULER_ENABLED=0): the other app owns these schedules,
-    so its runs and staging are left alone - reaping here could kill a dump it is writing now."""
+    """initDumpScheduler. Crons off (DUMP_SCHEDULER_ENABLED=0, dev): another instance (production) owns
+    these schedules, so its runs and staging are left alone - reaping here could kill a dump it is writing now."""
     if SCHEDULER_ENABLED:
         reap_orphan_runs()
         sweep_stale_staging()

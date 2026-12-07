@@ -60,7 +60,7 @@ copy ml-engine\.env.example ml-engine\.env      # then edit: Snowflake, JWT, mai
 # also frontend\.env if your PC has one
 ```
 
-Check in `ml-engine\.env`: `PORT=3101`, `MIS_FRONT_DOOR=1` and `DUMP_SCHEDULER_ENABLED=0` (see the main README).
+Check in `ml-engine\.env`: `PORT=3101`, `MIS_FRONT_DOOR=1` and `DUMP_SCHEDULER_ENABLED=1` (production only - see the main README).
 
 ### 4. Install and test once by hand
 
@@ -78,18 +78,29 @@ pm2 logs mis-service --lines 40          # wait for "Application startup complet
 ```
 
 Open `http://localhost:5174` and log in. If that works, the server is good. Close any old
-"MIS app" / "MIS frontend" windows (restart-mis.bat): PM2 runs the app from now on.
+"MIS app" / "MIS frontend" windows from an old restart-mis.bat: PM2 runs the app from now on.
 
 ### 5. Start the app when the server reboots
 
 ```powershell
 pm2 save
+.\register-restart-task.bat
+```
+
+That creates Task Scheduler folder `\MIS APPLICATION\` with two hidden tasks (SYSTEM, no windows):
+**MIS Start at Boot** (`pm2 resurrect` at startup) and **MIS Restart** (click Run to restart both).
+
+<details><summary>Old manual version (before 07-Dec-2026)</summary>
+
+```powershell
 $pm2 = "$env:APPDATA\npm\pm2.cmd"
 $act = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c set PM2_HOME=C:\pm2&& `"$pm2`" resurrect"
 $trg = New-ScheduledTaskTrigger -AtStartup
 Register-ScheduledTask -TaskName 'MIS PM2 resurrect' -Action $act -Trigger $trg `
   -User "$env:USERDOMAIN\$env:USERNAME" -Password (Read-Host 'Windows password') -RunLevel Highest
 ```
+
+</details>
 
 ### 6. GitHub runner
 
@@ -130,7 +141,7 @@ Prod is not touched. Same steps as above, with these differences:
   ```
   PORT=3102
   RT_COOKIE_NAME=mis_dev_rt        # else logging in to dev on the same host logs you out of prod
-  DUMP_SCHEDULER_ENABLED=0
+  DUMP_SCHEDULER_ENABLED=0         # prod fires the schedules; dev on too = every dump twice
   ```
   Dev reads the same Snowflake as prod unless you point its `.env` at other databases.
 * **Step 4** - start it as dev: `$env:MIS_ENV='dev'; pm2 start deploy\ecosystem.config.js`, then open `http://localhost:5175`.

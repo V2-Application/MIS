@@ -1,110 +1,81 @@
 # ============================================================
-#  Restart V2 MIS so code changes take effect.
-#  Double-click restart-mis.bat, or run Task Scheduler \DFS\MIS-Restart, or:
-#    powershell -ExecutionPolicy Bypass -File restart-mis.ps1            (all services)
-#    powershell -ExecutionPolicy Bypass -File restart-mis.ps1 -NoBuild   (skip frontend build)
+#  Restart V2 MIS in the background - no console windows.
+#  The app runs under PM2 (PM2_HOME C:\pm2, processes mis-service + mis-frontend), the same
+#  processes deploy\deploy.ps1 starts and Task Scheduler \MIS APPLICATION\MIS Start at Boot resurrects.
 #
-#  1. stops the MIS app (3101), the frontend (5174), and any old ml-engine
-#     left on 8188 from before the Node -> Python merge
-#  2. rebuilds frontend\dist (the frontend serves the BUILT files)
-#  3. starts the MIS app (ml-engine, Python, on 127.0.0.1:3101 - it is the
-#     whole backend since 02-Dec-2026; mis-service/Node is gone) and the
-#     frontend (vite preview), each in its own console window, then checks them
+#  Task Scheduler \MIS APPLICATION\MIS Restart, double-click restart-mis.bat, or:
+#    powershell -ExecutionPolicy Bypass -File restart-mis.ps1            (restart only)
+#    powershell -ExecutionPolicy Bypass -File restart-mis.ps1 -Build     (rebuild frontend\dist first)
 #
-#  Self-elevates, like restart-dfs.ps1, so it can stop services that were
-#  started elevated.
+#  A normal code change needs none of this: push to main and the runner deploys and restarts.
+#  Use it after editing ml-engine\.env on the server.
+#
+#  Until 07-Dec-2026 this script started the app itself in two cmd windows ("MIS app" on :3101 and
+#  "MIS frontend"). With PM2 also running the app that made a SECOND backend, and with the Dump
+#  Scheduler on, every dump ran twice. It now only drives PM2, and closes those windows if left open.
 # ============================================================
-param([switch]$NoBuild, [switch]$NoPause)   # -NoPause: close by itself (used by the \DFS\MIS-Restart task)
+param([switch]$Build, [switch]$NoPause, [switch]$NoBuild)   # -NoBuild: accepted for old callers (it is the default)
 
 $ROOT = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$($MyInvocation.MyCommand.Path)`"")
-    if ($NoBuild) { $a += '-NoBuild' }
+    if ($Build)   { $a += '-Build' }
     if ($NoPause) { $a += '-NoPause' }
     Start-Process powershell -Verb RunAs -ArgumentList $a
     exit
 }
 
-# Fresh PATH so node/npm/python are found even in an old shell.
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+if (-not $env:PM2_HOME) { $env:PM2_HOME = 'C:\pm2' }
+$pm2 = (Get-Command pm2 -ErrorAction SilentlyContinue).Source
+if (-not $pm2) { $pm2 = Join-Path $env:APPDATA 'npm\pm2.cmd' }
 
-Write-Host "`n[1/3] Stopping MIS services..." -ForegroundColor Cyan
-foreach ($port in 8188, 3101, 5174) {
-    $pids = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
-    if (-not $pids.Count) { Write-Host "  :$port was not running" -ForegroundColor DarkGray }
-    foreach ($p in $pids) {
-        if ($p -gt 10) {
-            # Kill the whole tree (cmd -> npm -> node / python).
-            & taskkill.exe /PID $p /T /F | Out-Null
-            Write-Host "  :$port stopped (pid $p)"
-        }
-    }
-}
-# Also close the console windows this script opened last time (titled "MIS ...").
+# 1. Close windowed copies left by the old version of this script (never PM2's own processes).
 Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" |
-    Where-Object { $_.CommandLine -like "*MIS_APPLICATION*" -and $_.CommandLine -match 'npm|vite|node|uvicorn' } |
-    ForEach-Object { & taskkill.exe /PID $_.ProcessId /T /F | Out-Null }
-Start-Sleep -Seconds 3
-# A killed process can hold its port for a few seconds; starting the app before :3101 is free makes
-# it exit at once ("address already in use") and the check below then reports FAIL.
-foreach ($i in 1..30) {
-    if (-not (Get-NetTCPConnection -State Listen -LocalPort 3101 -ErrorAction SilentlyContinue)) { break }
-    Start-Sleep -Seconds 1
-}
-
-# Python packages: install requirements.txt into the live venv when it changed (same stamp as the deploy
-# workflow). Done HERE, with the app stopped, because Windows locks a running app's package files.
-$req   = Join-Path $ROOT 'ml-engine\requirements.txt'
-$py    = Join-Path $ROOT 'ml-engine\venv\Scripts\python.exe'
-$stamp = Join-Path $ROOT 'ml-engine\venv\.requirements.sha256'
-$reqHash = (Get-FileHash $req -Algorithm SHA256).Hash
-if (-not (Test-Path $stamp) -or (Get-Content $stamp -Raw).Trim() -ne $reqHash) {
-    Write-Host "`n[1b] requirements.txt changed - installing Python packages..." -ForegroundColor Cyan
-    & $py -m pip install --disable-pip-version-check -q -r $req
-    if ($LASTEXITCODE -eq 0) {
-        Set-Content -Path $stamp -Value $reqHash -Encoding ascii
-        Write-Host "  packages installed"
-    } else {
-        Write-Host "  !! pip install FAILED - see above. The app will start on whatever is installed." -ForegroundColor Red
+    Where-Object { $_.CommandLine -like "*$ROOT*" -and $_.CommandLine -match 'uvicorn|vite' } |
+    ForEach-Object {
+        Write-Host "  closing old window (pid $($_.ProcessId))"
+        & taskkill.exe /PID $_.ProcessId /T /F | Out-Null
     }
-}
 
-if (-not $NoBuild) {
-    Write-Host "`n[2/3] Building frontend..." -ForegroundColor Cyan
+# 2. Optional frontend build (the deploy builds it; only needed after a hand edit on the server).
+if ($Build) {
+    Write-Host "`nBuilding frontend..." -ForegroundColor Cyan
     Push-Location (Join-Path $ROOT 'frontend')
     npm run build
     $ok = ($LASTEXITCODE -eq 0)
     Pop-Location
-    if (-not $ok) { Write-Host "  !! frontend build FAILED - the old build will be served. Fix the error above." -ForegroundColor Red }
-} else {
-    Write-Host "`n[2/3] Skipping frontend build (-NoBuild)" -ForegroundColor DarkGray
+    if (-not $ok) { Write-Host "  !! frontend build FAILED - the old build stays." -ForegroundColor Red }
 }
 
-Write-Host "`n[3/3] Starting services..." -ForegroundColor Cyan
-$svc = Join-Path $ROOT 'ml-engine'
-$fe  = Join-Path $ROOT 'frontend'
-# One process: in-flight dumps, the Dump Scheduler and its run guard live in memory, so never add workers.
-# --no-proxy-headers: else uvicorn takes the browser's X-Forwarded-For as the peer and the local-only
-# guard refuses every LAN user. The app reads X-Forwarded-For itself.
-Start-Process cmd.exe -ArgumentList '/k', "title MIS app && cd /d `"$svc`" && venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 3101 --timeout-keep-alive 75 --no-proxy-headers"
-Start-Sleep -Seconds 2
-Start-Process cmd.exe -ArgumentList '/k', "title MIS frontend && cd /d `"$fe`" && npx vite preview"
-Write-Host "  opened two windows: 'MIS app' and 'MIS frontend' - leave them open."
+# 3. Restart under PM2, or start it if PM2 does not know the processes yet.
+Write-Host "`nRestarting mis-service and mis-frontend under PM2 ($env:PM2_HOME)..." -ForegroundColor Cyan
+& $pm2 restart mis-service mis-frontend
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "  not in PM2 yet - starting from deploy\ecosystem.config.js"
+    Push-Location $ROOT
+    & $pm2 start deploy\ecosystem.config.js
+    & $pm2 save --force | Out-Null
+    Pop-Location
+}
 
+# 4. Check both answer. The service port comes from ml-engine\.env, as in deploy\ecosystem.config.js.
+$svcPort = 3101
+$envFile = Join-Path $ROOT 'ml-engine\.env'
+if (Test-Path $envFile) {
+    $m = Select-String -Path $envFile -Pattern '^\s*PORT\s*=\s*(\d+)' | Select-Object -First 1
+    if ($m) { $svcPort = [int]$m.Matches[0].Groups[1].Value }
+}
 $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-# HTTPS on the LAN address (03-Dec-2026): vite preview serves https when deploy\tls\make-lan-cert.py
-# has made the certificate (frontend\vite.config.js). -k: this check only asks "is it up".
 $tlsDir = if ($env:MIS_TLS_DIR) { $env:MIS_TLS_DIR } else { 'C:\ProgramData\V2MIS\tls' }
 $feScheme = if ((Test-Path (Join-Path $tlsDir 'mis-lan.crt')) -and (Test-Path (Join-Path $tlsDir 'mis-lan.key'))) { 'https' } else { 'http' }
 $checks = @(
-    @{ Name = 'MIS app (3101)';     Url = 'http://127.0.0.1:3101/health' },
+    @{ Name = "MIS app ($svcPort)"; Url = "http://127.0.0.1:$svcPort/health" },
     @{ Name = 'Frontend (5174)';    Url = "$($feScheme)://127.0.0.1:5174/" }
 )
-Write-Host "  checking each service (up to 3 min each)..."
 foreach ($c in $checks) {
-    Write-Host ("  ...  {0}" -f $c.Name) -ForegroundColor DarkGray
     $up = $false
     foreach ($i in 1..60) {
         $code = & $curl -s -k -o NUL -w '%{http_code}' --max-time 5 $c.Url
@@ -112,13 +83,8 @@ foreach ($c in $checks) {
         Start-Sleep -Seconds 3
     }
     if ($up) { Write-Host ("  OK   {0}" -f $c.Name) -ForegroundColor Green }
-    else     { Write-Host ("  FAIL {0} - look at its console window" -f $c.Name) -ForegroundColor Red }
+    else     { Write-Host ("  FAIL {0} - see: pm2 logs mis-service" -f $c.Name) -ForegroundColor Red }
 }
 
-Write-Host "`nDone. Open $($feScheme)://localhost:5174 (LAN: $($feScheme)://192.168.149.119:5174) and refresh with Ctrl+F5." -ForegroundColor Green
-if ($NoPause) {
-    Write-Host "This window closes in 20 seconds."
-    Start-Sleep -Seconds 20
-} else {
-    Read-Host "Press Enter to close"
-}
+Write-Host "`nDone. Logs: $env:PM2_HOME\logs\mis-service-*.log" -ForegroundColor Green
+if (-not $NoPause) { Read-Host "Press Enter to close" }
