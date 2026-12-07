@@ -13,6 +13,10 @@ os.environ.setdefault("JWT_SECRET", "unit-test-only")
 os.environ["VOICE_CALL_ENABLED"] = "1"
 os.environ["VOICE_STT_PROVIDER"] = "sarvam"
 os.environ.setdefault("SARVAM_API_KEY", "unit-test-only")
+# config.missing() also wants a voice (TTS) and an assistant key. Set here so the tests do not depend on
+# a real ml-engine/.env: the CI runner has none, and every call would be refused with 4503 "switched off".
+os.environ["VOICE_TTS_PROVIDER"] = "sarvam"
+os.environ.setdefault("CC_ANTHROPIC_API_KEY", "unit-test-only")
 os.environ["CC_SDK_PRELOAD"] = "0"   # no background SDK import in unit tests
 os.environ["VOICE_LOG_DIR"] = __import__("tempfile").mkdtemp(prefix="voice-test-")   # keep fake calls out of logs/voice.log
 
