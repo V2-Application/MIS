@@ -30,9 +30,42 @@ if (-not $isAdmin) {
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 if (-not $env:PM2_HOME) { $env:PM2_HOME = 'C:\pm2' }
 $pm2 = (Get-Command pm2 -ErrorAction SilentlyContinue).Source
-if (-not $pm2) { $pm2 = Join-Path $env:APPDATA 'npm\pm2.cmd' }
+if (-not $pm2) {
+    $cand = Join-Path $env:APPDATA 'npm\pm2.cmd'
+    if (Test-Path $cand) { $pm2 = $cand }
+}
+
+# NO PM2 ON THIS MACHINE (07-Dec-2026): a PC without PM2 (a dev / LAN box, not the deploy server) used to
+# have its two app windows closed in step 1 and then fail at `& $pm2` - leaving the app down. Here the
+# script keeps the windowed mode instead: stop what holds the ports, start the same two windows. Only
+# one backend either way (PM2 is absent), so the double-dump problem PM2 mode fixes cannot happen.
+if (-not $pm2) {
+    Write-Host "`nPM2 is not installed here - restarting in two windows ('MIS app', 'MIS frontend')." -ForegroundColor Yellow
+    foreach ($port in 3101, 5174) {
+        Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { $_ -gt 10 } |
+            ForEach-Object { & taskkill.exe /PID $_ /T /F | Out-Null; Write-Host "  :$port stopped (pid $_)" }
+    }
+    Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" |
+        Where-Object { $_.CommandLine -like "*$ROOT*" -and $_.CommandLine -match 'uvicorn|vite' } |
+        ForEach-Object { & taskkill.exe /PID $_.ProcessId /T /F | Out-Null }
+    foreach ($i in 1..30) {
+        if (-not (Get-NetTCPConnection -State Listen -LocalPort 3101 -ErrorAction SilentlyContinue)) { break }
+        Start-Sleep -Seconds 1
+    }
+    if ($Build) {
+        Push-Location (Join-Path $ROOT 'frontend'); npm run build; Pop-Location
+    }
+    $svc = Join-Path $ROOT 'ml-engine'
+    $fe  = Join-Path $ROOT 'frontend'
+    Start-Process cmd.exe -ArgumentList '/k', "title MIS app && cd /d `"$svc`" && venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 3101 --timeout-keep-alive 75 --no-proxy-headers"
+    Start-Sleep -Seconds 2
+    Start-Process cmd.exe -ArgumentList '/k', "title MIS frontend && cd /d `"$fe`" && npx vite preview"
+    $windowed = $true
+}
 
 # 1. Close windowed copies left by the old version of this script (never PM2's own processes).
+if (-not $windowed) {
 Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" |
     Where-Object { $_.CommandLine -like "*$ROOT*" -and $_.CommandLine -match 'uvicorn|vite' } |
     ForEach-Object {
@@ -60,6 +93,7 @@ if ($LASTEXITCODE -ne 0) {
     & $pm2 save --force | Out-Null
     Pop-Location
 }
+}   # end PM2 mode
 
 # 4. Check both answer. The service port comes from ml-engine\.env, as in deploy\ecosystem.config.js.
 $svcPort = 3101
@@ -83,8 +117,9 @@ foreach ($c in $checks) {
         Start-Sleep -Seconds 3
     }
     if ($up) { Write-Host ("  OK   {0}" -f $c.Name) -ForegroundColor Green }
-    else     { Write-Host ("  FAIL {0} - see: pm2 logs mis-service" -f $c.Name) -ForegroundColor Red }
+    else     { Write-Host ("  FAIL {0} - see: {1}" -f $c.Name, $(if ($windowed) { 'its console window' } else { 'pm2 logs mis-service' })) -ForegroundColor Red }
 }
 
-Write-Host "`nDone. Logs: $env:PM2_HOME\logs\mis-service-*.log" -ForegroundColor Green
+if ($windowed) { Write-Host "`nDone. Leave the 'MIS app' and 'MIS frontend' windows open." -ForegroundColor Green }
+else { Write-Host "`nDone. Logs: $env:PM2_HOME\logs\mis-service-*.log" -ForegroundColor Green }
 if (-not $NoPause) { Read-Host "Press Enter to close" }
