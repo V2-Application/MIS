@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ArrowUpRight, Download, FileSpreadsheet, Maximize2, Mic, MicOff, Minimize2, Paperclip, RotateCcw, Send, Sparkles, X,
+  ArrowUpRight, Download, FileSpreadsheet, Maximize2, Mic, MicOff, Minimize2, Paperclip, Phone, RotateCcw, Send, Sparkles, X,
 } from 'lucide-react';
+import { VoiceCallButton } from '../voice/VoiceCallOverlay';
+import { useCallTranscript } from '../voice/callTranscript';
 import {
   getCcChatStatus, askCc, askCcWithWorkbook, downloadCcChatFile, resetCcChat, getAskSttStatus, transcribeAsk,
 } from '../../services/commandCenterApi';
@@ -29,6 +31,7 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
   const [status, setStatus] = useState(null);
   const [convId, setConvId] = useState(null);
   const [msgs, setMsgs] = useState([]);
+  const onCallEvent = useCallTranscript({ setMsgs, setConvId, rich: true });
   const [text, setText] = useState('');
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -131,6 +134,10 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
             </div>
             <div className="text-[11px] text-content-muted">{subtitle}</div>
           </div>
+          {(status?.voiceCall || import.meta.env.DEV) && (
+            <VoiceCallButton className={iconBtn} size={16} maxMinutes={status?.voiceMaxMinutes} title={title} lang={lang} convId={convId}
+                             disabled={!pageCan('run', CC)} onOpen={() => { releaseMic(); setVoiceMsg(null); }} onCallEvent={onCallEvent} />
+          )}
           <button type="button" onClick={reset} disabled={!pageCan('run', CC)} title="New conversation" className={iconBtn}><RotateCcw size={16} /></button>
           <button type="button" onClick={() => setFull((f) => !f)} title={full ? 'Exit full screen (Esc)' : 'Full screen'}
                   aria-label={full ? 'Exit full screen' : 'Full screen'} className={iconBtn}>
@@ -179,6 +186,12 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
                     </div>
                   ))}
                   {m.diag.ok && <div className="mt-1 text-content-muted">All checks pass now - try the question again.</div>}
+                </div>
+              ) : m.role === 'call' ? (
+                <div className="flex items-center gap-2 py-0.5 text-[11.5px] text-content-muted" role="separator">
+                  <span className="h-px flex-1 bg-line" />
+                  <Phone size={12} aria-hidden="true" /><span className="font-semibold text-content-secondary">{m.text}</span>{m.at && <span>· {m.at}</span>}
+                  <span className="h-px flex-1 bg-line" />
                 </div>
               ) : m.role === 'note' ? (
                 <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-content">{m.text}</div>

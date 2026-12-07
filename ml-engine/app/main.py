@@ -193,6 +193,8 @@ app.include_router(_api_sp_dumps.router, prefix="/api/saleplan", tags=["api"])  
 app.include_router(_api_sp_files.router, prefix="/api/saleplan", tags=["api"])
 from .api import ask_stt as _api_ask_stt  # noqa: E402
 app.include_router(_api_ask_stt.router, prefix="/api/saleplan/ceo/chat/stt", tags=["api"])   # Ask voice -> text (Sarvam)
+from .api.voice import gateway as _api_voice  # noqa: E402
+app.include_router(_api_voice.router, prefix="/api/saleplan/ceo/voice", tags=["api"])   # Ask Voice Call (07-Dec-2026)
 from .api import ceo_chat as _api_ceo_chat  # noqa: E402
 # Ask / chat first: the more specific prefix must answer before the CEO router's own paths.
 app.include_router(_api_ceo_chat.router, prefix="/api/saleplan/ceo/chat", tags=["api"])

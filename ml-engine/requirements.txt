@@ -21,3 +21,6 @@ bcrypt==4.2.1
 # filelock stays < 4 (snowflake-connector caps it); its CVEs concern local lock files only.
 pyOpenSSL==26.5.1
 PyJWT==2.15.1
+# Voice Call (07-Dec-2026): the gateway talks to Sarvam / Deepgram with websockets.asyncio (>= 13).
+# Already pulled in by uvicorn[standard]; pinned so a resolver change cannot drop it.
+websockets==17.4

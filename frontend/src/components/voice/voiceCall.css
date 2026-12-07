@@ -1,0 +1,171 @@
+/* Voice Call screen (components/voice/VoiceCallOverlay.jsx, 07-Dec-2026).
+   Always dark, like a phone call, in either app theme. Exempt from the desktop Calibri 8pt rule
+   (index.css), like the mobile Ask app: it is a full-screen call, read at arm's length.
+   --u / --a / --lvl (0..1) are written every frame by the orb's animation loop. */
+
+.vc-root {
+  --vc-user: 34 211 238;     /* cyan-400   - the caller */
+  --vc-ai: 129 140 248;      /* indigo-400 - the assistant (brand family) */
+  --vc-idle: 148 163 184;    /* slate-400 */
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  color: #e5e7eb;
+  background:
+    radial-gradient(120% 80% at 50% 0%, rgb(49 46 129 / 0.55), transparent 60%),
+    radial-gradient(90% 60% at 50% 100%, rgb(8 47 73 / 0.6), transparent 65%),
+    #070912;
+  font-family: Inter, 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 16px;
+  line-height: 1.4;
+  -webkit-tap-highlight-color: transparent;
+  animation: vc-in 0.28s ease-out;
+  overscroll-behavior: contain;
+  touch-action: manipulation;
+}
+@keyframes vc-in { from { opacity: 0; transform: scale(1.02); } to { opacity: 1; transform: none; } }
+
+.vc-shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+/* ── Top bar ── */
+.vc-top { display: flex; align-items: center; gap: 12px; padding: 14px 18px 0; }
+.vc-title { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; text-align: center; padding-left: 44px; }
+.vc-name { font-size: 15px; font-weight: 600; letter-spacing: 0.02em; color: #f8fafc; }
+.vc-sub { display: flex; align-items: center; gap: 8px; margin-top: 2px; font-size: 13px; color: #94a3b8; }
+.vc-timer { font-variant-numeric: tabular-nums; }
+.vc-test {
+  padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+  color: #fbbf24; background: rgb(251 191 36 / 0.12); border: 1px solid rgb(251 191 36 / 0.3);
+}
+.vc-icon {
+  width: 44px; height: 44px; display: grid; place-items: center; border-radius: 999px; color: #cbd5e1; background: transparent; border: 0;
+}
+.vc-icon:active { background: rgb(255 255 255 / 0.08); }
+.vc-top:not(:has(.vc-icon)) .vc-title { padding-right: 44px; }
+
+/* ── Stage: orb + captions ── */
+.vc-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 8px 20px; }
+.vc-orb-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; width: 100%; }
+.vc-state { font-size: 17px; font-weight: 500; color: #e2e8f0; min-height: 24px; transition: color 0.3s; }
+.vc-hint, .vc-note { max-width: 320px; text-align: center; font-size: 14px; color: #94a3b8; margin: 0; }
+.vc-error {
+  max-width: 340px; text-align: center; font-size: 14.5px; margin: 0; padding: 10px 14px; border-radius: 12px;
+  color: #fecaca; background: rgb(239 68 68 / 0.12); border: 1px solid rgb(239 68 68 / 0.3);
+}
+
+/* ── The orb ── */
+.vc-orb {
+  --lvl: 0; --u: 0; --a: 0;
+  --c: var(--vc-idle);
+  position: relative;
+  width: min(56vw, 240px);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+}
+.vc-orb--listening { --c: var(--vc-user); }
+.vc-orb--speaking { --c: var(--vc-ai); }
+.vc-orb--thinking { --c: var(--vc-ai); }
+.vc-orb > span { position: absolute; inset: 0; border-radius: 50%; transition: background 0.35s, box-shadow 0.35s, opacity 0.35s; }
+.vc-orb-core {
+  inset: 14% !important;
+  background:
+    radial-gradient(circle at 35% 30%, rgb(255 255 255 / 0.85), transparent 28%),
+    radial-gradient(circle at 50% 55%, rgb(var(--c)), rgb(var(--c) / 0.55) 60%, rgb(var(--c) / 0.25) 100%);
+  box-shadow: 0 0 calc(30px + var(--lvl) * 70px) rgb(var(--c) / 0.55), inset 0 -10px 30px rgb(0 0 0 / 0.35);
+  transform: scale(calc(0.92 + var(--lvl) * 0.2));
+  transition: transform 0.08s linear, background 0.35s, box-shadow 0.12s;
+}
+.vc-orb-halo {
+  background: radial-gradient(circle, rgb(var(--c) / 0.28), transparent 68%);
+  transform: scale(calc(1 + var(--lvl) * 0.32));
+  transition: transform 0.1s linear, background 0.35s;
+}
+.vc-orb-halo--2 {
+  border: 1.5px solid rgb(var(--c) / 0.35);
+  background: none !important;
+  transform: scale(calc(1.06 + var(--lvl) * 0.5));
+  opacity: calc(0.25 + var(--lvl) * 0.75);
+  transition: transform 0.14s linear, opacity 0.14s, border-color 0.35s;
+}
+.vc-orb--connecting .vc-orb-core, .vc-orb--idle .vc-orb-core { animation: vc-breathe 1.8s ease-in-out infinite; }
+.vc-orb--thinking .vc-orb-core {
+  background:
+    radial-gradient(circle at 35% 30%, rgb(255 255 255 / 0.8), transparent 26%),
+    conic-gradient(from 0deg, rgb(var(--vc-ai)), rgb(var(--vc-user)), rgb(var(--vc-ai)) 60%, rgb(var(--vc-user)), rgb(var(--vc-ai)));
+  animation: vc-spin 2.4s linear infinite, vc-breathe 1.6s ease-in-out infinite;
+}
+.vc-orb--error .vc-orb-core, .vc-orb--ended .vc-orb-core { --c: var(--vc-idle); opacity: 0.45; }
+@keyframes vc-breathe { 0%, 100% { scale: 0.94; } 50% { scale: 1.04; } }
+@keyframes vc-spin { to { rotate: 360deg; } }
+
+/* ── Captions ── */
+.vc-captions {
+  width: 100%; max-width: 560px; max-height: 26vh; overflow-y: auto; padding: 6px 4px 10px;
+  display: flex; flex-direction: column; gap: 8px;
+  mask-image: linear-gradient(to bottom, transparent, #000 22px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 22px);
+}
+.vc-cap { margin: 0; font-size: 15.5px; color: #e2e8f0; animation: vc-cap-in 0.2s ease-out; }
+.vc-cap-who { display: inline-block; min-width: 38px; margin-right: 8px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.vc-cap--user .vc-cap-who { color: rgb(var(--vc-user)); }
+.vc-cap--ai .vc-cap-who { color: rgb(var(--vc-ai)); }
+.vc-cap--interim { color: #94a3b8; font-style: italic; }
+@keyframes vc-cap-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+/* ── Controls ── */
+.vc-controls { display: flex; justify-content: center; gap: 18px; padding: 14px 16px 22px; min-height: 108px; }
+.vc-btn {
+  display: flex; flex-direction: column; align-items: center; gap: 7px; background: none; border: 0; padding: 0; color: #e2e8f0;
+  font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.vc-btn > svg {
+  box-sizing: content-box; padding: 18px; border-radius: 999px;
+  background: rgb(255 255 255 / 0.1); border: 1px solid rgb(255 255 255 / 0.08);
+  transition: background 0.15s, transform 0.1s, color 0.15s;
+}
+.vc-btn:active > svg { transform: scale(0.94); }
+.vc-btn:focus-visible { outline: none; }
+.vc-btn:focus-visible > svg { box-shadow: 0 0 0 3px rgb(var(--vc-ai) / 0.6); }
+.vc-btn:disabled { opacity: 0.4; cursor: default; }
+.vc-btn--on > svg { background: #f1f5f9; color: #0f172a; }
+.vc-btn--end > svg { background: #ef4444; border-color: #ef4444; color: #fff; }
+.vc-btn--end:hover > svg { background: #dc2626; }
+.vc-btn--call > svg { background: #22c55e; border-color: #22c55e; color: #fff; }
+@media (hover: hover) { .vc-btn:not(.vc-btn--on):not(.vc-btn--end):not(.vc-btn--call):hover > svg { background: rgb(255 255 255 / 0.16); } }
+
+/* ── Wide screens: orb left, captions right, controls centred under both ── */
+@media (min-width: 900px) and (min-height: 520px) {
+  .vc-shell { max-width: 1100px; margin: 0 auto; }
+  .vc-top { padding: 22px 28px 0; }
+  .vc-stage { flex-direction: row; align-items: stretch; gap: 40px; padding: 16px 40px; }
+  .vc-orb-wrap { flex: 1.1; }
+  .vc-orb { width: 280px; }
+  .vc-captions {
+    flex: 1; max-width: 440px; max-height: none; align-self: center; height: min(56vh, 460px);
+    padding: 16px 18px; border-radius: 18px; background: rgb(255 255 255 / 0.04); border: 1px solid rgb(255 255 255 / 0.07);
+    mask-image: none; -webkit-mask-image: none;
+  }
+  .vc-controls { gap: 26px; padding-bottom: 34px; }
+}
+
+/* Short landscape phones: smaller orb, captions beside it. */
+@media (max-height: 520px) and (orientation: landscape) {
+  .vc-stage { flex-direction: row; gap: 18px; }
+  .vc-orb { width: 150px; }
+  .vc-orb-wrap { gap: 10px; }
+  .vc-captions { max-height: 60vh; }
+  .vc-controls { min-height: 0; padding-bottom: 12px; }
+  .vc-btn > svg { padding: 13px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vc-root, .vc-cap { animation: none; }
+  .vc-orb-core { animation: none !important; transition: background 0.35s; }
+  .vc-orb-halo, .vc-orb-halo--2 { transition: none; }
+}

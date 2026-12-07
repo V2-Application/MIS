@@ -1,0 +1,361 @@
+"""Voice Call gateway (app/api/voice) - sign-in, origin, message checks and the turn flow.
+No network: speech-to-text, the assistant (voice_llm), the voice (TTS) and the chat store are fakes -
+the STT "hears" a fixed sentence, the assistant answers with fixed text, the voice returns silence.
+
+Run:  venv\\Scripts\\python -m unittest tests.test_voice_gateway -v   (from ml-engine)
+"""
+import json
+import os
+import time
+import unittest
+
+os.environ.setdefault("JWT_SECRET", "unit-test-only")
+os.environ["VOICE_CALL_ENABLED"] = "1"
+os.environ["VOICE_STT_PROVIDER"] = "sarvam"
+os.environ.setdefault("SARVAM_API_KEY", "unit-test-only")
+os.environ["VOICE_LOG_DIR"] = __import__("tempfile").mkdtemp(prefix="voice-test-")   # keep fake calls out of logs/voice.log
+
+from fastapi import FastAPI  # noqa: E402
+from starlette.testclient import TestClient  # noqa: E402
+from starlette.websockets import WebSocketDisconnect  # noqa: E402
+
+import asyncio  # noqa: E402
+
+from app.api import ceo_chat as cc  # noqa: E402
+from app.api.voice import gateway, tickets, voice_llm  # noqa: E402
+from app.api.voice.stt_base import ISttProvider, SttEvent  # noqa: E402
+from app.api.voice.tts_base import ITtsProvider, TtsStream  # noqa: E402
+
+ORIGIN = {"origin": "http://localhost:5174"}
+USER = {"id": 1, "username": "unit"}
+
+
+class FakeStt(ISttProvider):
+    name = "fake"
+    last = None
+
+    async def start(self, lang, on_event):
+        self.on, self.lang, self.got, self.fired = on_event, lang, b"", False
+        FakeStt.last = self
+
+    async def send(self, pcm):
+        self.audio_bytes += len(pcm)
+        self.got += pcm
+        if len(self.got) >= 3200 and not self.fired:
+            self.fired = True
+            await self.on(SttEvent("speech_start"))
+            await self.on(SttEvent("partial", text="kal ki"))
+            await self.on(SttEvent("final", text="kal ki sale kitni thi"))
+
+    async def keepalive(self):
+        pass
+
+    async def close(self):
+        pass
+
+
+class FakeTtsStream(TtsStream):
+    rate = 16000
+
+    def __init__(self):
+        super().__init__()
+        self.q: asyncio.Queue = asyncio.Queue()
+        self.used = False
+
+    def usable(self):
+        return not self.used
+
+    async def say(self, text):
+        self.used = True
+        self.chars += len(text)
+        await self.q.put(b"\0\0" * 1600)   # 100 ms of silence per sentence
+
+    async def end(self):
+        await self.q.put(None)
+
+    async def audio(self):
+        while (pcm := await self.q.get()) is not None:
+            yield pcm
+
+    async def cancel(self):
+        await self.q.put(None)
+
+
+class FakeTts(ITtsProvider):
+    name = "fake"
+
+    async def open(self, lang):
+        return FakeTtsStream()
+
+
+class FakeLlm:
+    """Stands in for voice_llm: answers in two sentences; slow=True keeps talking until cancelled."""
+    slow = False
+    data = False
+    questions: list = []
+
+    @staticmethod
+    async def answer(conv, user_text, ctx, *, on_text, on_tool_start=None, on_tools=None, on_visual=None, usage=None,
+                     marks=None):
+        FakeLlm.questions.append(user_text)
+        if FakeLlm.data:   # goes for data first, as a real sale question does
+            await on_tool_start(0)
+            await on_tools(["get_yesterday"])
+            await on_visual({"kind": "kpis", "title": "Headline KPIs", "items": []})
+        await on_text("Kal ki total sale lagbhag 20 crore")
+        await on_text(" thi. Pichhle hafte se 5 percent zyada.")
+        if FakeLlm.slow:
+            await asyncio.sleep(30)
+        conv["messages"].append({"role": "assistant", "content": [{"type": "text", "text": "ok"}]})
+        return {"stop": "end_turn", "tools": []}
+
+    @staticmethod
+    async def build_ctx(question, asof=None):
+        return {"asof": asof}
+
+    @staticmethod
+    async def prewarm():
+        return {}
+
+
+async def _conv(conv_id, who):
+    return {"conv": {"id": conv_id or "new-conv", "messages": []}, "lost": False}
+
+
+async def _none(*a, **k):
+    return None
+
+
+def _app():
+    app = FastAPI()
+    app.include_router(gateway.router, prefix="/api/saleplan/ceo/voice")
+    return app
+
+
+class Tickets(unittest.TestCase):
+    def test_single_use(self):
+        t = tickets.issue(USER, "1.2.3.4")
+        self.assertEqual(tickets.redeem(t, "1.2.3.4")["username"], "unit")
+        self.assertIsNone(tickets.redeem(t, "1.2.3.4"))
+
+    def test_other_address_refused_and_burnt(self):
+        t = tickets.issue(USER, "1.2.3.4")
+        self.assertIsNone(tickets.redeem(t, "5.6.7.8"))
+        self.assertIsNone(tickets.redeem(t, "1.2.3.4"))
+
+    def test_expired(self):
+        t = tickets.issue(USER, "1.2.3.4")
+        tickets._tickets[tickets._h(t)]["exp"] = time.monotonic() - 1
+        self.assertIsNone(tickets.redeem(t, "1.2.3.4"))
+
+    def test_junk(self):
+        self.assertIsNone(tickets.redeem(None, "x"))
+        self.assertIsNone(tickets.redeem("x" * 500, "x"))
+
+
+class Socket(unittest.TestCase):
+    PATCHES = [(gateway, "make_stt", lambda: FakeStt()), (gateway, "make_tts", lambda: FakeTts()),
+               (voice_llm, "answer", FakeLlm.answer), (voice_llm, "build_ctx", FakeLlm.build_ctx),
+               (voice_llm, "prewarm", FakeLlm.prewarm), (cc, "get_conv", _conv), (cc, "save_conv", _none),
+               (cc, "latest_asof", _none), (cc, "voice_store_hint", _none), (cc, "guard", lambda u: None)]
+
+    def setUp(self):
+        self._saved = [(m, n, getattr(m, n)) for m, n, _ in self.PATCHES]
+        for m, n, v in self.PATCHES:
+            setattr(m, n, v)
+        FakeLlm.slow, FakeLlm.data, FakeLlm.questions = False, False, []
+        self.client = TestClient(_app())
+
+    def tearDown(self):
+        for m, n, v in self._saved:
+            setattr(m, n, v)
+        os.environ["VOICE_CALL_ENABLED"] = "1"
+
+    def closed_with(self, url, headers, code, first=None):
+        with self.client.websocket_connect(url, headers=headers) as ws:
+            if first is not None:
+                ws.send_text(first)
+            with self.assertRaises(WebSocketDisconnect) as cm:
+                while True:
+                    ws.receive_text()
+        self.assertEqual(cm.exception.code, code)
+
+    def url(self):
+        return f"/api/saleplan/ceo/voice/ws?t={tickets.issue(USER, 'testclient')}"
+
+    def test_no_ticket(self):
+        self.closed_with("/api/saleplan/ceo/voice/ws", ORIGIN, 4401)
+
+    def test_forged_ticket(self):
+        self.closed_with("/api/saleplan/ceo/voice/ws?t=forged", ORIGIN, 4401)
+
+    def test_foreign_origin(self):
+        self.closed_with(self.url(), {"origin": "https://evil.example.com"}, 4403)
+
+    def test_switched_off(self):
+        os.environ["VOICE_CALL_ENABLED"] = "0"
+        self.closed_with(self.url(), ORIGIN, 4503)
+
+    def test_audio_before_start_refused(self):
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            ws.send_bytes(b"\0" * 640)
+            with self.assertRaises(WebSocketDisconnect) as cm:
+                while True:
+                    ws.receive_text()
+        self.assertEqual(cm.exception.code, 4400)
+
+    def _started(self, ws):
+        ws.send_text(json.dumps({"type": "start", "lang": "hi-IN", "conv_id": "abc-123"}))
+        # "conv" (the conversation loading in the background) may come at any point around these two.
+        got = [m for m in self.collect(ws, lambda m: m.get("type") == "state") if m.get("type") != "conv"]
+        self.assertEqual([m["type"] for m in got], ["ready", "state"])
+        self.assertEqual(got[1]["state"], "listening")
+
+    @staticmethod
+    def collect(ws, until):
+        """Messages (dicts) and audio (bytes) until until(msg) is true for a text message."""
+        out = []
+        for _ in range(200):
+            m = ws.receive()
+            if m.get("bytes") is not None:
+                out.append(m["bytes"])
+                continue
+            msg = json.loads(m["text"])
+            out.append(msg)
+            if until(msg):
+                return out
+        raise AssertionError("never came")
+
+    def speak(self, ws):
+        for _ in range(3):
+            ws.send_bytes(b"\1\0" * 640)   # 3 x 40 ms: the fake STT "hears" its sentence
+
+    def test_turn_flow(self):
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self._started(ws)
+            self.speak(ws)
+            got = self.collect(ws, lambda m: m.get("who") == "ai" and m.get("final"))
+            msgs = [m for m in got if isinstance(m, dict)]
+            final = next(m for m in msgs if m["type"] == "caption" and m.get("who") == "user" and m["final"])
+            self.assertEqual(final["text"], "kal ki sale kitni thi")
+            self.assertIn({"type": "state", "state": "thinking"}, msgs)
+            self.assertIn({"type": "audio_format", "rate": 16000, "encoding": "pcm16"}, msgs)
+            self.assertEqual(sum(len(b) for b in got if isinstance(b, bytes)), 2 * 3200)   # two sentences spoken
+            self.assertEqual(msgs[-1]["text"], "Kal ki total sale lagbhag 20 crore thi. Pichhle hafte se 5 percent zyada.")
+            self.assertEqual(FakeLlm.questions, ["kal ki sale kitni thi"])
+            self.assertEqual(FakeStt.last.lang, "hi-IN")
+            self.assertEqual(self.collect(ws, lambda m: m.get("type") == "state")[-1]["state"], "listening")
+            ws.send_text('{"type":"ping"}')
+            self.assertEqual(json.loads(ws.receive_text()), {"type": "pong"})
+            ws.send_text('{"type":"end"}')
+            ended = self.collect(ws, lambda m: m.get("type") == "ended")[-1]
+            self.assertEqual(ended["reason"], "hangup")
+
+    def test_filler_before_data(self):
+        FakeLlm.data = True
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self._started(ws)
+            self.speak(ws)
+            got = self.collect(ws, lambda m: m.get("who") == "ai" and m.get("final"))
+            msgs = [m for m in got if isinstance(m, dict)]
+            filler = next(m for m in msgs if m.get("filler"))
+            self.assertIn(filler["text"], gateway._FILLERS["hi"])
+            self.assertFalse(filler["final"])
+            self.assertTrue(any(m["type"] == "visual" for m in msgs))
+            # the filler is heard (3 sentences of audio) but is not part of the answer's caption
+            self.assertEqual(sum(len(b) for b in got if isinstance(b, bytes)), 3 * 3200)
+            self.assertTrue(msgs[-1]["text"].startswith("Kal ki total sale"))
+
+    def test_barge_in_during_filler(self):
+        FakeLlm.data, FakeLlm.slow = True, True
+        orig = FakeLlm.answer
+
+        async def silent(conv, user_text, ctx, **kw):   # data first, then nothing said before the interrupt
+            await kw["on_tool_start"](0)
+            await asyncio.sleep(30)
+        voice_llm.answer = silent
+        try:
+            with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+                self._started(ws)
+                self.speak(ws)
+                self.collect(ws, lambda m: m.get("filler"))
+                ws.send_text('{"type":"interrupt"}')
+                got = self.collect(ws, lambda m: m.get("type") == "caption_clear" and m.get("who") == "ai")
+                self.assertFalse(any(isinstance(m, dict) and m.get("who") == "ai" and m.get("final") for m in got))
+        finally:
+            voice_llm.answer = orig
+
+    def test_barge_in(self):
+        FakeLlm.slow = True
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self._started(ws)
+            self.speak(ws)
+            self.collect(ws, lambda m: m.get("type") == "audio_format")
+            ws.send_text('{"type":"interrupt"}')
+            got = self.collect(ws, lambda m: m.get("type") == "state" and m["state"] == "listening")
+            cut = [m for m in got if isinstance(m, dict) and m.get("who") == "ai" and m.get("final")]
+            self.assertTrue(cut and cut[-1]["text"].endswith("…"))
+            # The next question carries what was said before the interruption.
+            FakeLlm.slow = False
+            FakeStt.last.fired, FakeStt.last.got = False, b""
+            self.speak(ws)
+            self.collect(ws, lambda m: m.get("who") == "ai" and m.get("final"))
+            self.assertTrue(FakeLlm.questions[-1].startswith("[The user interrupted your previous answer"))
+
+    def test_muted_audio_not_forwarded(self):
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self._started(ws)
+            ws.send_text('{"type":"mute"}')
+            ws.send_bytes(b"\1\0" * 640)
+            ws.send_text('{"type":"ping"}')
+            self.assertEqual(json.loads(ws.receive_text()), {"type": "pong"})
+            self.assertEqual(FakeStt.last.audio_bytes, 0)
+
+    def bad_after_start(self, send, code):
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self._started(ws)
+            send(ws)
+            with self.assertRaises(WebSocketDisconnect) as cm:
+                while True:
+                    ws._raise_on_close(ws.receive())   # skips text and audio alike
+        self.assertEqual(cm.exception.code, code)
+
+    def test_frame_too_large(self):
+        self.bad_after_start(lambda ws: ws.send_bytes(b"\0" * 9000), 4413)
+
+    def test_odd_length_audio(self):
+        self.bad_after_start(lambda ws: ws.send_bytes(b"\0" * 641), 4400)
+
+    def test_not_json(self):
+        self.bad_after_start(lambda ws: ws.send_text("{nope"), 4400)
+
+    def test_unknown_type(self):
+        self.bad_after_start(lambda ws: ws.send_text('{"type":"sql","q":"select 1"}'), 4400)
+
+    def test_text_too_large(self):
+        self.bad_after_start(lambda ws: ws.send_text(json.dumps({"type": "ping", "pad": "x" * 3000})), 4400)
+
+    def test_audio_flood(self):
+        def flood(ws):
+            for _ in range(40):   # 40 x 8 KB = 320 KB at once: 10 s of audio, burst allows 5 s
+                ws.send_bytes(b"\0" * 8192)
+        self.bad_after_start(flood, 4429)
+
+
+class FloodCheck(unittest.TestCase):
+    def call(self, age_s):
+        c = object.__new__(gateway.VoiceCall)
+        c._t0, c._audio_in = time.monotonic() - age_s, 0
+        return c
+
+    def test_backlog_after_stall_accepted(self):
+        c = self.call(12)   # 12 s into the call, 10 s of audio held up by a stall arrives at once
+        self.assertTrue(all(c._take_audio(1280) for _ in range(250)))
+
+    def test_faster_than_real_time_refused(self):
+        c = self.call(2)    # 2 s into the call: 10 s of audio is a flood
+        self.assertFalse(all(c._take_audio(1280) for _ in range(250)))
+
+
+if __name__ == "__main__":
+    unittest.main()

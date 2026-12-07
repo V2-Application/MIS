@@ -35,6 +35,8 @@ export const exportCcChatVisuals = (body) => api.post('/saleplan/ceo/chat/visual
 // cfg: optional axios config, e.g. { signal } so a caller can stop waiting (the server finishes on its own).
 export const askCc = (body, cfg = {}) => api.post('/saleplan/ceo/chat', body, { timeout: 600000, ...cfg }).then((r) => r.data);
 // Ask voice -> text (Sarvam, ml-engine app/api/ask_stt.py): the recorded question in, { text, language } out.
+// Voice Call (07-Dec-2026): a single-use 30 s ticket that signs the call's WebSocket in (the token never goes in a URL).
+export const getVoiceTicket = () => api.post('/saleplan/ceo/voice/ticket', {}, { timeout: 15000 }).then((r) => r.data);
 export const getAskSttStatus = () => api.get('/saleplan/ceo/chat/stt/status').then((r) => r.data);
 export const transcribeAsk = (blob, lang, { diag, ...cfg } = {}) => {
   const fd = new FormData();

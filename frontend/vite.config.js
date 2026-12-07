@@ -30,6 +30,8 @@ const proxyRoutes = {
     // loopback only, which gives its rate limits and audit log the real client instead of
     // 127.0.0.1 for everyone, and lets it mark the refresh cookie Secure behind https.
     xfwd: true,
+    // WebSocket upgrades too: the Ask Voice Call (/api/saleplan/ceo/voice/ws, 07-Dec-2026).
+    ws: true,
     proxyTimeout: 3_600_000,
     timeout: 3_600_000,
   },

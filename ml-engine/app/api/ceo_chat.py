@@ -2173,10 +2173,20 @@ async def _models_probe():
 
 
 # ?check=1 runs a self-diagnosis ON THIS SERVER. Never returns the key.
+def voice_flags():
+    """Voice Call (07-Dec-2026): shown in the Ask screens only when VOICE_CALL_ENABLED=1 on this server."""
+    on = (os.getenv("VOICE_CALL_ENABLED") or "").strip().lower() in ("1", "true", "yes")
+    try:
+        mins = max(1, min(60, int(os.getenv("VOICE_MAX_CALL_MINUTES") or 15)))
+    except ValueError:
+        mins = 15
+    return {"voiceCall": on, "voiceMaxMinutes": mins}
+
+
 @router.get("/status")
 async def status(request: Request, user: dict = Depends(view)):
     try:
-        out = {"configured": bool(AnthropicSdk and api_key()), "model": MODEL(), "dailyLimit": DAILY_LIMIT()}
+        out = {"configured": bool(AnthropicSdk and api_key()), "model": MODEL(), "dailyLimit": DAILY_LIMIT(), **voice_flags()}
         if not truthy(request.query_params.get("check")):
             return jresp(200, out)
         steps = []

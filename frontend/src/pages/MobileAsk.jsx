@@ -1,13 +1,15 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowUp, Check, ChevronRight, Languages, LogOut, MessageSquarePlus, Mic, Moon, MoreVertical, PlusSquare, RefreshCw, Share, Smartphone, Square, Sun, Volume2, VolumeX, WifiOff, X,
+  ArrowUp, Check, ChevronRight, Languages, LogOut, MessageSquarePlus, Mic, Moon, MoreVertical, Phone, PlusSquare, RefreshCw, Share, Smartphone, Square, Sun, Volume2, VolumeX, WifiOff, X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/useAuth';
 import { useTheme } from '../contexts/useTheme';
 import { useMotionPrefs } from '../lib/motionPrefs';
 import V2Mark from '../components/brand/V2Mark';
 import { Markdown, useAskVoice, useSarvamVoice } from '../components/commandCenter/askShared';
+import { VoiceCallButton } from '../components/voice/VoiceCallOverlay';
+import { useCallTranscript } from '../components/voice/callTranscript';
 import { askCc, getAskSttStatus, getCcChatStatus, getCcPulse, resetCcChat, transcribeAsk } from '../services/commandCenterApi';
 import './mobileAsk.css';
 
@@ -472,6 +474,7 @@ export default function MobileAsk() {
 
   const hasText = !!text.trim() && !listening;
   const lastAssistant = msgs.map((m) => m.role).lastIndexOf('assistant');
+  const onCallEvent = useCallTranscript({ setMsgs, setConvId });
   const iconBtn = 'grid h-11 w-11 shrink-0 place-items-center rounded-full text-content-secondary active:bg-raised focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/50';
   const row = 'flex min-h-[52px] w-full items-center gap-3 bg-card px-4 text-left text-[15px] active:bg-raised';
 
@@ -488,6 +491,12 @@ export default function MobileAsk() {
               {!online ? 'Offline' : asOf ? `Data as of ${fmtDate(asOf)} · D-1` : 'Connecting…'}
             </div>
           </div>
+          {/* Voice Call (07-Dec-2026): VOICE_CALL_ENABLED=1 on the server; always on the dev server. */}
+          {(status?.voiceCall || import.meta.env.DEV) && (
+            <VoiceCallButton className={`${iconBtn} disabled:opacity-35`} disabled={!online} maxMinutes={status?.voiceMaxMinutes}
+                             lang={lang} convId={convId} onOpen={() => { stopSpeaking(); releaseMic(); }}
+                             onCallEvent={onCallEvent} />
+          )}
           <button type="button" onClick={newChat} disabled={!msgs.length && !text} className={`${iconBtn} disabled:opacity-35`} aria-label="New conversation" title="New conversation">
             <MessageSquarePlus size={21} strokeWidth={1.75} />
           </button>
@@ -588,6 +597,12 @@ export default function MobileAsk() {
                     <Markdown text={m.text} className="text-[15px] leading-[1.6] text-content-body" />
                   </div>
                 </article>
+              ) : m.role === 'call' ? (
+                <div className="flex items-center gap-2 py-1 text-[12px] text-content-muted" role="separator">
+                  <span className="h-px flex-1 bg-line" />
+                  <Phone size={12} aria-hidden="true" /><span className="font-semibold text-content-secondary">{m.text}</span>{m.at && <span>· {m.at}</span>}
+                  <span className="h-px flex-1 bg-line" />
+                </div>
               ) : (
                 <div className={`rounded-xl border px-3 py-2 text-[13.5px] ${m.role === 'error' ? 'border-danger/30 bg-danger/10 text-danger' : 'border-warning/40 bg-warning/10 text-content'}`}>{m.text}</div>
               )}
