@@ -120,18 +120,27 @@ def _cleanup(cur):
         logger.warning("[mis-snap] cleanup failed: %s", e)
 
 
-def ensure(cur, sql, label=""):
-    """The snapshot of `sql`: reused when a fresh one exists, built otherwise.
-
-    Returns {table, columns, rows, reused, seconds}. Raises on a failed build - the caller decides
-    whether to fall back to the live query.
-    """
+def ensure_schema(cur):
+    """CREATE the snapshot schema once per process (the app's own role then owns it)."""
     global _schema_ready
     if not _schema_ready:
         cur.execute(f"CREATE TRANSIENT SCHEMA IF NOT EXISTS {SNAP_SCHEMA} DATA_RETENTION_TIME_IN_DAYS = 0 "
                     "COMMENT = 'MIS report snapshots (ml-engine routes/mis_snapshot.py): one build per "
                     "report run, read by every export of a dump; dropped after MIS_SNAP_KEEP_H hours'")
         _schema_ready = True
+
+
+def ensure(cur, sql, label="", build_sql=None):
+    """The snapshot of `sql`: reused when a fresh one exists, built otherwise.
+
+    `build_sql`, when given, is what the table is filled from instead of `sql` - a query that returns
+    the same rows by a cheaper route (the Day Trend's stored day-wise stage, routes/dt_cache.py).
+    The NAME still comes from `sql`, so the two routes share one snapshot.
+
+    Returns {table, columns, rows, reused, seconds}. Raises on a failed build - the caller decides
+    whether to fall back to the live query.
+    """
+    ensure_schema(cur)
     fp = _fingerprint(cur, sql)
     day = datetime.now(_IST).date().isoformat()
     tbl = table_name(sql, fp, day)
@@ -147,7 +156,7 @@ def ensure(cur, sql, label=""):
         cur.execute(f"ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = {BUILD_TIMEOUT_S}")
         # CREATE OR REPLACE swaps in one step: a reader sees the old table or the new one, never half.
         cur.execute(f"CREATE OR REPLACE TRANSIENT TABLE {tbl} DATA_RETENTION_TIME_IN_DAYS = 0 "
-                    f"AS SELECT * FROM ({sql})")
+                    f"AS SELECT * FROM ({build_sql() if callable(build_sql) else (build_sql or sql)})")
         cur.execute(f"SELECT COUNT(*) FROM {tbl}")
         n = int(cur.fetchone()[0] or 0)
         cols = _columns(cur, tbl)

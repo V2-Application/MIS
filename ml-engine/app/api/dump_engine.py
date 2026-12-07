@@ -1269,6 +1269,14 @@ def thread_stack(name_prefix, limit=6) -> str:
     return " < ".join(f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in reversed(frames[-limit:]))
 
 
+def _mins(ms):
+    """'52m' / '1h 05m' / '<1m' for a span in ms - the run history's waited / ran note."""
+    m = int(max(0, ms) // 60000)
+    if m < 1:
+        return "<1m"
+    return f"{m // 60}h {m % 60:02d}m" if m >= 60 else f"{m}m"
+
+
 # ── Poll the in-process dump job until it settles ───────────────────────────────────────────
 def poll_dump(job_id, max_wait_ms, on_progress=None, on_start=None, status_of=None):
     status_of = status_of or _dumps().status
@@ -1645,6 +1653,13 @@ def run_schedule_once(schedule_id, opts) -> dict:
             WHERE ID=@sid""", {"sid": schedule_id, "rid": run_id, "host": INSTANCE}))
 
     def finish(status, files, err_msg, timing, job_id):
+        # WAITED vs RAN. DURATION_MS counts from the QUEUED row, and with DUMP_MAX_CONCURRENCY
+        # slots (default 2) a run can sit queued behind others for most of it - 11:00 and 13:40
+        # each start five -TR dumps. Say which part was which, so a long run reads honestly.
+        ran_at = st.get("ranAt")
+        if ran_at:
+            split = f"waited {_mins(ran_at - t0)} · ran {_mins(now_ms() - ran_at)}"
+            timing = f"{split} · {js_str(timing)}" if truthy(timing) else split
         _bk_soft(f"{label}: run {run_id} {status}", lambda: D.exec(f"""UPDATE {D.T['RUN']}
               SET STATUS=@st, COMPLETED_AT=CURRENT_TIMESTAMP(), DURATION_MS=@dur, ROWS_SYNCED=@files,
                   TIMING_INFO=@tim, JOB_ID=@job,
@@ -1694,6 +1709,7 @@ def run_schedule_once(schedule_id, opts) -> dict:
                 pass
 
         def mark_running(_j):
+            st["ranAt"] = now_ms()
             for sql, p in ((f"UPDATE {D.T['RUN']} SET STATUS='RUNNING', JOB_ID=@job WHERE ID=@id", {"id": run_id, "job": job_id}),
                            (f"UPDATE {D.T['SCHEDULE']} SET LAST_STATUS='RUNNING' WHERE ID=@sid AND LAST_RUN_ID=@rid",
                             {"sid": schedule_id, "rid": run_id})):

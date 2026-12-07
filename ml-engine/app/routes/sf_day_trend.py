@@ -50,6 +50,7 @@ from pydantic import BaseModel
 from typing import Optional
 
 from . import sf_var_combined as base
+from . import dt_cache as _dtc
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -450,6 +451,8 @@ class TrendReq(BaseModel):
     sort_dir: Optional[str] = "asc"
     # /export-split only: the dimensions to cut the folder dump on. See trend_export_split.
     split_by: Optional[list] = None
+    # Dump Scheduler only: read the shared snapshot (see _snapshot_read) instead of building live.
+    use_snapshot: Optional[bool] = None
 
 
 class ValuesReq(BaseModel):
@@ -562,6 +565,16 @@ def _search_sql(search):
             f"OR UPPER(NVL(f.GEN_ART_DESC,'')) LIKE UPPER({like}))"]
 
 
+def _pm_sql():
+    """The product master as `pm` joins it: one row per article (newest creation date wins).
+    Its own function so routes/dt_cache.py can diff it per article - see that module."""
+    cols = ", ".join(f"v.{src} AS {alias}" for alias, src in PROD_SRC.items())
+    return (f"(SELECT TRY_TO_NUMBER(v.ARTICLE_NUMBER) ARTICLE_NUMBER, {cols} "
+            f"FROM {base.PROD_TBL} v WHERE TRY_TO_NUMBER(v.ARTICLE_NUMBER) IS NOT NULL "
+            f"QUALIFY ROW_NUMBER() OVER (PARTITION BY TRY_TO_NUMBER(v.ARTICLE_NUMBER) "
+            f"ORDER BY v.ARTICLE_CREATION_DATE DESC NULLS LAST) = 1)")
+
+
 def _lookups(need):
     """The master joins - and only the ones the grain or the filters actually named.
 
@@ -573,12 +586,7 @@ def _lookups(need):
                 f"FROM {base.STORE_TBL} QUALIFY ROW_NUMBER() OVER (PARTITION BY TRIM(ST_CD) "
                 f"ORDER BY UPDATED_AT DESC NULLS LAST) = 1) sm ON sm.ST_CD = TRIM(f.ST_CD)")
     if need["pm"]:
-        cols = ", ".join(f"v.{src} AS {alias}" for alias, src in PROD_SRC.items())
-        sql += (f" LEFT JOIN (SELECT TRY_TO_NUMBER(v.ARTICLE_NUMBER) ARTICLE_NUMBER, {cols} "
-                f"FROM {base.PROD_TBL} v WHERE TRY_TO_NUMBER(v.ARTICLE_NUMBER) IS NOT NULL "
-                f"QUALIFY ROW_NUMBER() OVER (PARTITION BY TRY_TO_NUMBER(v.ARTICLE_NUMBER) "
-                f"ORDER BY v.ARTICLE_CREATION_DATE DESC NULLS LAST) = 1) pm "
-                f"ON pm.ARTICLE_NUMBER = f.ARTICLE_NUMBER")
+        sql += f" LEFT JOIN {_pm_sql()} pm ON pm.ARTICLE_NUMBER = f.ARTICLE_NUMBER"
         # FLR rides every product join: one row per store x division (a few thousand), so it is a
         # negligible broadcast, and it saves threading a third flag through every caller of `need`.
         sql += (f" LEFT JOIN {base.flr_sql()} fl ON fl.ST_CD = UPPER(TRIM(f.ST_CD)) "
@@ -652,8 +660,12 @@ def _area_join():
             f"ON sp.ST_CD = TRIM(f.ST_CD) AND sp.MK = UPPER(TRIM(f.MAJ_CAT))")
 
 
-def _build(req, view=False):
+def _build(req, view=False, stage1=None):
     """(sql, count_sql, columns, days, dims, tags, measures).
+
+    `stage1`, when given, is routes/dt_cache.ensure bound to a cursor: each fact's stage-1 query
+    (grain x day) is offered to it as a template, and a stored table it returns is read in place
+    of the fact. Day period only, never a view - anything else runs the facts live as always.
 
     `view=True` is the SILVER.VW_DT_<slug> body (publish_view): no literal date anywhere - every
     day is an offset from the latest loaded stock day (__ANCHOR), the day columns are D0 (that day),
@@ -856,9 +868,20 @@ def _build(req, view=False):
         s1 = ['COUNT(*) AS "__N"']
     if not sale_sel:
         sale_sel = ['COUNT(*) AS "__N"']
+    use_stage = stage1 is not None and not view and not month
+
+    def stage_src(tpl, fact_tbl, live_where, label):
+        """The stage-1 subquery: the stored day-wise table when dt_cache has it, else the fact."""
+        if use_stage:
+            tbl = stage1(tpl, fact_tbl, a, b, label)
+            if tbl:
+                return f'SELECT * FROM {tbl} WHERE "__DT" BETWEEN {dq(a)} AND {dq(b)}'
+        return tpl.replace(_dtc.RANGE, live_where)
+
+    sale_tpl = (f"SELECT {dim_csv}, {period_expr} AS \"__DT\", {', '.join(s1)} FROM {base.SALE_TBL} f{joins}"
+                f"{sp_join} WHERE {_dtc.RANGE}{cond_sql} GROUP BY {dgrp}")
     sale = (f"(SELECT {gdims}, {', '.join(sale_sel)} FROM "
-            f"(SELECT {dim_csv}, {period_expr} AS \"__DT\", {', '.join(s1)} FROM {base.SALE_TBL} f{joins}"
-            f"{sp_join} WHERE {where}{cond_sql} GROUP BY {dgrp}) g GROUP BY {grp})")
+            f"({stage_src(sale_tpl, base.SALE_TBL, where, 'sale')}) g GROUP BY {grp})")
 
     # base.tag_measure_sql, so a composite / rule / pick tag means here exactly what it means on
     # the variant grid - a pick is a KPI pattern summed, right at any grain (see PICK_TAGS in
@@ -919,9 +942,10 @@ def _build(req, view=False):
     pt_join = (f" LEFT JOIN {base.plant_lookup_sql()} pt ON pt.ST_CD = TRIM(f.ST_CD)"
                if needs_plant else "")
     kpi_scan = base.scan_filter(tags, "f.KPI")
+    stk_tpl = (f"SELECT {dim_csv}, f.DT AS \"__DT\", {', '.join(t1)} FROM {stk_tbl} f{joins}"
+               f"{pt_join}{sp_join} WHERE {_dtc.RANGE}{kpi_scan}{cond_sql} GROUP BY {dgrp}")
     stk = (f"(SELECT {gdims}, {', '.join(stk_sel)} FROM "
-           f"(SELECT {dim_csv}, f.DT AS \"__DT\", {', '.join(t1)} FROM {stk_tbl} f{joins}"
-           f"{pt_join}{sp_join} WHERE {stk_where}{kpi_scan}{cond_sql} GROUP BY {dgrp}) g "
+           f"({stage_src(stk_tpl, stk_tbl, stk_where, 'stock')}) g "
            f"GROUP BY {grp})")
 
     on = " AND ".join(f'EQUAL_NULL(sa."{d}", st."{d}")' for d in dims)
@@ -1593,6 +1617,72 @@ def _fmt_day(d):
     return datetime.fromisoformat(d).strftime("%d-%b-%y")
 
 
+def _strip_order(sql):
+    """_build's sheet SQL without its closing ORDER BY (the last one - inner ones sit in OVER())."""
+    return sql.rsplit(" ORDER BY ", 1)[0]
+
+
+def _snapshot_read(req, cur):
+    """DUMP SCHEDULER ONLY (req.use_snapshot): (sql, count_sql) reading the shared snapshot, or None
+    to run live exactly as before.
+
+    ONE BUILD, MANY FILES. The -TR dumps of one grain differ only in a filter on a column of that
+    grain (ST-MJ-MRP-KIDS / LADIES / MENS / GM-TR = DIV), and a split or packed dump exports the same
+    sheet once per value. A filter on a GROUPED column drops whole rows and nothing else - every row
+    is one grain tuple, aggregated on its own - so the sheet built WITHOUT those filters and then
+    cut by them is row for row the sheet built with them. That unfiltered sheet is stored once
+    (routes/mis_snapshot.py: named by its SQL, the IST day and the facts' LAST_ALTERED) and every
+    export of every sibling reads its slice, in the same order /export would write it.
+
+    Filters on columns outside the grain, conditions, search and a sort stay in the build (or run
+    live), because they act before the aggregation. The snapshot itself is filled through the
+    stored day-wise stage (routes/dt_cache.py) when that can vouch for its days."""
+    from . import mis_snapshot as S
+    if not getattr(req, "use_snapshot", None) or not S.ENABLED or req.sort_col or req.search             or _is_month(req):
+        return None
+    try:
+        dims = _dims(req.group_by)
+        lift, rest = {}, {}
+        for d, vals in (req.filters or {}).items():
+            (lift if str(d).strip().upper() in dims else rest)[d] = vals
+        base_req = req.model_copy(update={"filters": rest or None, "sort_col": None,
+                                          "split_by": None, "use_snapshot": None})
+        key_sql = _strip_order(_build(base_req)[0])
+
+        def fill():
+            return _strip_order(_build(base_req, stage1=lambda tpl, fact, a, b, lb: _dtc.ensure(
+                cur, tpl, fact, a, b, pm_sql=_pm_sql(), prod_tbl=base.PROD_TBL,
+                label=f"day-trend {lb}"))[0])
+
+        snap = S.ensure(cur, key_sql, label="day-trend", build_sql=fill)
+    except HTTPException:
+        return None     # e.g. the article-grain scope rule once the filters are lifted
+    except Exception as e:  # noqa: BLE001 - the live export is always there
+        logger.warning("[sf-day-trend] snapshot unavailable (%s) - exporting live", e)
+        return None
+    conds = []
+    for d, vals in lift.items():
+        clean = [str(v) for v in (vals or []) if str(v).strip() != ""]
+        if not clean:
+            continue
+        col = f'"{str(d).strip().upper()}"'
+        lits = [v for v in clean if v != "(blank)"]
+        parts = []
+        if lits:   # _filter_sql's own tests, on the grouped column instead of its source expression
+            parts.append(f"TRIM({col}::VARCHAR) IN (" + ", ".join(base._q(v) for v in lits) + ")")
+        if "(blank)" in clean:
+            parts.append(f"NVL(TRIM({col}::VARCHAR),'') = ''")
+        conds.append("(" + " OR ".join(parts) + ")")
+    where = (" WHERE " + " AND ".join(conds)) if conds else ""
+    split = [str(c).strip().upper() for c in (req.split_by or []) if str(c).strip()]
+    order = [f"NVL(NULLIF(TRIM(\"{c}\"::VARCHAR),''),'(blank)')" for c in split]         + [f'"{d}"' for d in dims]
+    tbl = snap["table"]
+    logger.info("[sf-day-trend] export from snapshot %s (%s rows, %s)", tbl.rsplit(".", 1)[1],
+                snap.get("rows"), "reused" if snap.get("reused") else f"built in {snap.get('seconds')}s")
+    return (f"SELECT * FROM {tbl}{where} ORDER BY {', '.join(order)}",
+            f"SELECT COUNT(*) FROM {tbl}{where}")
+
+
 @router.post("/export")
 def trend_export(req: TrendReq, fmt: str = "xlsx"):
     """The whole scoped selection, in the workbook's own two-row header.
@@ -1632,6 +1722,9 @@ def trend_export(req: TrendReq, fmt: str = "xlsx"):
 
     conn = base._conn()
     cur = conn.cursor()
+    snapped = _snapshot_read(req, cur)
+    if snapped:
+        sql, count_sql = snapped
     if fmt == "csv":
         # The connection stays open behind the generator - the same shape _stream_csv has
         # everywhere else in this service. Closing it here would end the cursor mid-stream.
@@ -1905,6 +1998,9 @@ def trend_export_split(req: TrendReq, fmt: str = "xlsx"):
     conn = base._conn()
     cur = conn.cursor()
     try:
+        snapped = _snapshot_read(req, cur)
+        if snapped:
+            sql = snapped[0]
         cur.execute(sql)
     except Exception:
         conn.close()

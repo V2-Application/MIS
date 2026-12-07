@@ -1189,7 +1189,10 @@ def _run_day_trend_dump(job_id, *, base, days, groupBy, stockTags, measures, col
     scope = {"period": period, "from_date": frm, "to_date": to,
              "group_by": groupBy if groupBy else None,
              "stock_tags": stockTags if stockTags else None,
-             "measures": measures if measures else None}
+             "measures": measures if measures else None,
+             # Every export of this dump reads ONE stored build of the sheet (sf_day_trend
+             # _snapshot_read), shared with the other -TR schedules on the same grain.
+             "use_snapshot": True}
     if rep:
         scope["v2r_plants"] = defn.get("v2r_plants") if defn.get("v2r_plants") else None
         scope["store_only"] = truthy(defn.get("store_only"))
