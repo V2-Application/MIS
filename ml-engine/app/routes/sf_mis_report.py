@@ -83,8 +83,26 @@ PROD_DIMS = list(PROD_DIM_MAP)
 # FLR (user 2026-11-19): the floor(s) of the row's DIVISION in the row's store, off the space plan's
 # SLV_SP_FLOOR_DIV - see base.flr_sql. Joined on (store, live DIVISION), so _joins pulls in the
 # product view whenever it is used. Listed under the store master in the catalogue.
+# ART_TYPE_FINAL (user 2026-12-07): the ARS allocation's own article-type verdict (UNQ / L / MIX /
+# WRL / RL / NL). It is NOT on the product master - only on the allocation extract
+# BRONZE.ARS_ST_GEN_CLR - and it is per STORE, not per article: 13,377 of 57,734 gen articles carry
+# different values at different stores in one run. So it is read off the LATEST run (MAX SESSION_ID)
+# on store x gen article x colour. The fact's COLOR is a description; the extract's CLR is the
+# product master's NEW_COLOR_CODE (328,536 of 463,641 fact store x variant rows match on it; COLOR
+# itself matches 990), so the join goes through pv. A store x gen the extract has but whose colour
+# does not match takes the store x gen value when that store x gen has only one. Pairs the run never
+# covered are blank. Several rows per key (one per MAJ_CAT) resolve to MAX, so the join never fans out.
+ALC_TYPE_COL = "ART_TYPE_FINAL"
+_ALC_TBL = "V2RETAIL.BRONZE.ARS_ST_GEN_CLR"
+_ALC_RUN = (f"FROM {_ALC_TBL} WHERE SESSION_ID = (SELECT MAX(SESSION_ID) FROM {_ALC_TBL}) "
+            f"AND NULLIF(TRIM(ART_TYPE_FINAL), '') IS NOT NULL")
+_ALC_TYPE_CLR = (f"(SELECT UPPER(TRIM(ST_CD)) ST, TRY_TO_NUMBER(GEN_ART) GA, UPPER(TRIM(CLR)) C, "
+                 f"MAX(TRIM(ART_TYPE_FINAL)) ATF {_ALC_RUN} GROUP BY 1, 2, 3)")
+_ALC_TYPE_GEN = (f"(SELECT UPPER(TRIM(ST_CD)) ST, TRY_TO_NUMBER(GEN_ART) GA, "
+                 f"MAX(TRIM(ART_TYPE_FINAL)) ATF {_ALC_RUN} GROUP BY 1, 2 "
+                 f"HAVING COUNT(DISTINCT TRIM(ART_TYPE_FINAL)) = 1)")
 DIM_COLS = (FACT_DIMS + ["GEN_ART_DESC"] + list(base.STORE_ATTRS) + PROD_DIMS
-            + [base.PLANT_COL, base.FLR_COL])
+            + [base.PLANT_COL, base.FLR_COL, ALC_TYPE_COL])
 
 # Plain stock tags, then the plant-type splits of the tags that have one. A split is just a tag
 # here - it picks like one, saves like one, and yields K_<tag>__<measure> like one - which is why
@@ -2550,6 +2568,8 @@ def _dim_expr(c):
         return base.PLANT_FILT_EXPR
     if c == base.FLR_COL:
         return f"fl.{base.FLR_COL}"
+    if c == ALC_TYPE_COL:
+        return "COALESCE(atc.ATF, atg.ATF)"
     if c in base.STORE_ATTRS:
         return f"sm.{c}"
     return f"pv.{PROD_DIM_MAP[c]}"
@@ -2605,9 +2625,11 @@ def _joins(defn):
     # ARTICLE_CREATION_DATE is deliberately not forced in: QUALIFY orders on it before the
     # projection happens, so the window still sees it whether or not the report asked for it.
     want_flr = base.FLR_COL in used
+    want_atf = ALC_TYPE_COL in used
     prod_used = sorted({PROD_DIM_MAP[c] for c in used if c in PROD_DIM_MAP}
                        | {base.PROD_KEY_MAP[c] for c in used if c in base.PROD_KEY_MAP}
-                       | ({"DIVISION"} if want_flr else set()))
+                       | ({"DIVISION"} if want_flr else set())
+                       | ({"NEW_COLOR_CODE"} if want_atf else set()))
     if prod_used:
         sql += (f" LEFT JOIN (SELECT TRY_TO_NUMBER(ARTICLE_NUMBER) AN, {', '.join(prod_used)} "
                 f"FROM {base.PROD_TBL} "
@@ -2618,6 +2640,13 @@ def _joins(defn):
         # One row per store x division (base.flr_sql), so this cannot fan the fact out.
         sql += (f" LEFT JOIN {base.flr_sql()} fl ON fl.ST_CD = UPPER(TRIM(f.ST_CD)) "
                 f"AND fl.FL_DIV = UPPER(TRIM(pv.DIVISION))")
+    if want_atf:
+        # One row per key on both sides (GROUP BY), so neither join can fan the fact out.
+        sql += (f" LEFT JOIN {_ALC_TYPE_CLR} atc ON atc.ST = UPPER(TRIM(f.ST_CD)) "
+                f"AND atc.GA = TRY_TO_NUMBER(f.GEN_ART_NUMBER) "
+                f"AND atc.C = UPPER(TRIM(pv.NEW_COLOR_CODE))"
+                f" LEFT JOIN {_ALC_TYPE_GEN} atg ON atg.ST = UPPER(TRIM(f.ST_CD)) "
+                f"AND atg.GA = TRY_TO_NUMBER(f.GEN_ART_NUMBER)")
     if "GEN_ART_DESC" in used:
         # The GENERIC description lives on the parent article's OWN row; the view repeats the
         # variant text in its GEN_ARTICLE_DESC column, so that field returns the wrong one.
@@ -4771,6 +4800,7 @@ def _mis_catalogue_body():
             "Fact": FACT_DIMS + ["GEN_ART_DESC"],
             "Store master": list(base.STORE_ATTRS) + [base.PLANT_COL, base.FLR_COL],
             "Product master": PROD_DIMS,
+            "Allocation (latest ARS run)": [ALC_TYPE_COL],
         },
         "windows": WINDOWS,
         "measures": SALE_MEASURES,
@@ -5595,6 +5625,8 @@ def _master_source(c):
     """(table, column, where) for a dimension that lives on a master, else None."""
     if c == "ST_CD" or c in base.STORE_ATTRS or c == base.PLANT_COL:
         return base.STORE_TBL, c, ""
+    if c == ALC_TYPE_COL:
+        return (_ALC_TBL, c, f" WHERE SESSION_ID = (SELECT MAX(SESSION_ID) FROM {_ALC_TBL})")
     prod = base.PROD_KEY_MAP.get(c) or PROD_DIM_MAP.get(c)
     if prod:
         return (base.PROD_TBL, prod,
