@@ -142,8 +142,11 @@ const isFitCol = (c) => c.startsWith('T_') && c.includes('__');
 /* An AUTO SALE COLOUR column: C_<YYYYMM>__<measure>, the approved colour grid
    (VW_AUTO_SALE_GRID_CLR_LIVE), store x category x COLOR_CODE. Same measures and K/L rule as the vendor grid. */
 const isClrCol = (c) => c.startsWith('C_') && c.includes('__');
-/* A BUDGET GRID column: B_<YYYYMM>__<measure>, the live grid budget sale + display
-   (VW_GRID_SALE_DISP_CLR_LIVE), store x category x NEW_COLOR_CODE. Rupees; value = ends in _V. */
+/* A BUDGET GRID column: B_<YYYYMM>_<LVL>__<measure>, the live grid budget sale + display at one of
+   seven grid levels (VW_GRID_SALE_DISP_<LVL>_LIVE: RNG_SEG, MVGR1, MVGR2, SZ, FIT, CLR, VND),
+   store x category x that level's value. Rupees; value = ends in _V. */
+const GSD_LEVEL_LABEL = { RNG_SEG: 'Range Seg', MVGR1: 'Fab MVGR-1', MVGR2: 'Fab MVGR-2', SZ: 'Size',
+  FIT: 'Fit', CLR: 'Colour', VND: 'Vendor' };
 const isGsdCol = (c) => c.startsWith('B_') && c.includes('__');
 const AUS_VAL = new Set(['SALE_V_RXL_CAP', 'FINAL_V', 'AUTO_V', 'BTM_UP_RXL', 'BGT_SALE_V', 'BGT_SALE_V_PD',
   'TTL_MONTH_SALE_V', 'TTL_REM_SALE_V', 'AUTO_SALE_V_PD', 'REM_BGT_SALE_V', 'FINAL_REM_AVG_V', 'FINAL_MONTH_AVG_V']);
@@ -640,6 +643,9 @@ function headLabel(c) {
   // A Month Plan column's left half is a MONTH, not a window - "Oct-2026 · Transfer In Qty".
   if (c.startsWith('M_')) return `${monthLabel(tag) || tag} · ${MEAS_LABEL[meas] || meas}`;
   // L_: "Oct-26 · DH24 · Sale Bgt V" - the RDC only when the report splits by it.
+  // B_: "Dec-26 · Colour · Bgt Sale Q" - the month, then the grid level.
+  if (isGsdCol(c)) return [liveLabel(tag.slice(0, 6)), GSD_LEVEL_LABEL[tag.slice(7)] || tag.slice(7),
+    MEAS_LABEL[meas] || meas].join(' · ');
   if (c.startsWith('D_') || c.startsWith('A_') || c.startsWith('U_') || c.startsWith('N_') || c.startsWith('Y_') || c.startsWith('T_') || c.startsWith('C_') || c.startsWith('B_')) return `${liveLabel(tag.slice(0, 6))} · ${MEAS_LABEL[meas] || meas}`;
   if (c.startsWith('L_')) {
     return [liveLabel(tag.slice(0, 6)), tag.slice(7), MEAS_LABEL[meas] || meas]
@@ -1576,7 +1582,7 @@ export function SfMisReportManager() {
                   vnd_measures: [], vnd_months: [],
                   yrn_measures: [], yrn_months: [],
                   fit_measures: [], fit_months: [],
-                  clr_measures: [], clr_months: [], gsd_measures: [], gsd_months: [], rxl_measures: [], ach_measures: [], gnd_measures: [], ahv_measures: [], alc_measures: [],
+                  clr_measures: [], clr_months: [], gsd_measures: [], gsd_months: [], gsd_levels: [], rxl_measures: [], ach_measures: [], gnd_measures: [], ahv_measures: [], alc_measures: [],
                   filters: {},
                   col_filters: [], dim_filters: [], tag_plants: {}, family_plants: {},
                   layout: 'horizontal' },
@@ -1852,7 +1858,7 @@ export function SfMisReportManager() {
     [(def.yrn_measures || []).length, 'Auto Sale Yarn'],
     [(def.fit_measures || []).length, 'Auto Sale Fit'],
     [(def.clr_measures || []).length, 'Auto Sale Colour'],
-    [(def.gsd_measures || []).length, 'Budget Grid'],
+    [(def.gsd_levels || []).length && (def.gsd_measures || []).length, `Budget Grid (${(def.gsd_levels || []).map(l => GSD_LEVEL_LABEL[l] || l).join(', ')})`],
     [(def.rxl_measures || []).length, 'RXL'],
     [(def.ach_measures || []).length, 'Sale ACH'],
     [(def.gnd_measures || []).length, 'GND'],
@@ -2004,7 +2010,11 @@ export function SfMisReportManager() {
     cross('Auto Sale Yarn', liveAxis(d, cat, 'yrn').months, d.yrn_measures, (t, m) => `Y_${t}__${m}`);
     cross('Auto Sale Fit', liveAxis(d, cat, 'fit').months, d.fit_measures, (t, m) => `T_${t}__${m}`);
     cross('Auto Sale Colour', liveAxis(d, cat, 'clr').months, d.clr_measures, (t, m) => `C_${t}__${m}`);
-    cross('Budget Grid', liveAxis(d, cat, 'gsd').months, d.gsd_measures, (t, m) => `B_${t}__${m}`);
+    // Same order as the engine (GSD_KEYS): level by level, then month, then KPI.
+    for (const lv of (cat.gsdLevels || []).map(l => l.id).filter(l => (d.gsd_levels || []).includes(l))) {
+      cross(`Budget Grid · ${GSD_LEVEL_LABEL[lv] || lv}`, liveAxis(d, cat, 'gsd').months, d.gsd_measures,
+        (t, m) => `B_${t}_${lv}__${m}`);
+    }
     if ((d.dtw_measures || []).length) measGroups['Day Trend'] = d.dtw_measures.map(m => `W_${m}`);
     {
       // Same order as the engine's _rxl_cols: the windowed pair per window, then the month two.
@@ -2401,11 +2411,16 @@ export function SfMisReportManager() {
           labelOf={liveMonthLabel}
           value={d.clr_months || []} onChange={v => setDef('clr_months', v)} />) },
     { id: 'gsd', label: 'Budget Grid Sale + Disp', icon: Grid3x3,
-      count: (d.gsd_measures || []).length + (d.gsd_months || []).length,
-      hint: cat.gsdNote || 'The live budget grid - sale and display, quantity and value - store x category x NEW_COLOR_CODE, one column set per month across.',
+      count: (d.gsd_levels || []).length + (d.gsd_measures || []).length + (d.gsd_months || []).length,
+      hint: cat.gsdNote || 'The live budget grid - sale and display, quantity and value - at the grid levels you pick, one column set per level and month.',
       body: pair(
-        <PickList title="Budget Grid KPIs" groups={{ '': cat.gsdMeasures || [] }} labelOf={optLabel}
-          value={d.gsd_measures || []} onChange={v => setDef('gsd_measures', v)} height="max-h-[26rem]" />,
+        <div className="grid gap-4">
+          <PickList title="Grid level" groups={{ '': (cat.gsdLevels || []).map(l => l.id) }}
+            labelOf={(o) => { const l = (cat.gsdLevels || []).find(x => x.id === o); return l ? `${l.label} · ${l.dim}` : o; }}
+            value={d.gsd_levels || []} onChange={v => setDef('gsd_levels', v)} height="max-h-[18rem]" />
+          <PickList title="Budget Grid KPIs" groups={{ '': cat.gsdMeasures || [] }} labelOf={optLabel}
+            value={d.gsd_measures || []} onChange={v => setDef('gsd_measures', v)} height="max-h-[12rem]" />
+        </div>,
         <PickList title="Months" height="max-h-[26rem]" cols="sm:grid-cols-2"
           groups={{ 'Auto (grows with the data)': (cat.liveAuto || []).map(t => t.id),
                     'Named month': (cat.gsdMonths || []).map(m => m.id) }}
@@ -2469,6 +2484,7 @@ export function SfMisReportManager() {
     { key: 'fit_months', sec: 'fit', title: 'Auto Sale Fit months', items: d.fit_months || [], labelOf: liveMonthLabel, remove: drop('fit_months') },
     { key: 'clr_measures', sec: 'clr', title: 'Auto Sale Colour', items: d.clr_measures || [], labelOf: optLabel, remove: drop('clr_measures') },
     { key: 'clr_months', sec: 'clr', title: 'Auto Sale Colour months', items: d.clr_months || [], labelOf: liveMonthLabel, remove: drop('clr_months') },
+    { key: 'gsd_levels', sec: 'gsd', title: 'Budget Grid levels', items: d.gsd_levels || [], labelOf: (o) => GSD_LEVEL_LABEL[o] || o, remove: drop('gsd_levels') },
     { key: 'gsd_measures', sec: 'gsd', title: 'Budget Grid', items: d.gsd_measures || [], labelOf: optLabel, remove: drop('gsd_measures') },
     { key: 'gsd_months', sec: 'gsd', title: 'Budget Grid months', items: d.gsd_months || [], labelOf: liveMonthLabel, remove: drop('gsd_months') },
     { key: 'asg_measures', sec: 'asg', title: 'Auto Sale Gen-Clr', items: d.asg_measures || [], labelOf: optLabel, remove: drop('asg_measures') },
