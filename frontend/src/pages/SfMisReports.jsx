@@ -16,7 +16,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { Loader2, Plus, Trash2, Pencil, Copy, Download, Play, Save, Search,
          ChevronDown, ChevronRight, Users, Lock, BarChart3, LayoutGrid,
          Upload, FileSpreadsheet, FolderOpen, Filter, ArrowUp, ArrowDown,
-         X, Database, Rows3, History, TrendingUp, Truck, CalendarRange, Scale, Palette, Zap, Layers, Shirt, Droplet,
+         X, Database, Rows3, History, TrendingUp, Truck, CalendarRange, Scale, Palette, Zap, Layers, Shirt, Droplet, Grid3x3,
          Target } from 'lucide-react';
 import toast from 'react-hot-toast';
 import MisRangeHealth from '../components/MisRangeHealth';
@@ -72,7 +72,7 @@ const IST_YDAY = () => iso(new Date(Date.now() + 5.5 * 3600e3 - 864e5));
 const isMetric = (c) => (c.startsWith('S_') || c.startsWith('K_') || c.startsWith('R_')
                          || c.startsWith('P_') || c.startsWith('M_') || c.startsWith('G_')
                          || c.startsWith('O_') || c.startsWith('L_') || c.startsWith('D_')
-                         || c.startsWith('W_') || c.startsWith('V_') || c.startsWith('A_') || c.startsWith('U_') || c.startsWith('N_') || c.startsWith('Y_') || c.startsWith('T_') || c.startsWith('C_')
+                         || c.startsWith('W_') || c.startsWith('V_') || c.startsWith('A_') || c.startsWith('U_') || c.startsWith('N_') || c.startsWith('Y_') || c.startsWith('T_') || c.startsWith('C_') || c.startsWith('B_')
                          || c.startsWith('X_') || c.startsWith('H_') || c.startsWith('J_') || c.startsWith('Z_')
                          || c.startsWith('Q_'))
                          && c.includes('__') && !isPvDate(c);
@@ -142,6 +142,9 @@ const isFitCol = (c) => c.startsWith('T_') && c.includes('__');
 /* An AUTO SALE COLOUR column: C_<YYYYMM>__<measure>, the approved colour grid
    (VW_AUTO_SALE_GRID_CLR_LIVE), store x category x COLOR_CODE. Same measures and K/L rule as the vendor grid. */
 const isClrCol = (c) => c.startsWith('C_') && c.includes('__');
+/* A BUDGET GRID column: B_<YYYYMM>__<measure>, the live grid budget sale + display
+   (VW_GRID_SALE_DISP_CLR_LIVE), store x category x NEW_COLOR_CODE. Rupees; value = ends in _V. */
+const isGsdCol = (c) => c.startsWith('B_') && c.includes('__');
 const AUS_VAL = new Set(['SALE_V_RXL_CAP', 'FINAL_V', 'AUTO_V', 'BTM_UP_RXL', 'BGT_SALE_V', 'BGT_SALE_V_PD',
   'TTL_MONTH_SALE_V', 'TTL_REM_SALE_V', 'AUTO_SALE_V_PD', 'REM_BGT_SALE_V', 'FINAL_REM_AVG_V', 'FINAL_MONTH_AVG_V']);
 /* A DAY TREND column: W_<window>__<kpi>, the TD / L7D / L30D / MTD averages of the ST-MJ-TR day trend
@@ -206,7 +209,8 @@ function liveAxis(d, cat, kind = 'live') {
     : kind === 'vnd' ? cat.vndMonths
     : kind === 'yrn' ? cat.yrnMonths
     : kind === 'fit' ? cat.fitMonths
-    : kind === 'clr' ? cat.clrMonths : cat.liveMonths) || []).map(m => m.id);
+    : kind === 'clr' ? cat.clrMonths
+    : kind === 'gsd' ? cat.gsdMonths : cat.liveMonths) || []).map(m => m.id);
   const now = new Date(Date.now() + 330 * 60000);
   const cm = now.getUTCFullYear() * 100 + now.getUTCMonth() + 1;
   const want = new Set();
@@ -214,7 +218,8 @@ function liveAxis(d, cat, kind = 'live') {
     : kind === 'vnd' ? d.vnd_months
     : kind === 'yrn' ? d.yrn_months
     : kind === 'fit' ? d.fit_months
-    : kind === 'clr' ? d.clr_months : d.live_months) || []) {
+    : kind === 'clr' ? d.clr_months
+    : kind === 'gsd' ? d.gsd_months : d.live_months) || []) {
     if (t === 'ALL') held.forEach(m => want.add(m));
     else if (t === 'FWD') held.filter(m => Number(m) >= cm).forEach(m => want.add(m));
     else want.add(t);
@@ -313,7 +318,7 @@ const MEAS_LABEL = {
   CURR_LYSP_GAP: 'Curr-LYSP Fix Gap', CURR_LYSP_GAP_PCT: 'Curr-LYSP Fix Gap %',
   FINAL_DENSITY: 'Density',
   CURR_DISP_Q: 'Curr Disp Q', MODEL_DISP_Q: 'Model Disp Q', LYSP_DISP_Q: 'LYSP Disp Q',
-  AUTO_DISP_Q: 'Auto Disp Q', BGT_DISP_Q: 'Bgt Disp Q',
+  AUTO_DISP_Q: 'Auto Disp Q', BGT_DISP_Q: 'Bgt Disp Q', BGT_DISP_V: 'Bgt Disp V',
   CURR_MODEL_DISP_GAP: 'Curr-Model Disp Gap', CURR_MODEL_DISP_GAP_PCT: 'Curr-Model Disp Gap %',
   CURR_AUTO_DISP_GAP: 'Curr-Auto Disp Gap', CURR_AUTO_DISP_GAP_PCT: 'Curr-Auto Disp Gap %',
   CURR_LYSP_DISP_GAP: 'Curr-LYSP Disp Gap', CURR_LYSP_DISP_GAP_PCT: 'Curr-LYSP Disp Gap %',
@@ -635,7 +640,7 @@ function headLabel(c) {
   // A Month Plan column's left half is a MONTH, not a window - "Oct-2026 · Transfer In Qty".
   if (c.startsWith('M_')) return `${monthLabel(tag) || tag} · ${MEAS_LABEL[meas] || meas}`;
   // L_: "Oct-26 · DH24 · Sale Bgt V" - the RDC only when the report splits by it.
-  if (c.startsWith('D_') || c.startsWith('A_') || c.startsWith('U_') || c.startsWith('N_') || c.startsWith('Y_') || c.startsWith('T_') || c.startsWith('C_')) return `${liveLabel(tag.slice(0, 6))} · ${MEAS_LABEL[meas] || meas}`;
+  if (c.startsWith('D_') || c.startsWith('A_') || c.startsWith('U_') || c.startsWith('N_') || c.startsWith('Y_') || c.startsWith('T_') || c.startsWith('C_') || c.startsWith('B_')) return `${liveLabel(tag.slice(0, 6))} · ${MEAS_LABEL[meas] || meas}`;
   if (c.startsWith('L_')) {
     return [liveLabel(tag.slice(0, 6)), tag.slice(7), MEAS_LABEL[meas] || meas]
       .filter(Boolean).join(' · ');
@@ -675,7 +680,7 @@ function fmtCell(c, v, scaled) {
   if (isAusCol(c) || isVndCol(c) || isYrnCol(c) || isFitCol(c) || isClrCol(c)) {
     return (n / (AUS_VAL.has(monthMeasOf(c)) ? 100000 : 1000)).toLocaleString('en-IN', { maximumFractionDigits: 2 });
   }
-  if (isMonthCol(c) || isLiveCol(c) || isDvsCol(c) || isAsgCol(c)) {
+  if (isMonthCol(c) || isLiveCol(c) || isDvsCol(c) || isAsgCol(c) || isGsdCol(c)) {
     // Live SALE_V_RXL_CAP (db-scripts/591) is a Rs value without the _V suffix.
     const isVal = /_V$/.test(c) || (isLiveCol(c) && AUS_VAL.has(monthMeasOf(c)));
     return (n / (isVal ? 100000 : 1000)).toLocaleString('en-IN', { maximumFractionDigits: 2 });
@@ -1571,7 +1576,7 @@ export function SfMisReportManager() {
                   vnd_measures: [], vnd_months: [],
                   yrn_measures: [], yrn_months: [],
                   fit_measures: [], fit_months: [],
-                  clr_measures: [], clr_months: [], rxl_measures: [], ach_measures: [], gnd_measures: [], ahv_measures: [], alc_measures: [],
+                  clr_measures: [], clr_months: [], gsd_measures: [], gsd_months: [], rxl_measures: [], ach_measures: [], gnd_measures: [], ahv_measures: [], alc_measures: [],
                   filters: {},
                   col_filters: [], dim_filters: [], tag_plants: {}, family_plants: {},
                   layout: 'horizontal' },
@@ -1847,6 +1852,7 @@ export function SfMisReportManager() {
     [(def.yrn_measures || []).length, 'Auto Sale Yarn'],
     [(def.fit_measures || []).length, 'Auto Sale Fit'],
     [(def.clr_measures || []).length, 'Auto Sale Colour'],
+    [(def.gsd_measures || []).length, 'Budget Grid'],
     [(def.rxl_measures || []).length, 'RXL'],
     [(def.ach_measures || []).length, 'Sale ACH'],
     [(def.gnd_measures || []).length, 'GND'],
@@ -1998,6 +2004,7 @@ export function SfMisReportManager() {
     cross('Auto Sale Yarn', liveAxis(d, cat, 'yrn').months, d.yrn_measures, (t, m) => `Y_${t}__${m}`);
     cross('Auto Sale Fit', liveAxis(d, cat, 'fit').months, d.fit_measures, (t, m) => `T_${t}__${m}`);
     cross('Auto Sale Colour', liveAxis(d, cat, 'clr').months, d.clr_measures, (t, m) => `C_${t}__${m}`);
+    cross('Budget Grid', liveAxis(d, cat, 'gsd').months, d.gsd_measures, (t, m) => `B_${t}__${m}`);
     if ((d.dtw_measures || []).length) measGroups['Day Trend'] = d.dtw_measures.map(m => `W_${m}`);
     {
       // Same order as the engine's _rxl_cols: the windowed pair per window, then the month two.
@@ -2393,6 +2400,17 @@ export function SfMisReportManager() {
                     'Named month': (cat.clrMonths || []).map(m => m.id) }}
           labelOf={liveMonthLabel}
           value={d.clr_months || []} onChange={v => setDef('clr_months', v)} />) },
+    { id: 'gsd', label: 'Budget Grid Sale + Disp', icon: Grid3x3,
+      count: (d.gsd_measures || []).length + (d.gsd_months || []).length,
+      hint: cat.gsdNote || 'The live budget grid - sale and display, quantity and value - store x category x NEW_COLOR_CODE, one column set per month across.',
+      body: pair(
+        <PickList title="Budget Grid KPIs" groups={{ '': cat.gsdMeasures || [] }} labelOf={optLabel}
+          value={d.gsd_measures || []} onChange={v => setDef('gsd_measures', v)} height="max-h-[26rem]" />,
+        <PickList title="Months" height="max-h-[26rem]" cols="sm:grid-cols-2"
+          groups={{ 'Auto (grows with the data)': (cat.liveAuto || []).map(t => t.id),
+                    'Named month': (cat.gsdMonths || []).map(m => m.id) }}
+          labelOf={liveMonthLabel}
+          value={d.gsd_months || []} onChange={v => setDef('gsd_months', v)} />) },
     { id: 'asg', label: 'Auto Sale Gen-Clr', icon: Palette,
       count: (d.asg_measures || []).length + (d.asg_months || []).length,
       hint: cat.asgNote || 'The approved Auto Sale Gen-Art Colour plan, store x gen article x NEW_COLOR_CODE, one column per month across.',
@@ -2451,6 +2469,8 @@ export function SfMisReportManager() {
     { key: 'fit_months', sec: 'fit', title: 'Auto Sale Fit months', items: d.fit_months || [], labelOf: liveMonthLabel, remove: drop('fit_months') },
     { key: 'clr_measures', sec: 'clr', title: 'Auto Sale Colour', items: d.clr_measures || [], labelOf: optLabel, remove: drop('clr_measures') },
     { key: 'clr_months', sec: 'clr', title: 'Auto Sale Colour months', items: d.clr_months || [], labelOf: liveMonthLabel, remove: drop('clr_months') },
+    { key: 'gsd_measures', sec: 'gsd', title: 'Budget Grid', items: d.gsd_measures || [], labelOf: optLabel, remove: drop('gsd_measures') },
+    { key: 'gsd_months', sec: 'gsd', title: 'Budget Grid months', items: d.gsd_months || [], labelOf: liveMonthLabel, remove: drop('gsd_months') },
     { key: 'asg_measures', sec: 'asg', title: 'Auto Sale Gen-Clr', items: d.asg_measures || [], labelOf: optLabel, remove: drop('asg_measures') },
     { key: 'asg_months', sec: 'asg', title: 'Auto Sale Gen-Clr months', items: d.asg_months || [], labelOf: liveMonthLabel, remove: drop('asg_months') },
     { key: 'art_type', sec: 'scope', title: 'Art type', items: artTypeSel, labelOf: (o) => o, remove: (o) => setArtTypeSel(artTypeSel.filter(x => x !== o)) },

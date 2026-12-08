@@ -847,6 +847,41 @@ CLR_OWN_DIMS = {"COLOR_CODE": "f.COLOR_CODE"}
 CLR_NOTE = ("Auto Sale Colour is the approved colour grid, read at store x category x COLOR_CODE "
             "for each month. Anything finer (article, colour, size, vendor ...) blanks these columns.")
 
+# ── BUDGET GRID SALE + DISPLAY (COLOUR): the LIVE grid budget per month ──────────────────────
+#
+# Asked for 08-Dec-2026 for ST-MJ-CLR: VW_GRID_SALE_DISP_CLR_LIVE (db-scripts/591) - budget grid
+# SALE and DISPLAY, quantity and value, per store x MAJ_CAT x CLR x month - beside the report's
+# sale and stock, on the same month axis (ALL / FWD / named) and block (_mv_block) as the grids
+# above.
+#
+# THE GRAIN IS STORE x CATEGORY x NEW_COLOR_CODE. The view's CLR is the product master's
+# NEW_COLOR_CODE: every unit of the Dec-26 sale and display budget (4,603 category x colour pairs)
+# matches it within its category, against 86 % for COLOR_CODE (measured 08-Dec-2026). That is
+# the dimension ST-MJ-CLR groups by, so the columns fill on every one of its rows.
+#
+# NO COLOUR IS NULL, NOT 'NA'. The master leaves NEW_COLOR_CODE NULL (1.28M articles, none '' or
+# 'NA') and the sale side groups that as NULL; the grid writes the same articles as the literal
+# 'NA' (15,816 Dec-26 rows) or NULL. Both become NULL here, so a colourless budget lands on the
+# same row as its colourless sale instead of a row of its own.
+#
+# MEASURED ON ST-MJ-CLR's OWN FILTERS (08-Dec-2026, Dec-26): budget 1.364 Cr pcs against the
+# view's 1.365 Cr (the rest is inactive / non-STORE stores). No sale row disagrees with its budget
+# row on SEG / DIV / SUB_DIV / SSN, so nothing splits. 24 % of MTD sale is in colours the grid did
+# not budget for that store x category - those rows rightly show the budget blank.
+#
+# RUPEES ALREADY (Nov-26 sale budget ₹527 Cr, the same scale as Plan Store Live) - nothing is
+# re-scaled. One row per key and month (the view GROUPs BY them), so summing cannot double count.
+GSD_TBL = ("(SELECT ST_CD, MAJ_CAT, NULLIF(NULLIF(TRIM(CLR), ''), 'NA') NEW_COLOR_CODE, "
+           "BGT_SALE_Q, BGT_SALE_V, BGT_DISP_Q, BGT_DISP_V, "
+           "TO_NUMBER(TO_CHAR(MONTH_DATE, 'YYYYMM')) MONTH_ID "
+           "FROM V2RETAIL.AKS_GOLD.VW_GRID_SALE_DISP_CLR_LIVE)")
+GSD_MEASURES = ["BGT_SALE_Q", "BGT_SALE_V", "BGT_DISP_Q", "BGT_DISP_V"]
+GSD_OWN_DIMS = {"NEW_COLOR_CODE": "f.NEW_COLOR_CODE"}
+GSD_NOTE = ("Budget Grid is the live grid budget (sale and display), read at store x category x "
+            "NEW_COLOR_CODE for each month. Group by NEW_COLOR_CODE (not COLOR / COLOR_CODE) for "
+            "colour rows; anything finer (article, size, vendor ...) blanks these columns. Values "
+            "are in rupees.")
+
 # ONE SPEC PER MONTH-VIEW BLOCK. Everything _mv_block needs to know about a source - which view,
 # which column prefix, which definition keys, how each measure aggregates - so the block itself is
 # written once. `sums` are the columns the CTE carries (name -> SQL over the view row `f`);
@@ -898,6 +933,10 @@ _MV_SPECS = {
             "sums": {"SALE_V_RXL_CAP": "f.SALE_V_RXL_CAP * 100000",
                      "SALE_Q_RXL_CAP": "f.SALE_Q_RXL_CAP"},
             "ratio": {}, "state_sql": None},
+    "gsd": {"tbl": GSD_TBL, "prefix": "B_", "cte": "gsd_plan", "alias": "gsd",
+            "meas_key": "gsd_measures", "months_key": "gsd_months", "split_key": None,
+            "measures": GSD_MEASURES, "rdc_expr": None, "own_dims": GSD_OWN_DIMS,
+            "sums": {m: f"f.{m}" for m in GSD_MEASURES}, "ratio": {}, "state_sql": None},
 }
 _MV_CACHE = {}
 
@@ -2201,6 +2240,12 @@ def _clean_def(d):
     want_clr_m = {str(x).strip().upper() for x in (d.get("clr_months") or [])}
     clr_months = ([t for t in LIVE_AUTO if t in want_clr_m]
                   + sorted(t for t in want_clr_m if _MONTH_ABS_RE.match(t)))
+    # BUDGET GRID SALE + DISPLAY (COLOUR) - same again.
+    want_gsd_v = {str(x).strip().upper() for x in (d.get("gsd_measures") or [])}
+    gsd = [m for m in GSD_MEASURES if m in want_gsd_v]
+    want_gsd_m = {str(x).strip().upper() for x in (d.get("gsd_months") or [])}
+    gsd_months = ([t for t in LIVE_AUTO if t in want_gsd_m]
+                  + sorted(t for t in want_gsd_m if _MONTH_ABS_RE.match(t)))
     # DAY TREND WINDOWS - no axis; each id is already one window x one KPI.
     want_w = {str(x).strip().upper() for x in (d.get("dtw_measures") or [])}
     dtw = [m for m in DTW_MEASURES if m in want_w]
@@ -2293,6 +2338,11 @@ def _clean_def(d):
                                  "'All months', 'Current month onwards' or named months.")
     if clr_months and not clr:
         clr_months = []
+    if gsd and not gsd_months:
+        raise HTTPException(400, "Budget Grid measures need at least one month - pick "
+                                 "'All months', 'Current month onwards' or named months.")
+    if gsd_months and not gsd:
+        gsd_months = []
 
     # Sale columns are the CROSS PRODUCT of windows and measures, so one without the other yields
     # nothing - say so plainly instead of returning a report with only dimension columns.
@@ -2302,7 +2352,7 @@ def _clean_def(d):
         raise HTTPException(400, "Windows and Measures go together - a sale column is one measure "
                                  "of one window. Pick at least one of each, or clear both for a "
                                  "stock-only report.")
-    if not wins and not meas and not tags and not ref and not plan and not mmeas and not po and not pvm             and not live and not dvs and not dtw and not asg and not aus and not vnd and not yrn and not fit and not clr and not rxl and not ach and not gnd and not flf and not ahv and not alc:
+    if not wins and not meas and not tags and not ref and not plan and not mmeas and not po and not pvm             and not live and not dvs and not dtw and not asg and not aus and not vnd and not yrn and not fit and not clr and not gsd and not rxl and not ach and not gnd and not flf and not ahv and not alc:
         raise HTTPException(400, "This report would have no measures at all. Pick some windows and "
                                  "measures, some stock tags, some Day Ref measures, some Sale "
                                  "Plan measures, some GRC measures, a Month Plan month and "
@@ -2444,6 +2494,7 @@ def _clean_def(d):
             "yrn_measures": yrn, "yrn_months": yrn_months,
             "fit_measures": fit, "fit_months": fit_months,
             "clr_measures": clr, "clr_months": clr_months,
+            "gsd_measures": gsd, "gsd_months": gsd_months,
             "rxl_measures": rxl,
             "ach_measures": ach,
             "gnd_measures": gnd,
@@ -2534,6 +2585,8 @@ def _cols_for(defn):
     cols += _ahv_cols(defn)
     # Allocation (latest ARS run) last of all, same rule.
     cols += _alc_cols(defn)
+    # Budget Grid sale + display (colour) after it, same rule.
+    cols += _mv_cols(defn, "gsd")
     return cols
 
 
@@ -4475,6 +4528,8 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
     fit_cols = [c for c in cols if c.startswith("T_") and "__" in c]
     clr_cte, clr_block, clr_null = _mv_block("clr", defn, dims, dim_csv, anchors, by_day)
     clr_cols = [c for c in cols if c.startswith("C_") and "__" in c]
+    gsd_cte, gsd_block, gsd_null = _mv_block("gsd", defn, dims, dim_csv, anchors, by_day)
+    gsd_cols = [c for c in cols if c.startswith("B_") and "__" in c]
     # ---- Day Trend windows (W_): LEFT JOINed onto the finished rows - see DTW_TBL -------------
     dtw_cols = _dtw_cols(defn)
     dtw_on = bool(dtw_cols) and _dtw_fills(defn, dims, by_day)
@@ -4522,7 +4577,7 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
         + ([("vnd", vnd_block, vnd_cols)] if vnd_block else []) \
         + ([("yrn", yrn_block, yrn_cols)] if yrn_block else []) \
         + ([("fit", fit_block, fit_cols)] if fit_block else []) \
-        + ([("clr", clr_block, clr_cols)] if clr_block else []) \
+        + ([("clr", clr_block, clr_cols)] if clr_block else [])         + ([("gsd", gsd_block, gsd_cols)] if gsd_block else []) \
         + ([("rxl", rxl_block, rxl_cols)] if rxl_block else []) \
         + ([("ach", ach_block, ach_cols)] if ach_block else [])
     # EVERY block blanked. A report whose ONLY measures are plan columns, grouped below the grain
@@ -4562,7 +4617,7 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
     if not parts:
         raise HTTPException(400, "Every column in this report is a plan column the plan cannot "
                                  "resolve at this grouping, so there is nothing to read. "
-                                 f"{PLAN_NOTE if plan_cols else PO_NOTE if po_cols else PV_NOTE if pv_cols else LIVE_NOTE if live_cols else DVS_NOTE if dvs_cols else ASG_NOTE if asg_cols else AUS_NOTE if aus_cols else VND_NOTE if vnd_cols else YRN_NOTE if yrn_cols else FIT_NOTE if fit_cols else CLR_NOTE if clr_cols else RXL_NOTE if rxl_cols else DTW_NOTE if dtw_cols else FLF_NOTE if flf_cols else MONTH_NOTE}")
+                                 f"{PLAN_NOTE if plan_cols else PO_NOTE if po_cols else PV_NOTE if pv_cols else LIVE_NOTE if live_cols else DVS_NOTE if dvs_cols else ASG_NOTE if asg_cols else AUS_NOTE if aus_cols else VND_NOTE if vnd_cols else YRN_NOTE if yrn_cols else FIT_NOTE if fit_cols else CLR_NOTE if clr_cols else GSD_NOTE if gsd_cols else RXL_NOTE if rxl_cols else DTW_NOTE if dtw_cols else FLF_NOTE if flf_cols else MONTH_NOTE}")
     # ref_pre holds the Day Ref scaffolding (the calendar spine, its span, the article bridge and
     # the two source scans) and MUST precede ref_daily, which reads all four.
     # gp_pre holds the article bridge the GRC and PO blocks share, and it goes FIRST because both
@@ -4580,7 +4635,7 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
         + ([vnd_cte] if vnd_cte else []) \
         + ([yrn_cte] if yrn_cte else []) \
         + ([fit_cte] if fit_cte else []) \
-        + ([clr_cte] if clr_cte else []) \
+        + ([clr_cte] if clr_cte else [])         + ([gsd_cte] if gsd_cte else []) \
         + ([f"rxl_daily AS ({rxl_daily})"] if rxl_block else [])
     with_sql = ("WITH " + ", ".join(ctes) + " ") if ctes else ""
     join_keys = keys if by_day else dims
@@ -4589,7 +4644,7 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
         # No dimensions at all: each block is one grand-total row, so a cross join is exactly right.
         sel = ", ".join([f'{a}."{c}"' for a, _s, cs in parts for c in cs]
                         + plan_null + mplan_null + po_null + live_null + dvs_null + dtw_null
-                        + pv_null + asg_null + aus_null + vnd_null + yrn_null + fit_null + clr_null + rxl_null + ach_null + [f'gd."V_{PV_PERIOD}__{m}"' for m in gd_meas]
+                        + pv_null + asg_null + aus_null + vnd_null + yrn_null + fit_null + clr_null + gsd_null + rxl_null + ach_null + [f'gd."V_{PV_PERIOD}__{m}"' for m in gd_meas]
                         + gnd_sel + gnd_null + flf_null + ahv_null + alc_sel + alc_null)
         frm = ", ".join([f"({s}) {a}" for a, s, _cs in parts]
                         + ([f"({gd_block}) gd"] if gd_block else [])
@@ -4762,7 +4817,7 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
                 else f'cart.C_ART_STATUS AS "{c}"') for c in ahv_cols]
     sel = ", ".join([f"{_coal([a for a, _s, _cs in parts], c)} AS {c}" for c in join_keys]
                     + [f'{a}."{c}"' for a, _s, cs in parts for c in cs] + plan_null + mplan_null + po_null + live_null + dvs_null
-                    + dtw_sel + dtw_null + pv_null + asg_null + aus_null + vnd_null + yrn_null + fit_null + clr_null
+                    + dtw_sel + dtw_null + pv_null + asg_null + aus_null + vnd_null + yrn_null + fit_null + clr_null + gsd_null
                     + rxl_null + ach_null
                     + [f'gd."V_{PV_PERIOD}__{m}"' for m in gd_meas]
                     + gnd_sel + gnd_null + flf_sel + flf_null + ahv_sel + alc_sel + alc_null)
@@ -4869,6 +4924,10 @@ def _mis_catalogue_body():
         "clrMeasures": VND_MEASURES,
         "clrMonths": [{"id": m, "label": _live_label(m)} for m in _mv_axis("clr")[0]],
         "clrNote": CLR_NOTE,
+        # BUDGET GRID SALE + DISPLAY (COLOUR), on the same month axis.
+        "gsdMeasures": GSD_MEASURES,
+        "gsdMonths": [{"id": m, "label": _live_label(m)} for m in _mv_axis("gsd")[0]],
+        "gsdNote": GSD_NOTE,
         # DAY TREND WINDOWS - fixed families, no axis.
         "dtwMeasures": DTW_MEASURE_GROUPS,
         "dtwNote": DTW_NOTE,
@@ -5075,6 +5134,7 @@ def mis_publish_live():
     _mv_axis("yrn", fresh=True)
     _mv_axis("fit", fresh=True)
     _mv_axis("clr", fresh=True)
+    _mv_axis("gsd", fresh=True)
     conn = base._conn()
     try:
         cur = conn.cursor()
@@ -5089,7 +5149,8 @@ def mis_publish_live():
                     or defn.get("asg_measures") or defn.get("aus_measures")
                     or defn.get("vnd_measures") or defn.get("yrn_measures")
                     or defn.get("fit_measures")
-                    or defn.get("clr_measures")):
+                    or defn.get("clr_measures")
+                    or defn.get("gsd_measures")):
                 out.append({"slug": slug, **_sync_view(conn.cursor(), slug, defn)})
         return {"views": out}
     finally:
@@ -5363,6 +5424,8 @@ def _resolve(cur, req):
                             "fit_months": defn.get("fit_months") or [],
                             "clr_measures": defn.get("clr_measures") or [],
                             "clr_months": defn.get("clr_months") or [],
+                            "gsd_measures": defn.get("gsd_measures") or [],
+                            "gsd_months": defn.get("gsd_months") or [],
                             "rxl_measures": defn.get("rxl_measures") or [],
                             "ach_measures": defn.get("ach_measures") or [],
                             "gnd_measures": defn.get("gnd_measures") or [],
@@ -5498,7 +5561,8 @@ def _mis_values_body(req: RunReq, guard):
                      "vnd_measures": [], "vnd_months": [],
                      "yrn_measures": [], "yrn_months": [],
                      "fit_measures": [], "fit_months": [],
-                     "clr_measures": [], "clr_months": [], "rxl_measures": [],
+                     "clr_measures": [], "clr_months": [], "gsd_measures": [], "gsd_months": [],
+                     "rxl_measures": [],
                      "filters": defn.get("filters") or {}, "layout": "horizontal", **shape}
             sql, _keys, cols = build_sql(_clean_def(probe), req.from_date, req.to_date)
             selects.append(f"SELECT DISTINCT {sel} FROM ({sql}){_col_where_sql(cols, scope)}")
