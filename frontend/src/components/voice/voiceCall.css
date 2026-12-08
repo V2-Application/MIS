@@ -52,6 +52,10 @@
 .vc-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 8px 20px; }
 .vc-orb-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; width: 100%; }
 .vc-state { font-size: 17px; font-weight: 500; color: #e2e8f0; min-height: 24px; transition: color 0.3s; }
+.vc-tap {
+  margin-top: 4px; padding: 12px 22px; border-radius: 999px; border: 0; font-size: 15px; font-weight: 600;
+  background: #f1f5f9; color: #0f172a; cursor: pointer;
+}
 .vc-hint, .vc-note { max-width: 320px; text-align: center; font-size: 14px; color: #94a3b8; margin: 0; }
 .vc-error {
   max-width: 340px; text-align: center; font-size: 14.5px; margin: 0; padding: 10px 14px; border-radius: 12px;

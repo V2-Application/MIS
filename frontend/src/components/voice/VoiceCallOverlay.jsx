@@ -78,7 +78,7 @@ export function VoiceCallOverlay({ ctx, onClose, maxMinutes, lang, convId, title
     maxMinutes, lang, convId, onEvent,
     onEnded: ({ durationMs, reason }) => setSummary({ durationMs, reason }),
   });
-  const { state, error, notice, warning, muted, speaker, captions, startedAt, reconnecting, start, end, toggleMute, toggleSpeaker, userLevel, aiLevel } = call;
+  const { state, error, notice, warning, muted, speaker, captions, startedAt, reconnecting, needsTap, start, end, toggleMute, toggleSpeaker, unlockAudio, userLevel, aiLevel } = call;
   const live = !['idle', 'ended', 'error'].includes(state);
   const now = useTicker(live && !!startedAt);
   const capEnd = useRef(null);
@@ -114,7 +114,8 @@ export function VoiceCallOverlay({ ctx, onClose, maxMinutes, lang, convId, title
   const timer = state === 'ended' && summary ? mmss(summary.durationMs) : startedAt ? mmss(now - startedAt) : '00:00';
 
   return createPortal(
-    <div className={`vc-root vc-state-${state}`} role="dialog" aria-modal="true" aria-label={`Voice call - ${title}`}>
+    <div className={`vc-root vc-state-${state}`} role="dialog" aria-modal="true" aria-label={`Voice call - ${title}`}
+         onPointerDown={needsTap ? unlockAudio : undefined}>
       <div className="vc-shell">
         <header className="vc-top">
           <div className="vc-title">
@@ -136,6 +137,9 @@ export function VoiceCallOverlay({ ctx, onClose, maxMinutes, lang, convId, title
             {state === 'error' && <p className="vc-error">{error}</p>}
             {state === 'ended' && notice && <p className="vc-note">{notice}</p>}
             {live && warning && <p className="vc-note" role="status">{warning}</p>}
+            {live && needsTap && (
+              <button type="button" className="vc-tap" onClick={unlockAudio}>Tap to turn on sound</button>
+            )}
             {state === 'listening' && !captions.length && (
               <p className="vc-hint">Go ahead - ask about sale, stock, stores or plans. Hindi, English or Hinglish.</p>
             )}

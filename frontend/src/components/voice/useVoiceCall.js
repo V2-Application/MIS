@@ -14,7 +14,12 @@
    - Barge-in: the local detector hears the caller over the AI -> playback stops at once, the server is
      told ("interrupt").
    - iPhone: the AudioContext is made and resumed inside the tap (createCallAudio(), the launcher's onClick)
-     and resumed whenever the page returns to the foreground.
+     and resumed whenever the page returns to the foreground. In a Safari tab (not the home-screen app)
+     the microphone prompt suspends that context, and resume() outside a tap never settles - the call sat
+     with no mic and no voice (08-Dec). Now: resume is tried for 1.2 s, then a fresh context is made (with
+     the mic open iOS lets it play), and if that is still silent the call screen asks for one tap
+     (needsTap / unlockAudio).
+     In the iPhone home-screen app the context is always made afresh once the mic is open.
    - Everything is released at the end: mic tracks (the mic dot goes), nodes, context, socket, wake lock. */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getVoiceTicket } from '../../services/commandCenterApi';
@@ -30,6 +35,15 @@ const PING_MS = 20000;           // keeps proxies (Cloudflare ~100 s) from closi
 const OPEN_TIMEOUT_MS = 10000;
 
 /** Call from the click / tap handler itself (iOS): a running AudioContext, or null when there is none. */
+/** ctx.resume(), but give up after ms (iOS can leave it pending forever); true when running. */
+function resumeWithin(ctx, ms) {
+  if (ctx.state === 'running') return Promise.resolve(true);
+  return Promise.race([
+    ctx.resume().catch(() => {}),
+    new Promise((res) => { setTimeout(res, ms); }),
+  ]).then(() => ctx.state === 'running');
+}
+
 export function createCallAudio() {
   const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
   if (!AC) return null;
@@ -74,6 +88,7 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
   const [startedAt, setStartedAt] = useState(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [warning, setWarning] = useState(null);   // a problem the call carries on through (no voice: text only)
+  const [needsTap, setNeedsTap] = useState(false); // iOS: the audio is paused until the caller taps once
 
   const r = useRef({});            // audio graph, socket and timers of the live call
   const stateRef = useRef('idle');
@@ -120,8 +135,10 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
     try { x.src?.disconnect(); x.sink?.disconnect(); } catch { /* fine */ }
     x.stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
     try { x.wake?.release(); } catch { /* fine */ }
+    if (x.ctx) x.ctx.onstatechange = null;
     if (x.ctx && x.ctx.state !== 'closed') x.ctx.close().catch(() => {});
     userLevel.current = 0;
+    setNeedsTap(false);
   }, []);
 
   const end = useCallback((reason = 'hangup') => {
@@ -278,7 +295,8 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
   };
 
   /** ctx: from createCallAudio() in the tap handler. */
-  const start = useCallback(async (ctx) => {
+  const start = useCallback(async (tapCtx) => {
+    let ctx = tapCtx;
     if (!['idle', 'ended', 'error'].includes(stateRef.current)) return;
     setError(null); setNotice(null); setCaptions([]); setMuted(false); mutedRef.current = false; setStartedAt(null); setReconnecting(false);
     go('connecting');
@@ -302,9 +320,33 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
     if (r.current !== x) { stream.getTracks().forEach((t) => t.stop()); return; }   // ended while asking
     x.stream = stream;
     try {
+      // iPhone home-screen app (08-Dec: failed there, worked in Chrome on the same phone): it asks for the mic
+      // on every launch, and the prompt plus the switch to call audio leave the tap's context paused or at
+      // the wrong rate. With the mic open iOS lets a new context play, so there it is always made afresh.
+      const iosApp = navigator.standalone === true
+        || (/iPhone|iPad|iPod/.test(navigator.userAgent) && window.matchMedia?.('(display-mode: standalone)').matches);
+      if (iosApp || !(await resumeWithin(ctx, 1200))) {
+        // The context made in the tap is paused (mic prompt) or stale. With the mic open, a new one may play.
+        const fresh = createCallAudio();
+        if (fresh?.audioWorklet && ((await resumeWithin(fresh, 1200)) || ctx.state !== 'running')) {
+          ctx.close().catch(() => {});
+          ctx = fresh;
+          x.ctx = fresh;
+        } else {
+          fresh?.close?.().catch(() => {});   // the tap's context is running: keep it
+        }
+      }
+      if (r.current !== x) return;
       await ctx.audioWorklet.addModule(WORKLET_URL);
       if (r.current !== x) return;
-      if (ctx.state !== 'running') await ctx.resume();
+      // Still paused (or paused later by a phone call / Siri): one tap on the call screen starts it.
+      ctx.onstatechange = () => {
+        if (r.current !== x) return;
+        const paused = ctx.state === 'suspended' || ctx.state === 'interrupted';
+        setNeedsTap(paused);
+        if (paused && document.visibilityState === 'visible') resumeWithin(ctx, 1200).then((ok) => { if (ok && r.current === x) setNeedsTap(false); });
+      };
+      setNeedsTap(ctx.state !== 'running');
       const src = ctx.createMediaStreamSource(stream);
       const node = new AudioWorkletNode(ctx, 'pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
       // The worklet writes no output; a muted sink keeps it in the rendered graph on every browser.
@@ -385,13 +427,20 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
     setSpeaker((s) => { r.current.player?.setVolume(s ? 0.35 : 1); return !s; });
   }, []);
 
+  /** From a tap on the call screen: start audio that iOS paused. */
+  const unlockAudio = useCallback(() => {
+    const c = r.current.ctx;
+    if (!c || c.state === 'running' || c.state === 'closed') return;
+    c.resume().then(() => { if (r.current.ctx === c) setNeedsTap(c.state !== 'running'); }).catch(() => {});
+  }, []);
+
   const aiLevel = useCallback(() => r.current.player?.level() || 0, []);
 
   useEffect(() => () => { if (r.current.ctx) teardown(); }, [teardown]);
 
   return {
-    state, error, notice, warning, muted, speaker, captions, startedAt, reconnecting,
-    start, end, toggleMute, toggleSpeaker,
+    state, error, notice, warning, muted, speaker, captions, startedAt, reconnecting, needsTap,
+    start, end, toggleMute, toggleSpeaker, unlockAudio,
     userLevel, aiLevel,
   };
 }
