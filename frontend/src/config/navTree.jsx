@@ -29,11 +29,11 @@ import {
   CalendarDays, CalendarClock, CalendarRange, Building2, Rows3, TableProperties, Calculator, Server,
   IndianRupee, TrendingUp, Layers, Settings, Settings2, Warehouse, Layout,
   ShieldCheck, Users,
-  UploadCloud, FileSpreadsheet, Database, ArrowRightLeft, Gauge, Plus, ListChecks, FileText, Zap,
+  UploadCloud, Database, ArrowRightLeft, Gauge, Plus, ListChecks, FileText, Zap,
   GitCompareArrows, Boxes, Play, Table2, LayoutGrid, LineChart, Activity, Share2,
   SlidersHorizontal, ListOrdered, Map as MapIcon,
-  Truck, ClipboardList, PackageSearch, GraduationCap, Scale, ShoppingCart, PackageOpen, Workflow,
-  MonitorSmartphone, Palette,
+  ClipboardList, PackageSearch, GraduationCap, Scale, ShoppingCart, PackageOpen, Workflow,
+  MonitorSmartphone,
 } from 'lucide-react';
 
 export const GROUPS = [
@@ -151,27 +151,8 @@ export const GROUPS = [
           // read as is from PULSE.PLN_FEST_SPLIT. Same permission as the other two plan pages.
           { to: '/mis/fest-split', label: 'Day Wise Festival Split', icon: CalendarRange, perm: 'sfwg_mis_fest_split:view' },
         ] },
-        { label: 'Allocation', icon: Truck, defaultOpen: false, children: [
-          // The ARS allocation run, one session at a time. Its own tab rather than a saved report
-          // because a run is a single decision, not a date range - the builder has nowhere to put
-          // a report with no window.
-          // ONE ENTRY, THREE GRAINS. The run publishes the same gap at store x variant, store x gen
-          // article x colour and store x major category, and the page switches between them with
-          // tabs (?level=var_art | gen_clr | maj_cat). They are not three nav items because they
-          // are one report zoomed, sharing the session, the filters and the export - and because
-          // three links to the same path would all light up as the active route.
-          { to: '/sf-alloc-report', label: 'Allocation', icon: Truck, perm: 'sfwg_mis_alloc:view' },
-          // ARS Store x Gen x Colour (03-Dec-2026) - BRONZE.ARS_ST_GEN_CLR, the raw ARS extract with
-          // its own column names, on the latest session loaded. Asked for as its own entry, so it is
-          // the Allocation page locked to that grain at its own path (no shared active route).
-          { to: '/sf-alloc-gen-clr', label: 'ARS Gen × Colour', icon: Palette, perm: 'sfwg_mis_alloc_gen_clr:view' },
-          // The 27 gap workbooks over the same run — its own nav item and not a tab of the page
-          // above, because it answers a different question. That page is "what did the run decide";
-          // this one is "which of the 27 things we check went wrong today", and it opens on a
-          // ranked list rather than on a grid. Same permission: same subject, different zoom.
-          { to: '/sf-alloc-gap', label: 'Allocation Gaps', icon: FileSpreadsheet,
-            perm: 'sfwg_mis_alloc_gap:view' },
-        ] },
+        // The 'Allocation' folder (Allocation, ARS Gen × Colour, Allocation Gaps) was taken out of the
+        // menu on 08-Dec-2026 at the user's request. The pages, routes, backend and dumps are untouched.
         { label: 'Masters & Admin', icon: Database, defaultOpen: false, children: [
           // Store Master — the SAME page AKASH SIR MODULE mounts at /aks/store-master, because
           // every MIS number is sliced by store attributes and crossing into another module to look
