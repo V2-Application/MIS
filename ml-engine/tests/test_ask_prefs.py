@@ -8,6 +8,9 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# The deploy runner has no ml-engine/.env: app.api.env refuses to import without JWT_SECRET (deploy #55-57).
+os.environ.setdefault("JWT_SECRET", "unit-test-only")
+os.environ.setdefault("CC_ANTHROPIC_API_KEY", "unit-test-only")
 os.environ.setdefault("CC_SDK_PRELOAD", "0")
 os.environ["VOICE_TTS_PROVIDER"] = "sarvam"
 
