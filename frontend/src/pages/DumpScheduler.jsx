@@ -13,7 +13,7 @@ import { sheetsOf, syncSheets, sheetsProblem } from '../lib/misBook';
 import {
   getDumpSchedules, createDumpSchedule, updateDumpSchedule, deleteDumpSchedule, moveDumpSchedulesToFolder,
   toggleDumpSchedule, runDumpScheduleNow, stopDumpSchedule, getDumpScheduleRuns,
-  getDumpRecentRuns, previewDumpSchedule, getDumpFys, getSfReportSplitLevels, getSfGandolaParams,
+  getDumpRecentRuns, getDumpDayStatus, previewDumpSchedule, getDumpFys, getSfReportSplitLevels, getSfGandolaParams,
   getDumpInstance, getAdminRoleNames, getDumpUsers,
   listSfMisReports, listSfInvReports, getSfVarKpiParams, getSfBinParams, getAksPpParams,
   misColumnValues, misMasterValues, sfInvReportColValues, sfInvReportValues, getSfBinValues,
@@ -967,25 +967,45 @@ function slotState(s) {
   const made = s.CREATED_AT ? new Date(s.CREATED_AT).getTime() : NaN;
   if (!isNaN(made) && made > slot) return null;
   const last = s.LAST_RUN_AT ? new Date(s.LAST_RUN_AT).getTime() : NaN;
-  if (!isNaN(last) && last >= slot - SLOT_SKEW_MS) return { kind: 'ran', slot };
+  if (!isNaN(last) && last >= slot - SLOT_SKEW_MS) {
+    // Ran for its last slot, but that was before today and today's run is still ahead: the page is
+    // read as "how is TODAY going", so yesterday's FAILED / DONE is not today's state.
+    const next = s.NEXT_RUN ? new Date(s.NEXT_RUN).getTime() : NaN;
+    if (!isToday(s.LAST_RUN_AT) && !isNaN(next) && isToday(s.NEXT_RUN)) return { kind: 'later', slot: next };
+    return { kind: 'ran', slot };
+  }
   if (Date.now() - slot < SLOT_GRACE_MS) return { kind: 'due', slot };
   return { kind: 'missed', slot };
 }
-const isMissed = (s) => slotState(s)?.kind === 'missed';
-// Done = the last run succeeded AND it is current for its slot (not a stale DONE that has since
-// missed a run, which counts under Not run instead).
-// ONE state per job, so the chips never overlap: busy wins, then a missed slot (an old FAILED or
-// DONE that has since missed a run is "Not run", not "Failing" / "Done"), then the last outcome.
-function jobState(s) {
+// ONE state per job, so the chips never overlap. The Dump Scheduler is a once-a-day activity, so the
+// question is "how did this job do on THIS day":
+//  - Today (day = null): busy; else not run yet today / missed its slot = Not run (even when today's
+//    time is still ahead: an old FAILED or DONE from yesterday is not today's result); else the
+//    outcome of today's run.
+//  - A past day (day = { key, by }): that day's latest run (by /dump-scheduler/day-status), or Not
+//    run when the job was due that day and nothing ran. Jobs not due that day have no state.
+function jobState(s, day) {
   if (!s) return null;
+  if (day) {
+    const d = day.by[String(s.ID)];
+    if (!d) return null;
+    if (isBusy(d.st)) return 'busy';
+    if (d.st === 'FAILED') return 'failed';
+    if (d.st === 'DONE') return 'done';
+    if (!d.st && d.due) return 'missed';
+    return null;
+  }
   if (isBusy(s.LAST_STATUS)) return 'busy';
-  if (slotState(s)?.kind === 'missed') return 'missed';
+  const k = slotState(s)?.kind;
+  if (k && k !== 'ran') return 'missed';
   if (s.LAST_STATUS === 'FAILED') return 'failed';
-  if (s.LAST_STATUS === 'DONE' && slotState(s)?.kind !== 'due') return 'done';
+  if (s.LAST_STATUS === 'DONE') return 'done';
   return null;
 }
-const isDoneNow = (s) => jobState(s) === 'done';
-const isFailing = (s) => jobState(s) === 'failed';
+const isMissed  = (s, day) => jobState(s, day) === 'missed';
+const isDoneNow = (s, day) => jobState(s, day) === 'done';
+const isFailing = (s, day) => jobState(s, day) === 'failed';
+const isBusyOn  = (s, day) => jobState(s, day) === 'busy';
 
 function fmtDur(ms) {
   if (ms === null || ms === undefined) return '—';
@@ -1413,6 +1433,15 @@ export default function DumpScheduler() {
   // Deliberately NOT a server round trip — the list is a few dozen rows that the live poll already
   // refreshes every 4s, and a query parameter would make every keystroke race that poll.
   const [q, setQ]                 = useState('');
+  // Day tabs: '' = Today (live), else a past day 'YYYY-MM-DD' read from /dump-scheduler/day-status.
+  const [dayKey, setDayKey] = useState('');
+  const [dayData, setDayData] = useState({ days: [], status: {} });
+  const dayCtx = useMemo(() => {
+    if (!dayKey) return null;
+    const by = {};
+    for (const [id, per] of Object.entries(dayData.status || {})) if (per[dayKey]) by[id] = per[dayKey];
+    return { key: dayKey, by };
+  }, [dayKey, dayData]);
   const [statusFilter, setStatusFilter] = useState('all');   // all | failed | busy | paused
   // How the list is grouped and sorted, and which groups are folded - remembered per viewer.
   const [groupBy, setGroupBy]     = useState(() => {
@@ -1494,6 +1523,12 @@ export default function DumpScheduler() {
     const sc = scopeRef.current;
     try { setActivity((await getDumpRecentRuns(30, sc === 'all' ? undefined : sc)).data); } catch (_) {}
   }, []);
+
+  const loadDays = useCallback(async () => {
+    const sc = scopeRef.current;
+    try { setDayData((await getDumpDayStatus(7, sc === 'all' ? undefined : sc)).data || { days: [], status: {} }); } catch (_) {}
+  }, []);
+  useEffect(() => { loadDays(); }, [scope, dayKey, loadDays]);
 
   // Re-list when the administrator switches whose jobs they are looking at.
   useEffect(() => { loadSchedules(); loadActivity(); }, [scope, loadSchedules, loadActivity]);
@@ -2273,22 +2308,42 @@ export default function DumpScheduler() {
   // another is a NEW type on every render, so React would unmount and remount the whole status
   // block on each 4s poll tick — losing the tooltip you were reading and flashing the row.
   const renderStatus = (s) => {
+    if (dayCtx) {
+      const d = dayCtx.by[String(s.ID)];
+      if (!d) return <span className="text-gray-300 text-xs">not due</span>;
+      const st = d.st || (d.due ? 'NOT RUN' : null);
+      if (!st) return <span className="text-gray-300 text-xs">not due</span>;
+      const notRun = st === 'NOT RUN';
+      return (
+        <>
+          <span title={d.err || undefined}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border ${notRun
+              ? 'bg-amber-50 text-amber-800 border-amber-300' : (STATUS_COLOR[st] || 'bg-gray-100 text-gray-600')}`}>
+            {notRun ? <AlertTriangle size={13} /> : STATUS_ICON[st]}{st}
+          </span>
+          <span className="block text-[10px] text-gray-400 mt-0.5" title={d.at ? fmt(d.at) : undefined}>
+            {d.at ? `at ${timeOnly(d.at)}` : 'no run that day'}
+          </span>
+        </>
+      );
+    }
     const slot = slotState(s);
     // Missed its slot: that is the state, not the old outcome. The old outcome stays, smaller.
     if (slot && slot.kind !== 'ran') {
-      const missed = slot.kind === 'missed';
+      // Not run today, whether its time has passed or is still ahead (amber vs grey "due" line).
+      const ahead = slot.slot > Date.now();
       const when = `${isToday(slot.slot) ? 'today' : dayLabel(slot.slot).toLowerCase()} ${timeOnly(slot.slot)}`;
       return (
         <>
-          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border ${missed
-            ? 'bg-amber-50 text-amber-800 border-amber-300'
-            : 'bg-blue-50 text-blue-700 border-blue-200'}`}
-            title={missed
-              ? `Due ${fmt(slot.slot)} and has not run since. Last run: ${s.LAST_RUN_AT ? `${s.LAST_STATUS} ${fmt(s.LAST_RUN_AT)}` : 'never'}.`
-              : `Due ${fmt(slot.slot)} — should start shortly.`}>
-            {missed ? <AlertTriangle size={13} /> : <Clock size={13} />}{missed ? 'NOT RUN' : 'DUE'}
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border bg-amber-50 text-amber-800 border-amber-300"
+            title={ahead
+              ? `Not run yet today — today's run is at ${fmt(slot.slot)}. Last run: ${s.LAST_STATUS} ${fmt(s.LAST_RUN_AT)}.`
+              : `Due ${fmt(slot.slot)} and has not run since. Last run: ${s.LAST_RUN_AT ? `${s.LAST_STATUS} ${fmt(s.LAST_RUN_AT)}` : 'never'}.`}>
+            <AlertTriangle size={13} />NOT RUN
           </span>
-          <span className="block text-[10px] text-amber-700 mt-0.5">due {when}</span>
+          <span className={`block text-[10px] mt-0.5 ${ahead ? 'text-slate-500' : 'text-amber-700'}`}>
+            due {when}
+          </span>
           <span className="block text-[10px] text-gray-400" title={s.LAST_RUN_AT ? fmt(s.LAST_RUN_AT) : undefined}>
             {s.LAST_RUN_AT ? `last ${String(s.LAST_STATUS || '').toLowerCase()} ${whenLabel(s.LAST_RUN_AT)}` : 'never run'}
           </span>
@@ -2519,14 +2574,14 @@ export default function DumpScheduler() {
   const counts = useMemo(() => {
     let failed = 0, busy = 0, paused = 0, missed = 0, done = 0;
     for (const s of schedules) {
-      if (isFailing(s)) failed++;
-      if (isMissed(s)) missed++;
-      if (isDoneNow(s)) done++;
-      if (isBusy(s.LAST_STATUS)) busy++;
+      if (isFailing(s, dayCtx)) failed++;
+      if (isMissed(s, dayCtx)) missed++;
+      if (isDoneNow(s, dayCtx)) done++;
+      if (isBusyOn(s, dayCtx)) busy++;
       if (!s.ENABLED) paused++;
     }
     return { all: schedules.length, failed, busy, paused, missed, done };
-  }, [schedules]);
+  }, [schedules, dayCtx]);
 
   // ── Grouping ────────────────────────────────────────────────────────────────
   useEffect(() => { writePrefs({ groupBy, sortBy, collapsed, subGrain }); }, [groupBy, sortBy, collapsed, subGrain]);
@@ -2554,16 +2609,16 @@ export default function DumpScheduler() {
       case 'grain':  return grainOf(s.NAME);
       case 'owner':  return isMine(s) ? `You (${myName})` : (s.OWNER_USERNAME || '(unowned)');
       case 'status':
-        if (isFailing(s)) return 'Failing';
-        if (isBusy(s.LAST_STATUS)) return 'Running';
+        if (isFailing(s, dayCtx)) return 'Failing';
+        if (isBusyOn(s, dayCtx)) return 'Running';
         if (!s.ENABLED) return 'Paused';
-        if (isMissed(s)) return 'Not run';
+        if (isMissed(s, dayCtx)) return 'Not run';
         return s.LAST_STATUS ? 'OK' : 'Not run yet';
       case 'time':   return cronBucket(s.CRON_EXPR);
       default:       return 'All jobs';
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groupBy, myName]);
+  }, [groupBy, myName, dayCtx]);
 
   // Every folder already in use, for the modal's suggestions and the Move-to box.
   const folderNames = useMemo(() =>
@@ -2598,8 +2653,8 @@ export default function DumpScheduler() {
     const m = new Map();
     const bump = (g, s) => {
       g.n++;
-      if (isFailing(s)) g.failed++;
-      if (isBusy(s.LAST_STATUS)) g.busy++;
+      if (isFailing(s, dayCtx)) g.failed++;
+      if (isBusyOn(s, dayCtx)) g.busy++;
     };
     for (const s of schedules) {
       const k = groupOf(s);
@@ -2621,16 +2676,16 @@ export default function DumpScheduler() {
       if (!(subs.length === 1 && subs[0] === 'Other')) for (const x of subs) out.push(g.subs.get(x));
     }
     return out;
-  }, [schedules, groupOf, orderGroups, subOn]);
+  }, [schedules, groupOf, orderGroups, subOn, dayCtx]);
 
   const visibleSchedules = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return schedules.filter(s => {
-      if (statusFilter === 'failed' && !isFailing(s)) return false;
-      if (statusFilter === 'busy'   && !isBusy(s.LAST_STATUS)) return false;
+      if (statusFilter === 'failed' && !isFailing(s, dayCtx)) return false;
+      if (statusFilter === 'busy'   && !isBusyOn(s, dayCtx)) return false;
       if (statusFilter === 'paused' && s.ENABLED) return false;
-      if (statusFilter === 'missed' && !isMissed(s)) return false;
-      if (statusFilter === 'done'   && !isDoneNow(s)) return false;
+      if (statusFilter === 'missed' && !isMissed(s, dayCtx)) return false;
+      if (statusFilter === 'done'   && !isDoneNow(s, dayCtx)) return false;
       if (railGroup) {
         const k = groupOf(s);
         if (railGroup !== k && railGroup !== k + SUB_SEP + grainOf(s.NAME)) return false;
@@ -2643,7 +2698,7 @@ export default function DumpScheduler() {
               s.FOLDER, s.DESCRIPTION, s.CONFIG_JSON]
         .some(v => String(v || '').toLowerCase().includes(needle));
     });
-  }, [schedules, q, statusFilter, railGroup, groupOf]);
+  }, [schedules, q, statusFilter, railGroup, groupOf, dayCtx]);
 
   // The visible list cut into its groups, each one sorted by the chosen key.
   const groupedSchedules = useMemo(() => {
@@ -2653,9 +2708,9 @@ export default function DumpScheduler() {
       // Paused jobs have no next run; they go to the bottom rather than the top.
       next: (a, b) => (ts(a.ENABLED ? a.NEXT_RUN : null) || Infinity) - (ts(b.ENABLED ? b.NEXT_RUN : null) || Infinity),
       last: (a, b) => (ts(b.LAST_RUN_AT) || 0) - (ts(a.LAST_RUN_AT) || 0),
-      failing: (a, b) => (isFailing(b) - isFailing(a))
-        || (isMissed(b) - isMissed(a))
-        || (isBusy(b.LAST_STATUS) - isBusy(a.LAST_STATUS))
+      failing: (a, b) => (isFailing(b, dayCtx) - isFailing(a, dayCtx))
+        || (isMissed(b, dayCtx) - isMissed(a, dayCtx))
+        || (isBusyOn(b, dayCtx) - isBusyOn(a, dayCtx))
         || String(a.NAME).localeCompare(String(b.NAME), undefined, { numeric: true }),
     }[sortBy] || (() => 0);
     const m = new Map();
@@ -2669,8 +2724,8 @@ export default function DumpScheduler() {
        tick-all box. `parent` is what folding the group hides. */
     const section = (key, label, depth, items, leaf, parent) => ({
       key, label, depth, items, leaf, parent,
-      failed: items.filter(isFailing).length,
-      busy: items.filter(s => isBusy(s.LAST_STATUS)).length,
+      failed: items.filter(x => isFailing(x, dayCtx)).length,
+      busy: items.filter(x => isBusyOn(x, dayCtx)).length,
       paused: items.filter(s => !s.ENABLED).length,
     });
     const out = [];
@@ -2688,7 +2743,7 @@ export default function DumpScheduler() {
       if (split) for (const x of subs) out.push(section(k + SUB_SEP + x, x, 1, bySub.get(x), true, k));
     }
     return out;
-  }, [visibleSchedules, groupOf, orderGroups, sortBy, subOn]);
+  }, [visibleSchedules, groupOf, orderGroups, sortBy, subOn, dayCtx]);
 
   // A search opens every group that has a hit — a match hidden inside a folded group is a match
   // you were not shown.
@@ -2802,6 +2857,23 @@ export default function DumpScheduler() {
 
       {/* Status chips — a count of the list and a one-click narrowing of it. Hidden while the
           first fetch is in flight so the page does not open with a row of zeroes. */}
+      {loaded && schedules.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1 border-b border-gray-200">
+          {(dayData.days?.length ? dayData.days : [null]).map((k, i) => {
+            const key = i === 0 ? '' : k;
+            const on = dayKey === key;
+            const label = i === 0 ? 'Today' : dayLabel(new Date(`${k}T00:00:00`));
+            return (
+              <button key={k || 'today'} onClick={() => setDayKey(key)}
+                title={i === 0 ? 'Live: has each job run today?' : `How each job did on ${k}`}
+                className={`px-3 py-1.5 -mb-px text-xs font-medium border-b-2 transition-colors ${on
+                  ? 'border-red-600 text-red-700' : 'border-transparent text-gray-500 hover:text-gray-800'}`}>
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      )}
       {loaded && schedules.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           {chip('all', 'All', counts.all, {
@@ -3015,16 +3087,9 @@ export default function DumpScheduler() {
                         apart, and the absolute stamp made you do the subtraction on every row. */}
                     <td className="px-3 py-2.5 align-top whitespace-nowrap">
                       {renderStatus(s)}
-                      {s.LAST_RUN_AT && !(slotState(s) && slotState(s).kind !== 'ran') && (
+                      {!dayCtx && s.LAST_RUN_AT && !(slotState(s) && slotState(s).kind !== 'ran') && (
                         <span className="block text-[10px] text-gray-400 mt-0.5" title={fmt(s.LAST_RUN_AT)}>
                           {whenLabel(s.LAST_RUN_AT)}
-                        </span>
-                      )}
-                      {/* Ran for its last slot, but not today, and today's slot is still ahead —
-                          a 17:30 job read at 09:30 is fine, not stale. */}
-                      {slotState(s)?.kind === 'ran' && !isToday(s.LAST_RUN_AT) && isToday(s.NEXT_RUN) && (
-                        <span className="block text-[10px] text-blue-600" title={fmt(s.NEXT_RUN)}>
-                          today's due {timeOnly(s.NEXT_RUN)}
                         </span>
                       )}
                     </td>

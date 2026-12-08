@@ -555,6 +555,68 @@ def _recent(user, limit_q, owner_q):
     return out(with_live([{k: v for k, v in r.items() if k not in drop} for r in vis]))
 
 
+# ── GET /day-status ────────────────────────────────────────────────────────────────────────────
+# The Dump Scheduler is a once-a-day activity, so the page's day tabs (Today, Yesterday, ...) ask
+# per job and per day: was it due that day (its cron fires that day), and how did that day's
+# latest run end. Due and no run = "Not run" for that day. Days are calendar days in DEFAULT_TZ.
+@router.get("/day-status")
+def day_status(request: Request, user: dict = Depends(require_auth)):
+    return _guard(_day_status)(user, request.query_params.get("days"), request.query_params.get("owner"))
+
+
+def _day_status(user, days_q, owner_q):
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+    n = min(14, max(1, engine.js_parse_int(days_q) or 7))
+    tz = ZoneInfo(DEFAULT_TZ)
+    today = datetime.now(tz).date()
+    days = [today - timedelta(days=i) for i in range(n)]
+    bounds = {d: (int(datetime.combine(d, datetime.min.time(), tz).timestamp() * 1000),
+                  int(datetime.combine(d + timedelta(days=1), datetime.min.time(), tz).timestamp() * 1000))
+              for d in days}
+
+    def day_of(v):
+        ms = engine.js_date_ms(v)
+        if v is None or ms != ms:  # NaN
+            return None, None
+        return datetime.fromtimestamp(ms / 1000, tz).date(), ms
+
+    scheds = _list(user, owner_q)
+    ids = {r.get("ID") for r in scheds}
+    ensure_cols()
+    runs = D.query(f"""SELECT ID, SCHEDULE_ID, STATUS, STARTED_AT, ERROR_MSG FROM {D.T['RUN']}
+      WHERE STARTED_AT >= DATEADD(DAY, -{n + 1}, CURRENT_TIMESTAMP()) ORDER BY ID DESC""")
+    last = {}
+    for r in runs:
+        sid = r.get("SCHEDULE_ID")
+        if sid not in ids:
+            continue
+        d, ms = day_of(r.get("STARTED_AT"))
+        if d is None or d not in bounds:
+            continue
+        last.setdefault((sid, d), {"st": r.get("STATUS"), "at": engine.iso_ms(ms),
+                                   "err": js_str(r.get("ERROR_MSG"))[:300] if r.get("ERROR_MSG") else None})
+    out_map = {}
+    for r in scheds:
+        sid = r.get("ID")
+        made, _ = day_of(r.get("CREATED_AT"))
+        per = {}
+        for d in days:
+            lo, hi = bounds[d]
+            due = False
+            if r.get("ENABLED") and not truthy(r.get("RUN_ONCE")) and (made is None or made <= d):
+                try:
+                    it = engine.parse_expression(r.get("CRON_EXPR"), r.get("TIMEZONE") or DEFAULT_TZ, lo - 1000, None)
+                    due = engine.js_date_ms(it.next()) < hi
+                except Exception:  # noqa: BLE001
+                    due = False
+            run = last.get((sid, d))
+            if due or run:
+                per[d.isoformat()] = {"due": due, **(run or {})}
+        out_map[str(sid)] = per
+    return {"days": [d.isoformat() for d in days], "status": out_map}
+
+
 # ── POST /preview ──────────────────────────────────────────────────────────────────────────────
 @router.post("/preview")
 async def preview(request: Request, user: dict = Depends(require_auth)):

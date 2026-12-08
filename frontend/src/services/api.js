@@ -549,6 +549,8 @@ export const getDumpScheduleRuns  = (id)         => api.get(`/dump-scheduler/sch
 // `owner` narrows the feed the way it narrows the schedule list: 'mine', a username, or absent.
 export const getDumpRecentRuns    = (limit = 50, owner) =>
   api.get('/dump-scheduler/runs', { params: owner ? { limit, owner } : { limit } });
+export const getDumpDayStatus     = (days = 7, owner) =>
+  api.get('/dump-scheduler/day-status', { params: owner ? { days, owner } : { days } });
 export const previewDumpSchedule  = (payload)    => api.post('/dump-scheduler/preview', payload);
 // Which SERVER answered this request — PROD and localhost share one database, so every run row
 // carries the host that ran it and the page compares it against this. See db-scripts/100.
