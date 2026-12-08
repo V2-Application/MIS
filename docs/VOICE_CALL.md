@@ -305,3 +305,20 @@ the options; `PUT` with `{model?, voice?}` changes them (ids not offered are ref
 `CC_CHAT_MODELS` (comma-separated ids) narrows the models offered; `CC_CHAT_MODEL` stays the default for
 users who never chose. Voice calls always use `VOICE_MODEL` (Sonnet 5.5) for speed. Switching model in the
 middle of a conversation is safe: the API ignores earlier thinking the new model cannot read.
+
+## Sarvam out of credit: the phone's own voice (08-Dec-2026)
+
+Speech-to-text (the Ask mic and the call's hearing) and the call's voice all use one Sarvam account. When it
+runs out of credit, Sarvam refuses everything at once (402 "Credits exhausted" / "quota_exceeded" /
+"insufficient_quota_error"). The first such error sets one server-wide flag (`ml-engine/app/api/voice/credit.py`)
+for `VOICE_CREDIT_RETRY_S` (default 900 s); after that Sarvam is tried again, so a recharge needs no restart.
+
+| Where | While Sarvam is out of credit |
+|---|---|
+| Ask mic (mobile /m, desktop Ask panel) | `/ask/stt/status` says `down: "credit"`; the mic uses the phone's / browser's own recogniser and the screen says "Sarvam voice credit is used up ...". A question that hit the error asks the user to say it again. |
+| Voice Call | The call switches to **browser voice** instead of ending: the phone's speech recognition hears the caller (sent as `{"type":"heard"}`), the server still answers with Claude, and the phone's voice reads it (`{"type":"speak"}`, a sentence at a time). The screen shows a banner. No talking over the answer in this mode. |
+| Voice Call on a browser without speech recognition (e.g. Firefox) | The call ends with "Voice calls are paused: the Sarvam voice service has run out of credit ...". |
+
+Protocol: `start` carries `browser_ok` (the page can hear and speak by itself) and, on a reconnect of a call
+already in this mode, `browser: true`. The server sends `fallback {why, ears, mouth, message}` (or `fallback` in
+`ready` when it already knew). The log has `stt_out_of_credit`, `browser_voice` and `refused why=credit`.

@@ -27,6 +27,7 @@ import { toHinglish } from '../../lib/hinglish';
 import { createPlayer } from './audioPlayer';
 import { createTurnDetector } from './turnDetector';
 import { createNoiseGate } from './noiseGate';
+import { browserVoiceOk, createBrowserEars, createBrowserMouth } from './browserVoice';
 
 const WORKLET_URL = '/voice/pcm-capture-worklet.js';
 const MAX_CAPTIONS = 8;
@@ -74,6 +75,7 @@ const ENDED = {
   replaced: 'This call continued on another screen.',
   'mic-lost': 'The microphone was taken by another app.',
   'stt-lost': 'The speech service stopped answering.',
+  'service-credit': 'Voice calls are paused: the Sarvam voice service has run out of credit, and this browser cannot listen by itself. Please tell the administrator.',
   network: 'The connection dropped.',
 };
 const hasDevanagari = (s) => /[ऀ-ॿ]/.test(s);
@@ -137,6 +139,7 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
     closeSocket(x);
     if (x.onVis) document.removeEventListener('visibilitychange', x.onVis);
     try { x.player?.destroy(); } catch { /* fine */ }
+    try { x.ears?.destroy(); x.mouth?.destroy(); } catch { /* fine */ }
     try { if (x.node) { x.node.port.onmessage = null; x.node.disconnect(); } } catch { /* fine */ }
     try { x.src?.disconnect(); x.sink?.disconnect(); } catch { /* fine */ }
     x.stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
@@ -177,6 +180,47 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
   };
 
   // ── Server events ──
+  /* Sarvam out of credit (08-Dec-2026): the server says "fallback" - the phone hears and speaks from here on
+     (browserVoice.js); the server still answers. The call's own microphone capture stops, so the phone's
+     recogniser gets the mic (both at once fail on some phones). */
+  const goBrowser = (x, fb) => {
+    if (x.browser || !browserVoiceOk()) return;
+    x.browser = true;
+    setWarning(String(fb?.message || "Sarvam voice credit is used up - this call uses your phone's own voice for now.").slice(0, 200));
+    const l = opts.current.lang;
+    try { if (x.node) { x.node.port.onmessage = null; x.node.disconnect(); } } catch { /* fine */ }
+    x.stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    x.stream = null;
+    x.vad = null;
+    x.player?.flush();
+    userLevel.current = 0;
+    x.mouth = createBrowserMouth({
+      lang: l,
+      onStart: () => { x.ears?.pause(); if (r.current === x) go('speaking'); },
+      onIdle: () => { if (r.current !== x) return; go('listening'); if (!mutedRef.current) x.ears?.listen(); },
+    });
+    x.mouth.setGender(x.voices?.find((v) => v.id === x.voiceId)?.gender);
+    x.ears = createBrowserEars({
+      lang: l,
+      onInterim: (t) => {
+        if (r.current !== x) return;
+        if (t) { userLevel.current = 0.35; caption('user', t, false); } else { userLevel.current = 0; dropInterim('user'); }
+      },
+      onFinal: (t) => {
+        userLevel.current = 0;
+        if (r.current !== x || x.ws?.readyState !== WebSocket.OPEN) return;
+        x.ears.pause();   // back after the answer (state "listening" or the phone's voice going quiet)
+        x.ws.send(JSON.stringify({ type: 'heard', text: t.slice(0, 800) }));
+        go('thinking');
+      },
+      onBlocked: () => { if (r.current === x) setNeedsTap(true); },
+      onBroken: () => { if (r.current === x) end('service-credit'); },
+    });
+    // iPhone: the phone's voice plays only after a tap has started speech once - ask for that one tap.
+    if (/iPhone|iPad|iPod/.test(navigator.userAgent)) setNeedsTap(true);
+    if (!mutedRef.current) x.ears.listen();
+  };
+
   const onServer = (m) => {
     const x = r.current;
     switch (m?.type) {
@@ -187,18 +231,26 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
         if (!x.began) { x.began = Date.now(); setStartedAt(x.began); }
         if (stateRef.current === 'connecting') go('listening');
         if (mutedRef.current) x.ws?.send(JSON.stringify({ type: 'mute' }));
-        if (Array.isArray(m.voices)) setVoices(m.voices);
-        if (m.voice) setVoice(m.voice);
+        if (Array.isArray(m.voices)) { setVoices(m.voices); x.voices = m.voices; }
+        if (m.voice) { setVoice(m.voice); x.voiceId = m.voice; }
+        if (m.fallback) goBrowser(x, m.fallback);
         break;
       case 'voice':
-        if (m.voice) setVoice(m.voice);
+        if (m.voice) {
+          setVoice(m.voice);
+          x.voiceId = m.voice;
+          x.mouth?.setGender(x.voices?.find((v) => v.id === m.voice)?.gender);
+        }
         break;
+      case 'fallback': goBrowser(x, m); break;
+      case 'speak': x.mouth?.say(String(m.text || '').slice(0, 2000)); break;
       case 'state':
         if (['listening', 'thinking', 'speaking'].includes(m.state)) {
           // "speaking" belongs to the playback queue (it starts when audio really plays).
           if (m.state === 'speaking' && !x.player?.isPlaying()) break;
-          if (m.state === 'listening' && x.player?.isPlaying()) break;
+          if (m.state === 'listening' && (x.player?.isPlaying() || x.mouth?.busy)) break;
           go(m.state);
+          if (m.state === 'listening' && x.ears && !mutedRef.current) x.ears.listen();
           x.vad?.setBargeMode(m.state !== 'listening');
         }
         break;
@@ -253,7 +305,7 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
     if (code === 4401 || code === 4403) { fail('signin'); return; }
     if (code === 4408 || (code === 1000 && x.endedReason)) { end(x.endedReason || 'max-duration'); return; }
     if (code >= 4400 && code < 4500) { fail('failed'); return; }
-    if (x.endedReason === 'stt-lost') { end('stt-lost'); return; }
+    if (x.endedReason === 'stt-lost' || x.endedReason === 'service-credit') { end(x.endedReason); return; }   // a reconnect cannot help
     // Dropped (1006 / 1001 / 1011, Wi-Fi to mobile data, phone locked): one reconnect, then give up.
     if ((x.reconnects || 0) >= 1 || !x.began) { if (x.began) end('network'); else fail('network'); return; }
     x.reconnects = (x.reconnects || 0) + 1;
@@ -289,7 +341,11 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
       const { lang: l } = opts.current;
       const c = x.convId || opts.current.convId;
       const v = savedVoice();
-      ws.send(JSON.stringify({ type: 'start', lang: l, ...(c ? { conv_id: String(c) } : {}), ...(v ? { voice: v } : {}) }));
+      ws.send(JSON.stringify({
+        type: 'start', lang: l, ...(c ? { conv_id: String(c) } : {}), ...(v ? { voice: v } : {}),
+        browser_ok: browserVoiceOk(),          // can hear and speak by itself if Sarvam is out of credit
+        ...(x.browser ? { browser: true } : {}),   // a reconnect of a call already on the phone's voice
+      }));
       x.ping = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"ping"}'); }, PING_MS);
     };
     ws.onmessage = (ev) => {
@@ -431,6 +487,7 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
     x.stream?.getAudioTracks().forEach((t) => { t.enabled = !next; });
     if (x.ws?.readyState === WebSocket.OPEN) x.ws.send(JSON.stringify({ type: next ? 'mute' : 'unmute' }));
     if (next) { userLevel.current = 0; x.vad?.reset(); dropInterim('user'); }
+    if (x.ears) { if (next) x.ears.pause(); else if (!x.mouth?.busy && stateRef.current === 'listening') x.ears.listen(); }
   }, []);
 
   // Speaker: full volume, or quiet for a private place. A web page cannot pick earpiece vs loudspeaker
@@ -449,6 +506,12 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
 
   /** From a tap on the call screen: start audio that iOS paused. */
   const unlockAudio = useCallback(() => {
+    const x = r.current;
+    if (x.browser) {   // the tap starts the phone's voice (iOS) and, if it was refused, its listening
+      x.mouth?.unlock();
+      if (!mutedRef.current && !x.mouth?.busy) x.ears?.listen(true);
+      setNeedsTap(false);
+    }
     const c = r.current.ctx;
     if (!c || c.state === 'running' || c.state === 'closed') return;
     c.resume().then(() => { if (r.current.ctx === c) setNeedsTap(c.state !== 'running'); }).catch(() => {});

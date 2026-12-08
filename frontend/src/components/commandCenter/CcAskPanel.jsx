@@ -8,7 +8,7 @@ import { useCallTranscript } from '../voice/callTranscript';
 import {
   getCcChatStatus, askCc, askCcWithWorkbook, downloadCcChatFile, resetCcChat, getAskSttStatus, transcribeAsk,
 } from '../../services/commandCenterApi';
-import { DataUsed, Markdown, SheetChips, SUGGESTED, useAskVoice, useSarvamVoice } from './askShared';
+import { DataUsed, Markdown, SheetChips, STT_CREDIT_MSG, SUGGESTED, useAskVoice, useSarvamVoice } from './askShared';
 import CcAnswerDashboard from './CcAnswerDashboard';
 import NeonButton from '../hud/NeonButton';
 import { useMotionPrefs } from '../../lib/motionPrefs';
@@ -44,13 +44,24 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
   const [sttReady, setSttReady] = useState(false);
   const [sttDown, setSttDown] = useState(null);
   useEffect(() => {
-    if (open && !sttReady && !sttDown) getAskSttStatus().then((r) => setSttReady(!!r?.configured)).catch(() => {});
+    if (open && !sttReady && !sttDown) {
+      getAskSttStatus().then((r) => {
+        setSttReady(!!r?.configured);
+        if (r?.down === 'credit') setSttDown('credit');   // Sarvam out of credit: the browser's recogniser
+      }).catch(() => {});
+    }
   }, [open, sttReady, sttDown]);
   const onSttFail = useCallback((why) => setSttDown(why || 'failed'), []);
   const sarvamVoice = useSarvamVoice({
     text, setText, onFail: onSttFail, transcribe: transcribeAsk, lang: browserVoice.lang, setLang: browserVoice.setLang, autoStopMs: 2000,
   });
   const sarvamOn = sttReady && !sttDown && sarvamVoice.voiceOk;
+  const creditNote = useRef(false);
+  useEffect(() => {
+    if (sttDown !== 'credit' || creditNote.current) return;
+    creditNote.current = true;
+    if (!sarvamVoice.voiceMsg) sarvamVoice.setVoiceMsg({ kind: 'info', text: STT_CREDIT_MSG });
+  }, [sttDown, sarvamVoice]);
   const mic = sarvamOn ? sarvamVoice : browserVoice;
   const { voiceOk, listening, lang, setLang, toggleMic, stopVoice, releaseMic } = mic;
   const transcribing = sarvamOn && sarvamVoice.transcribing;

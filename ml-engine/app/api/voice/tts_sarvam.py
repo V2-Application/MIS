@@ -103,7 +103,7 @@ class SarvamTtsStream(TtsStream):
                         break
                 elif t == "error":
                     log.warning("sarvam tts error: %s", str(m.get("data"))[:200])
-                    raise TtsError("the speech service refused the text")
+                    raise TtsError(f"the speech service refused the text: {str(m.get('data'))[:160]}")   # credit.looks_out reads it
         except ConnectionClosed:
             if not self._dead and not (self._ended and self._finals >= self._flushes):
                 raise TtsError("the speech stream closed")

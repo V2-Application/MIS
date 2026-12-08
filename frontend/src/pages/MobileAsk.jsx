@@ -8,7 +8,7 @@ import { pageCan } from '../services/permGate';
 import { useTheme } from '../contexts/useTheme';
 import { useMotionPrefs } from '../lib/motionPrefs';
 import V2Mark from '../components/brand/V2Mark';
-import { Markdown, useAskVoice, useSarvamVoice } from '../components/commandCenter/askShared';
+import { Markdown, STT_CREDIT_MSG, useAskVoice, useSarvamVoice } from '../components/commandCenter/askShared';
 import { VoiceCallButton } from '../components/voice/VoiceCallOverlay';
 import AskPrefs from '../components/commandCenter/AskPrefs';
 import { useCallTranscript } from '../components/voice/callTranscript';
@@ -229,13 +229,24 @@ export default function MobileAsk() {
   const browserVoice = useAskVoice({ text, setText, onDone, onSpeech });
   const [sttReady, setSttReady] = useState(false);
   const [sttDown, setSttDown] = useState(null);   // why Sarvam was dropped for this visit
-  useEffect(() => { getAskSttStatus().then((r) => setSttReady(!!r?.configured)).catch(() => setSttReady(false)); }, []);
+  useEffect(() => {
+    getAskSttStatus().then((r) => {
+      setSttReady(!!r?.configured);
+      if (r?.down === 'credit') setSttDown('credit');   // Sarvam out of credit: the phone's recogniser, and say so
+    }).catch(() => setSttReady(false));
+  }, []);
   const onSttFail = useCallback((why) => setSttDown(why || 'failed'), []);
   const sarvamVoice = useSarvamVoice({
     text, setText, onDone, onSpeech, onFail: onSttFail, transcribe: transcribeAsk, lang: browserVoice.lang, setLang: browserVoice.setLang,
   });
   const sarvamOn = sttReady && !sttDown && sarvamVoice.voiceOk;
   const mic = sarvamOn ? sarvamVoice : browserVoice;
+  const creditNote = useRef(false);
+  useEffect(() => {
+    if (sttDown !== 'credit' || creditNote.current) return;
+    creditNote.current = true;
+    if (!sarvamVoice.voiceMsg) sarvamVoice.setVoiceMsg({ kind: 'info', text: STT_CREDIT_MSG });
+  }, [sttDown, sarvamVoice]);
   const {
     voiceOk, listening, ready, lang, setLang, relang, start, finish, cancel, stopVoice, releaseMic,
   } = mic;

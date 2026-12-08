@@ -41,7 +41,7 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 from . import config, metrics, tickets
 from .chunker import SentenceChunker, speakable
 from .stt_base import SttError, SttEvent, make_stt
-from . import prefs
+from . import credit, prefs
 from .tts_base import TtsError, TtsPool, make_tts
 from ..http import client_ip, real_client_ip
 from ..security import require_permission
@@ -58,7 +58,7 @@ AUDIO_BURST = 32000 * 5         # head start (audio before the clock is fair)
 START_TIMEOUT_S = 6
 IDLE_GRACE_S = 15               # after "are you still there?"
 LANGS = {"hi-IN", "en-IN", "auto"}
-CLIENT_TYPES = {"start", "mute", "unmute", "interrupt", "end", "ping", "voice"}
+CLIENT_TYPES = {"start", "mute", "unmute", "interrupt", "end", "ping", "voice", "heard"}
 _CONV_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 _active: dict[str, "VoiceCall"] = {}
@@ -184,6 +184,11 @@ class VoiceCall:
         self._prep: asyncio.Task | None = None
         self._stable_task: asyncio.Task | None = None
         self._asof_task: asyncio.Task | None = None
+        # Browser voice (08-Dec-2026): Sarvam out of credit - the phone hears (ears) and/or speaks (mouth) instead.
+        self._browser_ok = False       # the page can do it (sent in start: it has speech recognition)
+        self._stay_browser = False
+        self.ears_browser = False      # the caller's words arrive as text ("heard"), not audio
+        self.mouth_browser = False     # answers go to the page as text to speak ("speak"), not audio
 
     # ── sending ──
     async def send(self, obj: dict) -> None:
@@ -236,11 +241,23 @@ class VoiceCall:
             await self._await_start()
             self.stt = make_stt()
             self.m = metrics.CallMetrics(self.id, self.who, self.stt.name)
-            try:
-                await self.stt.start(self.lang, self.on_stt)
-            except SttError as e:
-                await self.send({"type": "error", "code": "stt_unavailable", "message": str(e), "fatal": True})
-                raise _Close(4503, "speech service unavailable")
+            if credit.is_out() or self._stay_browser:
+                # Sarvam is known to be out of credit: the phone's own voice from the start, or no call.
+                if not self._browser_ok:
+                    await self._refuse_credit()
+                self.ears_browser = self.mouth_browser = True
+            else:
+                try:
+                    await self.stt.start(self.lang, self.on_stt)
+                except SttError as e:
+                    if credit.looks_out(e):
+                        credit.mark_out(str(e))
+                        if not self._browser_ok:
+                            await self._refuse_credit()
+                        self.ears_browser = self.mouth_browser = True
+                    else:
+                        await self.send({"type": "error", "code": "stt_unavailable", "message": str(e), "fatal": True})
+                        raise _Close(4503, "speech service unavailable")
             try:
                 self.tts = TtsPool(make_tts(), self.lang)
             except TtsError as e:
@@ -253,7 +270,8 @@ class VoiceCall:
             self.voice = config.pick_voice(saved if known and saved else self._want_voice)
             if self.voice:
                 self.tts.provider.speaker = self.voice["id"]
-            self.tts.warm()
+            if not self.mouth_browser:
+                self.tts.warm()
             if not known and self.voice:
                 self._voice_task = asyncio.create_task(self._load_voice())
             self._conv_task = asyncio.create_task(self._load_conv())
@@ -264,7 +282,10 @@ class VoiceCall:
                           voice=self.voice["id"] if self.voice else None)
             await self.send({"type": "ready", "callId": self.id, "maxSeconds": config.max_call_seconds(),
                              "idleSeconds": config.idle_seconds(), "stt": self.stt.name,
-                             "voices": config.voices(), "voice": self.voice["id"] if self.voice else None})
+                             "voices": config.voices(), "voice": self.voice["id"] if self.voice else None,
+                             **({"fallback": self._fallback_msg()} if self.ears_browser else {})})
+            if self.ears_browser:
+                metrics.event("browser_voice", call=self.id, at="start")
             await self.set_state("listening")
             watchdog = asyncio.create_task(self._watchdog())
             await self._receive_loop()
@@ -319,6 +340,9 @@ class VoiceCall:
         lang = m.get("lang")
         self.lang = lang if lang in LANGS else "hi-IN"
         self._want_voice = m.get("voice") if isinstance(m.get("voice"), str) else None
+        self._browser_ok = m.get("browser_ok") is True
+        # A reconnect of a call already on the phone's voice stays on it (its own mic capture has stopped).
+        self._stay_browser = self._browser_ok and m.get("browser") is True
         cid = m.get("conv_id")
         self.conv_id = cid if isinstance(cid, str) and _CONV_RE.match(cid) else None
 
@@ -360,7 +384,7 @@ class VoiceCall:
                     raise _Close(4400, "audio must be PCM16")
                 if not self._take_audio(len(b)):
                     raise _Close(4429, "too much audio")
-                if not self.muted:
+                if not self.muted and not self.ears_browser:
                     await self.stt.send(b)
                 continue
             m = self._parse_text(msg)
@@ -381,6 +405,15 @@ class VoiceCall:
                 await self.set_state("listening")
             elif t == "voice":
                 await self._set_voice(m.get("voice"))
+            elif t == "heard":
+                # Browser voice: the phone's recogniser wrote the caller's question down.
+                text = m.get("text")
+                if self.ears_browser and isinstance(text, str) and text.strip():
+                    text = " ".join(text.split())[:800]
+                    self._activity()
+                    self.m.turn_final(len(text.split()), None)
+                    await self.send({"type": "caption", "who": "user", "text": text, "final": True})
+                    await self.on_turn(text)
             elif t == "end":
                 self._ended_reason = "hangup"
                 return
@@ -471,6 +504,17 @@ class VoiceCall:
         elif ev.kind == "error":
             metrics.event("stt_error", call=self.id, fatal=ev.fatal, why=str(ev.text)[:120],
                           audio_s=round(getattr(self.stt, "audio_bytes", 0) / 32000, 1))
+            if ev.fatal and credit.looks_out(ev.text):
+                # The speech account is out of credit / over its plan (08-Dec-2026): a reconnect cannot help.
+                # The call carries on with the phone's own voice when the page can; otherwise it ends and says why.
+                credit.mark_out(ev.text)
+                metrics.event("stt_out_of_credit", call=self.id, browser=self._browser_ok)
+                if self._browser_ok:
+                    asyncio.create_task(self._go_browser())   # not from here: this runs on the stream's reader
+                    return
+                await self.send({"type": "error", "code": "stt_credit", "fatal": True, "message": credit.MESSAGE})
+                await self._end_from_server("service-credit", 1011)
+                return
             if ev.fatal and self._stt_restarts < 1:
                 # One silent reconnect per call. Not from here: this runs on the old stream's reader,
                 # which closing that stream cancels.
@@ -481,6 +525,29 @@ class VoiceCall:
                              "fatal": ev.fatal})
             if ev.fatal:
                 await self._end_from_server("stt-lost", 1011)
+
+    def _fallback_msg(self) -> dict:
+        return {"why": "credit", "ears": self.ears_browser, "mouth": self.mouth_browser,
+                "message": "Sarvam voice credit is used up - this call uses your phone's own voice for now."}
+
+    async def _refuse_credit(self) -> None:
+        """Sarvam out of credit and this page cannot hear by itself: no call, and say why."""
+        metrics.event("refused", call=self.id, why="credit")
+        self._ended_reason = "service-credit"
+        await self.send({"type": "error", "code": "stt_credit", "fatal": True, "message": credit.MESSAGE})
+        raise _Close(1011, "service-credit")
+
+    async def _go_browser(self) -> None:
+        """Mid-call: Sarvam ran out of credit - the phone hears and speaks from now on."""
+        if self.ears_browser:
+            return
+        self.ears_browser = self.mouth_browser = True
+        metrics.event("browser_voice", call=self.id, at="mid-call")
+        await self.send({"type": "fallback", **self._fallback_msg()})
+        try:
+            await self.stt.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     async def _recover_stt(self) -> None:
         old = self.stt
@@ -612,6 +679,12 @@ class VoiceCall:
 
     async def _voice_lost(self, e: Exception) -> None:
         metrics.event("tts_error", call=self.id, why=str(e)[:120])
+        if (credit.looks_out(e) or credit.is_out()) and self._browser_ok:
+            credit.mark_out(str(e))
+            if not self.mouth_browser:
+                self.mouth_browser = True
+                await self.send({"type": "fallback", **self._fallback_msg()})
+            return
         await self.send({"type": "error", "code": "tts", "fatal": False,
                          "message": "The voice is not available right now - answers are shown as text."})
 
@@ -622,7 +695,10 @@ class VoiceCall:
             return
         try:
             self.voice = v
-            await self.tts.set_speaker(v["id"])
+            if self.mouth_browser:
+                self.tts.provider.speaker = v["id"]   # no Sarvam stream to warm
+            else:
+                await self.tts.set_speaker(v["id"])
             await self.send({"type": "voice", "voice": v["id"]})
         except Exception:  # noqa: BLE001 - the call ended meanwhile
             pass
@@ -637,7 +713,10 @@ class VoiceCall:
             return
         self.voice = v
         self._picked = True
-        await self.tts.set_speaker(v["id"])
+        if self.mouth_browser:
+            self.tts.provider.speaker = v["id"]
+        else:
+            await self.tts.set_speaker(v["id"])
         asyncio.create_task(prefs.save(self.who, "voice", v["id"]))   # this user's voice from now on, on any device
         metrics.event("voice", call=self.id, voice=v["id"])
         await self.send({"type": "voice", "voice": v["id"]})
@@ -650,6 +729,9 @@ class VoiceCall:
     async def _say_only(self, text: str, filler: bool = False) -> None:
         """Speak a fixed line (limits, errors) - no model. filler: kept out of the chat thread."""
         await self.send({"type": "caption", "who": "ai", "text": text, "final": True, **({"filler": True} if filler else {})})
+        if self.mouth_browser:
+            await self.send({"type": "speak", "text": speakable(text)})
+            return
         try:
             tts = await self.tts.take()
             await tts.say(speakable(text))
@@ -697,16 +779,20 @@ class VoiceCall:
             ctx = await voice_llm.build_ctx(text, asof)
             ctx["user"] = self.user        # get_operations: only the cards this caller's pages allow
             note, self._interrupted_note = self._interrupted_note, None
-            try:
-                tts = await self.tts.take()
-            except TtsError as e:   # no voice for this answer: it still comes as a caption
-                await self._voice_lost(e)
+            if not self.mouth_browser:
+                try:
+                    tts = await self.tts.take()
+                except TtsError as e:   # no voice for this answer: it still comes as a caption
+                    await self._voice_lost(e)
             voice_ok = tts is not None
             pump = asyncio.create_task(self._pump_audio(tts, marks)) if tts else None
             chunker = SentenceChunker()
 
             async def tts_say(line: str) -> None:
                 nonlocal voice_ok
+                if self.mouth_browser:   # Sarvam out of credit: the page speaks it
+                    await self.send({"type": "speak", "text": line})
+                    return
                 if not voice_ok:
                     return
                 try:

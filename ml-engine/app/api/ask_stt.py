@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from .security import require_permission
+from .voice import credit
 
 log = logging.getLogger(__name__)
 # One line per recording (who, phone, length, size, level, what came back) - to compare iPhone with Android.
@@ -66,13 +67,18 @@ def _err(status: int, msg: str):
 
 @router.get("/status")
 async def status(user: dict = Depends(view)):
-    return {"configured": configured(), "engine": "sarvam saaras:v4" if configured() else None, "maxSeconds": 28}
+    # Sarvam out of credit (voice/credit.py): the screens use the phone's own recogniser until it is back.
+    out = configured() and credit.is_out()
+    return {"configured": configured() and not out, "engine": "sarvam saaras:v4" if configured() and not out else None,
+            "maxSeconds": 28, **({"down": "credit", "message": credit.MESSAGE} if out else {})}
 
 
 @router.post("")
 async def transcribe(request: Request, user: dict = Depends(run)):
     if not configured():
         return _err(503, "Sarvam speech-to-text is not set up on this server (SARVAM_API_KEY).")
+    if credit.is_out():   # known to be out of credit: the screen switches to the phone's recogniser
+        return JSONResponse({"error": credit.MESSAGE, "code": "credit"}, status_code=402)
     from starlette.datastructures import UploadFile
     try:
         form = await request.form()
@@ -110,6 +116,9 @@ async def transcribe(request: Request, user: dict = Depends(run)):
         log.warning("sarvam stt failed (%s): %s", code, str(e)[:300])
         _rec_log.info("FAIL user=%s bytes=%d type=%s lang=%s diag=%s err=%s ua=%s", who, len(data), ctype, lang,
                       json.dumps(diag), f"{code} {str(e)[:150]}", ua)
+        if credit.looks_out(e) or code == 402:
+            credit.mark_out(str(e))
+            return JSONResponse({"error": credit.MESSAGE, "code": "credit"}, status_code=402)
         if code == 403:
             return _err(502, "The Sarvam key was refused - check SARVAM_API_KEY.")
         if code == 429:

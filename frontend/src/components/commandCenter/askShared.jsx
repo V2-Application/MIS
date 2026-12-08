@@ -115,6 +115,10 @@ const SpeechRec = typeof window !== 'undefined' ? (window.SpeechRecognition || w
 // Chrome's speech recognition sends the audio to Google's speech service and reports failures
 // only through onerror codes. Every code becomes a sentence here - a mic that just goes quiet
 // (what this did before 30-Oct-2026) gives the user nothing to act on.
+/* Sarvam out of credit (08-Dec-2026): the server says so (ask_stt status "down": "credit", or a 402 on a
+   question); the screens then use the phone's own recogniser for the rest of the visit and say why. */
+export const STT_CREDIT_MSG = "Sarvam voice credit is used up - the mic is using your phone's own speech recognition for now.";
+
 const VOICE_ERR = {
   'not-allowed': 'Microphone permission is blocked - allow the microphone for this site in the browser settings.',
   'service-not-allowed': 'The browser blocked speech recognition on this site - allow the microphone in site settings.',
@@ -473,8 +477,11 @@ export function useSarvamVoice({ text, setText, onDone, onSpeech, onFail, transc
       sess.current = null;
       setText(s.before);
       const why = e?.response?.data?.error || e?.message || 'no answer';
-      setVoiceMsg({ kind: 'error', text: `Could not write down the question: ${why}` });
-      cb.current.onFail?.(why, e?.response?.status);
+      const credit = e?.response?.status === 402 || e?.response?.data?.code === 'credit';
+      setVoiceMsg(credit
+        ? { kind: 'error', text: `${STT_CREDIT_MSG} Please ask that question again.` }
+        : { kind: 'error', text: `Could not write down the question: ${why}` });
+      cb.current.onFail?.(credit ? 'credit' : why, e?.response?.status);
     } finally {
       setTranscribing(false);
     }

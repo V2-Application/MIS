@@ -27,7 +27,7 @@ from starlette.websockets import WebSocketDisconnect  # noqa: E402
 import asyncio  # noqa: E402
 
 from app.api import ceo_chat as cc  # noqa: E402
-from app.api.voice import prefs, config, gateway, metrics, tickets, voice_llm  # noqa: E402
+from app.api.voice import credit, prefs, config, gateway, metrics, tickets, voice_llm  # noqa: E402
 from app.api.voice.stt_base import ISttProvider, SttEvent  # noqa: E402
 from app.api.voice.tts_base import ITtsProvider, TtsError, TtsStream  # noqa: E402
 
@@ -189,12 +189,14 @@ class Socket(unittest.TestCase):
         FakeLlm.slow, FakeLlm.data, FakeLlm.questions, FakeLlm.genders = False, False, [], []
         FakePrefs.rows = {}
         prefs._cache.clear()
+        credit.clear()
         self.client = TestClient(_app())
 
     def tearDown(self):
         for m, n, v in self._saved:
             setattr(m, n, v)
         os.environ["VOICE_CALL_ENABLED"] = "1"
+        credit.clear()
 
     def closed_with(self, url, headers, code, first=None):
         with self.client.websocket_connect(url, headers=headers) as ws:
@@ -447,6 +449,101 @@ class Hardening(Socket):
             got = self.collect(ws, lambda m: m.get("who") == "ai" and m.get("final"))
             self.assertFalse(any(isinstance(m, dict) and m.get("type") in ("ended", "error") for m in got))
 
+    def test_out_of_credit_ends_at_once(self):
+        """08-Dec-2026: the speech account out of credit - no reconnect, a plain reason."""
+        made = []
+
+        class BrokeStt(FakeStt):
+            async def start(self, lang, on_event):
+                await super().start(lang, on_event)
+                made.append(1)
+
+            async def send(self, pcm):
+                await self.on(SttEvent("error", fatal=True,
+                                       text="Credits exhausted. Visit the API Dashboard to review and manage your subscription."))
+
+        gateway.make_stt = lambda: BrokeStt()
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self._started(ws)
+            ws.send_bytes(b"\1\0" * 640)
+            got = self.collect(ws, lambda m: m.get("type") == "ended")
+        self.assertEqual(got[-1]["reason"], "service-credit")
+        self.assertTrue(any(m.get("code") == "stt_credit" for m in got if isinstance(m, dict)))
+        self.assertEqual(len(made), 1)
+
+
+class BrokeStt(FakeStt):
+    """Sarvam out of credit: the stream opens, then the first audio gets the credit error."""
+    made = 0
+
+    async def start(self, lang, on_event):
+        await super().start(lang, on_event)
+        BrokeStt.made += 1
+
+    async def send(self, pcm):
+        await self.on(SttEvent("error", fatal=True,
+                               text="Credits exhausted. Visit the API Dashboard to review and manage your subscription."))
+
+
+class BrowserVoice(Socket):
+    """08-Dec-2026: Sarvam out of credit - the phone hears and speaks, the server still answers."""
+
+    def start(self, ws, browser=True):
+        ws.send_text(json.dumps({"type": "start", "lang": "hi-IN", "conv_id": "abc-123", "browser_ok": browser}))
+        return [m for m in self.collect(ws, lambda m: m.get("type") in ("state", "ended")) if m.get("type") != "conv"]
+
+    def ask(self, ws, text="kal ki sale kitni thi"):
+        ws.send_text(json.dumps({"type": "heard", "text": text}))
+        return self.collect(ws, lambda m: m.get("who") == "ai" and m.get("final"))
+
+    def test_mid_call_switch(self):
+        BrokeStt.made = 0
+        gateway.make_stt = lambda: BrokeStt()
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self.start(ws)
+            ws.send_bytes(b"\1\0" * 640)
+            fb = self.collect(ws, lambda m: m.get("type") == "fallback")[-1]
+            self.assertTrue(fb["ears"] and fb["mouth"])
+            self.assertIn("credit", fb["message"])
+            got = self.ask(ws)
+        self.assertEqual(BrokeStt.made, 1)   # no reconnect
+        self.assertTrue(credit.is_out())
+        self.assertEqual(FakeLlm.questions, ["kal ki sale kitni thi"])
+        texts = [m for m in got if isinstance(m, dict)]
+        self.assertTrue(any(m.get("type") == "caption" and m.get("who") == "user" and m.get("final") for m in texts))
+        said = " ".join(m["text"] for m in texts if m.get("type") == "speak")
+        self.assertIn("20 crore", said)
+        self.assertFalse(any(isinstance(m, bytes) for m in got))   # no Sarvam audio
+        self.assertFalse(any(m.get("type") in ("ended", "error") for m in texts))
+
+    def test_known_out_at_start(self):
+        credit.mark_out("test")
+        BrokeStt.made = 0
+        gateway.make_stt = lambda: BrokeStt()
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            got = self.start(ws)
+            self.assertEqual(got[0]["type"], "ready")
+            self.assertTrue(got[0]["fallback"]["ears"])
+            ws.send_bytes(b"\1\0" * 640)   # audio is ignored now
+            got = self.ask(ws)
+        self.assertEqual(BrokeStt.made, 0)   # Sarvam not even tried
+        self.assertTrue(any(isinstance(m, dict) and m.get("type") == "speak" for m in got))
+
+    def test_heard_ignored_with_sarvam_working(self):
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self.start(ws)
+            ws.send_text(json.dumps({"type": "heard", "text": "kal ki sale"}))
+            ws.send_text('{"type":"ping"}')
+            self.collect(ws, lambda m: m.get("type") == "pong")
+        self.assertEqual(FakeLlm.questions, [])
+
+    def test_known_out_page_cannot_hear(self):
+        credit.mark_out("test")
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            got = self.start(ws, browser=False)
+        self.assertEqual(got[-1]["reason"], "service-credit")
+        self.assertTrue(any(m.get("code") == "stt_credit" for m in got))
+
 
 class ScriptStt(FakeStt):
     """Each 3200 bytes of audio "hear" the next scripted step: ("final", text) or ("partial", text)."""
@@ -613,8 +710,8 @@ class Voices(Socket):
 def load_tests(loader, tests, pattern):
     """Hardening reuses Socket's helpers; run only its own tests, not Socket's a second time."""
     suite = unittest.TestSuite()
-    for cls in (Tickets, Socket, Hardening, Noise, Voices, Cost, FloodCheck):
-        names = [n for n in loader.getTestCaseNames(cls) if cls not in (Hardening, Noise, Voices) or n in vars(cls)]
+    for cls in (Tickets, Socket, Hardening, BrowserVoice, Noise, Voices, Cost, FloodCheck):
+        names = [n for n in loader.getTestCaseNames(cls) if cls not in (Hardening, BrowserVoice, Noise, Voices) or n in vars(cls)]
         suite.addTests(cls(n) for n in names)
     return suite
 
