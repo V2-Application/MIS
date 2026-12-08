@@ -38,6 +38,7 @@ desktop Ask panel. Started 07-Dec-2026, delivered in phases:
 | `VOICE_MAX_CALL_MINUTES` | `15` | a call ends by itself after this (1-60) |
 | `VOICE_IDLE_SECONDS` | `60` | no speech this long: "Are you still there?", then the call ends 15 s later |
 | `VOICE_ENDPOINT_MS` | `600` | silence that ends the caller's turn |
+| `VOICE_STABLE_END_MS` | `1400` | in noise: the turn also ends when the words heard have not changed this long (800-5000) |
 | `VOICE_CALLS_PER_HOUR` | `20` | calls one user may start per hour |
 | `VOICE_STT_PROVIDER` | `sarvam` | `sarvam` or `deepgram` |
 | `SARVAM_API_KEY` | | already used by the Ask mic |
@@ -165,7 +166,21 @@ Phase 3, the full turn with warm caches (from the final transcript; add about 85
 - Server barge-in: the reply is cancelled and its caption closed 108 ms after `interrupt`. What had been
   said goes into the next turn as a note, so the assistant knows where it was cut off.
 - Echo guard: a transcript that arrives while the assistant's voice is still playing, with no barge-in
-  from the page, is not taken as a question.
+  from the page, is dropped only when it is under 2 words or at least half its words are the assistant's
+  own (the speaker leaking into the mic); anything else is taken as the caller talking over the answer.
+
+## Background noise (08-Dec-2026)
+
+A call on 08-Dec in a noisy place took 12.4 s to end a 15-word question (the speech-to-text never heard
+silence) and dropped a 3-word interruption as echo. Now:
+- Browser: `getUserMedia` asks for echo cancellation, noise suppression and `voiceIsolation` (Chrome and
+  Safari use it where the device has it).
+- Page: `noiseGate.js` turns the background down about 14 dB between words and lets speech through at full
+  level (160 ms look-ahead so word starts are kept, 500 ms hangover so word ends are kept). Its noise floor,
+  shared with `turnDetector.js`, settles on a new background within a second or two, so a fan or a shop
+  floor no longer counts as the caller talking over the answer.
+- Server: the turn also ends when the words heard have not changed for `VOICE_STABLE_END_MS` (1.4 s),
+  even if the service is still waiting for silence; the later final for that speech adds only new words.
 
 ## Protections (Phase 5)
 

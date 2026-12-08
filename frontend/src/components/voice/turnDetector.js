@@ -12,6 +12,8 @@
    Phase 1 uses the whole turn (loopback test). From Phase 2 the server's STT endpointing decides the
    end of a turn; this detector stays for barge-in, which must react locally in < 200 ms. */
 
+import { nextFloor } from './noiseGate';
+
 const FRAME_MS = 20;
 const START_FRAMES = 3;     // 60 ms
 const BARGE_FRAMES = 8;     // 160 ms
@@ -20,7 +22,7 @@ const MIN_SPEECH_MS = 250;
 const MAX_TURN_MS = 30000;
 
 export function createTurnDetector({ endMs = 600, onSpeechStart, onTurnEnd, onNoise } = {}) {
-  let floor = 0.01;
+  let floor = null;
   let loudRun = 0;
   let quietRun = 0;
   let inSpeech = false;
@@ -39,10 +41,13 @@ export function createTurnDetector({ endMs = 600, onSpeechStart, onTurnEnd, onNo
     inSpeech: () => inSpeech,
     reset,
     push(level, pcm) {
-      // Floor: falls fast to a quieter frame, rises slowly - it tracks the background, not the voice.
-      floor = level < floor ? floor * 0.9 + level * 0.1 : floor * 0.998 + level * 0.002;
+      // Floor: tracks the background, not the voice (noiseGate.nextFloor: down fast, up in ~1 s through
+      // background). Until 08-Dec it rose over ~10 s, so for the first seconds of a call in a noisy place
+      // the background could count as the caller talking over the answer.
+      if (floor === null) floor = Math.max(level, 0.002);
       const bar = Math.max(bargeMode ? 0.04 : 0.018, floor * (bargeMode ? 4 : 2.8));
       const loud = level > bar;
+      floor = nextFloor(floor, level, loud);
 
       if (!inSpeech) {
         pre.push(pcm);

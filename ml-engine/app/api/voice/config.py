@@ -33,6 +33,12 @@ def endpoint_ms() -> int:
     return _int("VOICE_ENDPOINT_MS", 600, 300, 2000)
 
 
+def stable_end_ms() -> int:
+    """In background noise the speech-to-text never hears the silence that ends a turn. A turn whose
+    words have not changed for this long is taken as finished anyway."""
+    return _int("VOICE_STABLE_END_MS", 1400, 800, 5000)
+
+
 def calls_per_hour() -> int:
     return _int("VOICE_CALLS_PER_HOUR", 20, 1, 500)
 

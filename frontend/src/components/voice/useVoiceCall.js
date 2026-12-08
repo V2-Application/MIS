@@ -21,6 +21,7 @@ import { getVoiceTicket } from '../../services/commandCenterApi';
 import { toHinglish } from '../../lib/hinglish';
 import { createPlayer } from './audioPlayer';
 import { createTurnDetector } from './turnDetector';
+import { createNoiseGate } from './noiseGate';
 
 const WORKLET_URL = '/voice/pcm-capture-worklet.js';
 const MAX_CAPTIONS = 8;
@@ -288,7 +289,9 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+        // voiceIsolation: the stronger, voice-only filter where the browser / OS has one (newer Chrome and
+        // Edge, Safari 18); elsewhere it is ignored and the standard noise suppression applies.
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, voiceIsolation: true, channelCount: 1 },
       });
     } catch (e) {
       const n = e?.name;
@@ -326,13 +329,14 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
       });
 
       let pending = [];
+      const gate = createNoiseGate();   // background down between words, so the turn's end is heard
       node.port.onmessage = (e) => {
         const { pcm, level } = e.data || {};
         userLevel.current = level || 0;
         if (!pcm) return;
         vad.push(level || 0, pcm);
-        if (mutedRef.current || !x.ready || x.ws?.readyState !== WebSocket.OPEN) { pending = []; return; }
-        pending.push(pcm);
+        if (mutedRef.current || !x.ready || x.ws?.readyState !== WebSocket.OPEN) { pending = []; gate.reset(); return; }
+        pending.push(...gate.push(level || 0, pcm.slice(0)));
         if (pending.length >= FRAMES_PER_SEND) {
           const out = new Uint8Array(pending.reduce((a, p) => a + p.byteLength, 0));
           let o = 0;

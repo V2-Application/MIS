@@ -428,6 +428,67 @@ class Hardening(Socket):
             self.assertFalse(any(isinstance(m, dict) and m.get("type") in ("ended", "error") for m in got))
 
 
+class ScriptStt(FakeStt):
+    """Each 3200 bytes of audio "hear" the next scripted step: ("final", text) or ("partial", text)."""
+    script: list = []
+
+    async def start(self, lang, on_event):
+        await super().start(lang, on_event)
+        self.step = 0
+
+    async def send(self, pcm):
+        self.audio_bytes += len(pcm)
+        self.got += pcm
+        if len(self.got) >= 3200 and self.step < len(ScriptStt.script):
+            self.got = b""
+            kind, text = ScriptStt.script[self.step]
+            self.step += 1
+            await self.on(SttEvent("speech_start", utt=self.step))
+            await self.on(SttEvent(kind, text=text, utt=self.step))
+
+
+class Noise(Socket):
+    """Background noise: a turn whose words stop changing ends without Sarvam's final; while the
+    assistant talks, its own words heard back are ignored and different words interrupt it."""
+
+    def setUp(self):
+        super().setUp()
+        gateway.make_stt = lambda: ScriptStt()
+        os.environ["VOICE_STABLE_END_MS"] = "800"
+
+    def tearDown(self):
+        os.environ.pop("VOICE_STABLE_END_MS", None)
+        super().tearDown()
+
+    def test_stable_words_end_the_turn(self):
+        ScriptStt.script = [("partial", "kal ki sale kitni thi")]   # noise: no final ever comes
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self._started(ws)
+            self.speak(ws)
+            got = self.collect(ws, lambda m: m.get("who") == "user" and m.get("final"))
+            self.assertEqual(got[-1]["text"], "kal ki sale kitni thi")
+            self.collect(ws, lambda m: m.get("who") == "ai" and m.get("final"))
+            self.assertEqual(FakeLlm.questions, ["kal ki sale kitni thi"])
+
+    def test_own_voice_ignored_other_words_interrupt(self):
+        FakeLlm.slow = True   # the answer keeps "talking"
+        ScriptStt.script = [("final", "kal ki sale kitni thi"),
+                            ("final", "Kal ki total sale lagbhag 20 crore thi"),   # its own voice, heard back
+                            ("final", "Patna ka batao abhi")]                     # the caller, softly
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self._started(ws)
+            self.speak(ws)
+            self.collect(ws, lambda m: m.get("type") == "audio_format")
+            ws.send_bytes(b"\1\0" * 1600)            # the echo
+            ws.send_text('{"type":"ping"}')
+            self.collect(ws, lambda m: m.get("type") == "pong")
+            self.assertEqual(len(FakeLlm.questions), 1)
+            FakeLlm.slow = False
+            ws.send_bytes(b"\1\0" * 1600)            # the caller
+            got = self.collect(ws, lambda m: m.get("who") == "ai" and m.get("final") and not m["text"].endswith("…"))
+            self.assertEqual(FakeLlm.questions[-1].split("\n")[-1], "Patna ka batao abhi")
+
+
 class Cost(unittest.TestCase):
     def test_llm_cost_counts_cache(self):
         c = metrics.cost(60, tok_in=1000, tok_out=2000, cache_read=100_000, cache_write=20_000, tts_chars=500)
@@ -463,8 +524,8 @@ class FloodCheck(unittest.TestCase):
 def load_tests(loader, tests, pattern):
     """Hardening reuses Socket's helpers; run only its own tests, not Socket's a second time."""
     suite = unittest.TestSuite()
-    for cls in (Tickets, Socket, Hardening, Cost, FloodCheck):
-        names = [n for n in loader.getTestCaseNames(cls) if cls is not Hardening or n in vars(Hardening)]
+    for cls in (Tickets, Socket, Hardening, Noise, Cost, FloodCheck):
+        names = [n for n in loader.getTestCaseNames(cls) if cls not in (Hardening, Noise) or n in vars(cls)]
         suite.addTests(cls(n) for n in names)
     return suite
 

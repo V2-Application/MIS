@@ -160,6 +160,14 @@ class VoiceCall:
         self._speech_end_t: float | None = None
         self._last_partial = ""
         self._last_partial_t = 0.0
+        # Stable-words endpoint (noise): the latest partial of the open utterance, when its words last
+        # changed, and how many of its words a forced end already used.
+        self._p_utt = None
+        self._p_words: list[str] = []
+        self._p_at = 0.0
+        self._used_utt = None
+        self._used_words = 0
+        self._ai_words: set[str] = set()   # what the assistant is saying - the echo check compares with it
         self._closing: tuple[int, str] | None = None
         self._ended_reason = "disconnect"
         self.tts: TtsPool | None = None
@@ -169,6 +177,7 @@ class VoiceCall:
         self._speaking_until = 0.0     # when the page will have played the audio sent so far (estimate)
         self._barged = False           # the page reported the caller talking over this reply
         self._prep: asyncio.Task | None = None
+        self._stable_task: asyncio.Task | None = None
         self._asof_task: asyncio.Task | None = None
 
     # ── sending ──
@@ -406,9 +415,15 @@ class VoiceCall:
             # Sarvam sends ~30 partials a second, most of them repeats: pass on a change, at most every 120 ms.
             self._activity()
             now = time.monotonic()
-            if ev.text and ev.text != self._last_partial and now - self._last_partial_t >= 0.12:
-                self._last_partial, self._last_partial_t = ev.text, now
-                await self.send({"type": "caption", "who": "user", "text": ev.text[:500], "final": False, "utt": ev.utt})
+            words = self._new_words(ev.utt, ev.text)
+            if words != self._p_words or ev.utt != self._p_utt:
+                self._p_utt, self._p_words, self._p_at = ev.utt, words, now
+            if self._stable_task is None or self._stable_task.done():
+                self._stable_task = asyncio.create_task(self._stable_watch())
+            text = " ".join(words)
+            if text and text != self._last_partial and now - self._last_partial_t >= 0.12:
+                self._last_partial, self._last_partial_t = text, now
+                await self.send({"type": "caption", "who": "user", "text": text[:500], "final": False, "utt": ev.utt})
         elif ev.kind == "speech_end":
             self._speech_end_t = time.monotonic()
         elif ev.kind == "final":
@@ -417,6 +432,17 @@ class VoiceCall:
             self._speech_end_t = None
             self._last_partial = ""
             text = ev.text.strip()
+            if ev.utt == self._used_utt:
+                # The stable-words endpoint already answered the start of this utterance: only words that
+                # came after it (seen in the partials too, so not a noise artefact) are a new question.
+                pending = self._p_words if self._p_utt == ev.utt else []
+                rest = text.split()[self._used_words:]
+                self._used_utt, self._used_words, self._p_words = None, 0, []
+                if len(rest) < 2 or len(pending) < 2:
+                    await self.send({"type": "caption_clear", "who": "user", "utt": ev.utt})
+                    return
+                text = " ".join(rest)
+            self._p_words = []
             if not text:
                 await self.send({"type": "caption_clear", "who": "user", "utt": ev.utt})
                 return
@@ -457,15 +483,65 @@ class VoiceCall:
             except Exception:  # noqa: BLE001
                 pass
 
+    def _new_words(self, utt, text: str) -> list[str]:
+        """The words of this partial not yet used by a stable-words end of the same utterance."""
+        words = (text or "").split()
+        if utt != self._used_utt:
+            if self._used_utt is not None and utt is not None:
+                self._used_utt, self._used_words = None, 0   # a new utterance: nothing of it is used
+            return words
+        return words[self._used_words:]
+
+    async def _stable_watch(self) -> None:
+        """End a turn whose words stopped changing, when noise keeps the speech-to-text from hearing
+        the silence it waits for. Sarvam's own final, when it comes first, ends the turn as usual."""
+        limit = config.stable_end_ms() / 1000
+        while self._p_words:
+            await asyncio.sleep(0.1)
+            playing = time.monotonic() < self._speaking_until + 0.3 and not self._barged
+            if playing:
+                # The words may be the assistant's own voice (partials are Devanagari, its words Roman,
+                # so the echo check cannot tell): Sarvam's final decides while it is talking.
+                continue
+            if self._p_words and time.monotonic() - self._p_at >= limit:
+                words, utt = self._p_words, self._p_utt
+                self._used_utt = utt
+                self._used_words += len(words)
+                self._p_words = []
+                self._last_partial = ""
+                text = " ".join(words)
+                metrics.event("stable_end", call=self.id, words=len(words), ms=int(limit * 1000))
+                self.m.turn_final(len(words), None)
+                await self.send({"type": "caption", "who": "user", "text": text[:2000], "final": True, "utt": utt})
+                await self.on_turn(text)
+                return
+
+    @staticmethod
+    def _norm(text: str) -> list[str]:
+        import re
+        return re.findall(r"[a-z0-9\u0900-\u097f]+", (text or "").lower())
+
+    def _sounds_like_echo(self, text: str) -> bool:
+        """The assistant's own voice picked up by the mic comes back as (mostly) its own words.
+        Words that are not in what it is saying are the caller - or someone near them - talking."""
+        words = self._norm(text)
+        if not words or not self._ai_words:
+            return True
+        return sum(1 for w in words if w in self._ai_words) / len(words) >= 0.5
+
     async def on_turn(self, text: str) -> None:
         """One finished turn of the caller."""
         text = text[:800]   # a minute of speech; anything longer is not a question
         busy = self._reply is not None and not self._reply.done()
-        if (busy or time.monotonic() < self._speaking_until) and not self._barged and time.monotonic() < self._speaking_until + 0.3:
-            # Heard while the assistant's voice is still playing and the page did not report a barge-in:
-            # most likely the assistant's own voice coming back through the speaker. Not a turn.
-            metrics.event("echo_ignored", call=self.id, words=len(text.split()))
-            return
+        playing = (busy or time.monotonic() < self._speaking_until) and time.monotonic() < self._speaking_until + 0.3
+        if playing and not self._barged:
+            if len(self._norm(text)) < 2 or self._sounds_like_echo(text):
+                # Heard while the assistant's voice is still playing, the page did not report a barge-in,
+                # and it repeats the assistant's words: its own voice coming back through the speaker.
+                metrics.event("echo_ignored", call=self.id, words=len(text.split()))
+                return
+            # Different words: the caller talked over the answer too softly for the page to notice.
+            metrics.event("barge_in_heard", call=self.id, words=len(text.split()))
         await self._cancel_reply()
         g = cc_guard(self.user)
         if g:
@@ -559,6 +635,7 @@ class VoiceCall:
         pump = None
         holder = None
         await self.set_state("thinking")
+        self._ai_words = set()
         try:
             conv = await self._conv_task
             asof = None
@@ -593,6 +670,7 @@ class VoiceCall:
                 if not p:
                     return
                 spoken.append(p)
+                self._ai_words.update(self._norm(p))
                 await tts_say(p)
                 await self.send({"type": "caption", "who": "ai", "text": " ".join(spoken), "final": False})
 
@@ -611,6 +689,7 @@ class VoiceCall:
                 if rnd == 0 and not spoken:
                     line = filler(self.lang)
                     fillers.append(line)
+                    self._ai_words.update(self._norm(line))
                     await tts_say(line)
                     await self.send({"type": "caption", "who": "ai", "text": line, "final": False, "filler": True})
 
@@ -618,6 +697,7 @@ class VoiceCall:
                 await asyncio.sleep(HOLD_AFTER_S)
                 line = hold(self.lang)
                 fillers.append(line)
+                self._ai_words.update(self._norm(line))
                 await tts_say(line)
 
             async def on_tools(names) -> None:
