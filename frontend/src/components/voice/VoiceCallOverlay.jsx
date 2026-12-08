@@ -1,21 +1,22 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Mic, MicOff, Phone, PhoneOff, Subtitles, Volume1, Volume2, X } from 'lucide-react';
 import { createCallAudio, useVoiceCall } from './useVoiceCall';
+import { AuthContext } from '../../contexts/useAuth';
 import './voiceCall.css';
 
 /* ── Voice Call (07-Dec-2026) ────────────────────────────────────────────────────────────
-   A hands-free call with the Ask assistant, like the voice modes of ChatGPT / Claude.
+   A hands-free call with the Ask assistant - "V2 Ask", V2 Retail's own voice assistant (08-Dec look).
    <VoiceCallButton> sits in the chat header (mobile /m and the desktop Ask panel); it opens the full-screen
    call (<VoiceCallOverlay>, a portal on <body>).
-   The orb follows the live audio: the caller's voice in cyan, the assistant's in indigo; it breathes
-   while connecting and swirls while thinking. Captions (both sides), a call timer, and Mute / Speaker /
-   Captions / End buttons. Phones get a stacked layout, wide screens a two-column one (orb | captions).
-   Phase 2: what you say is captioned live by the server's speech-to-text; the replies are placeholders
-   until Phase 3 adds the assistant's voice (marked "Preview" in the top bar). */
+   The look (08-Dec-2026, "V2 Retail Siri"): a glow runs round the edge of the screen and a fluid orb of
+   colour blobs sits above the buttons; both follow the live audio - cool sky / violet while the caller
+   talks, V2 red / coral / amber while V2 Ask answers, a slow swirl while it thinks. What the caller says
+   is shown in large type, the answer in a frosted card; older lines fade. Mute / Speaker / Captions / End.
+   Phones: stacked (words, orb, buttons); wide screens: orb left, words right. */
 
 const LABEL = {
-  idle: '', connecting: 'Connecting…', listening: 'Listening', thinking: 'Thinking…', speaking: 'Speaking',
+  idle: '', connecting: 'Connecting…', listening: 'Listening…', thinking: 'Thinking…', speaking: 'V2 Ask',
   ended: 'Call ended', error: 'Call failed',
 };
 const CAPTIONS_KEY = 'vc-captions';
@@ -42,6 +43,7 @@ function Orb({ state, userLevel, aiLevel }) {
   stateRef.current = state;
   useEffect(() => {
     let raf = 0;
+    const host = el.current?.closest('.vc-root') || el.current;   // the edge glow reads the same levels
     let u = 0;
     let a = 0;
     const tick = () => {
@@ -52,10 +54,10 @@ function Orb({ state, userLevel, aiLevel }) {
       a += (at - a) * (at > a ? 0.45 : 0.12);
       const s = stateRef.current;
       const lvl = s === 'speaking' ? a : s === 'listening' ? u : 0;
-      if (el.current) {
-        el.current.style.setProperty('--lvl', lvl.toFixed(3));
-        el.current.style.setProperty('--u', u.toFixed(3));
-        el.current.style.setProperty('--a', a.toFixed(3));
+      if (host) {
+        host.style.setProperty('--lvl', lvl.toFixed(3));
+        host.style.setProperty('--u', u.toFixed(3));
+        host.style.setProperty('--a', a.toFixed(3));
       }
       raf = requestAnimationFrame(tick);
     };
@@ -64,14 +66,39 @@ function Orb({ state, userLevel, aiLevel }) {
   }, [userLevel, aiLevel]);
   return (
     <div ref={el} className={`vc-orb vc-orb--${state}`} aria-hidden="true">
-      <span className="vc-orb-halo vc-orb-halo--2" />
       <span className="vc-orb-halo" />
-      <span className="vc-orb-core" />
+      <span className="vc-orb-ball">
+        <i className="vc-blob vc-blob--1" />
+        <i className="vc-blob vc-blob--2" />
+        <i className="vc-blob vc-blob--3" />
+        <i className="vc-blob vc-blob--4" />
+        <i className="vc-orb-gloss" />
+      </span>
     </div>
   );
 }
 
-export function VoiceCallOverlay({ ctx, onClose, maxMinutes, lang, convId, title = 'Ask Command Center', onEvent }) {
+/** V2 Retail's bag, small, for the call's top bar. */
+function V2Mark() {
+  return (
+    <svg className="vc-mark" viewBox="0 0 100 104" aria-hidden="true">
+      <path fill="#E31E25" d="M26.5 29.3V23.5a23.5 23.5 0 0 1 47 0v5.8h-9v-5.8a14.5 14.5 0 0 0-29 0v5.8z" />
+      <rect fill="#E31E25" x="0" y="29.3" width="100" height="74.7" rx="6" />
+      <g fill="none" stroke="#fff" strokeWidth="8.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M20.6 49 33.4 91.6 46.2 49" />
+        <path d="M57.8 57.4c1.6-5.8 6-9.4 11.1-9.4 6 0 10.6 4.8 10.6 10.7 0 4.2-2.4 8-6 9.8l-10.7 5.4c-3.3 1.7-4.9 4.9-4.9 8.1v7.6h21.6" />
+      </g>
+    </svg>
+  );
+}
+
+function firstNameOf(user) {
+  const n = String(user?.full_name || user?.username || '').trim().split(/\s+/)[0];
+  return n && n.length <= 20 && !/[\d@._]/.test(n) ? n.charAt(0).toUpperCase() + n.slice(1).toLowerCase() : '';
+}
+
+export function VoiceCallOverlay({ ctx, onClose, maxMinutes, lang, convId, title = 'V2 Ask', onEvent }) {
+  const firstName = firstNameOf(useContext(AuthContext)?.user);   // no provider: no name, no crash
   const [showCaptions, setShowCaptions] = useState(() => { try { return localStorage.getItem(CAPTIONS_KEY) !== '0'; } catch { return true; } });
   const [summary, setSummary] = useState(null);
   const call = useVoiceCall({
@@ -116,46 +143,47 @@ export function VoiceCallOverlay({ ctx, onClose, maxMinutes, lang, convId, title
   return createPortal(
     <div className={`vc-root vc-state-${state}`} role="dialog" aria-modal="true" aria-label={`Voice call - ${title}`}
          onPointerDown={needsTap ? unlockAudio : undefined}>
+      <span className="vc-edge" aria-hidden="true" />
+      <span className="vc-edge vc-edge--bloom" aria-hidden="true" />
       <div className="vc-shell">
         <header className="vc-top">
-          <div className="vc-title">
-            <span className="vc-name">{title}</span>
-            <span className="vc-sub">
-              <span className="vc-test">Preview</span>
-              <span className="vc-timer" aria-label="Call time">{timer}</span>
-            </span>
+          <div className="vc-brand">
+            <V2Mark />
+            <span className="vc-name">V2 Ask</span>
           </div>
-          {!live && (
-            <button type="button" className="vc-icon" onClick={onClose} aria-label="Close"><X size={22} /></button>
-          )}
+          <span className="vc-timer" aria-label="Call time">{timer}</span>
+          {!live ? (
+            <button type="button" className="vc-icon" onClick={onClose} aria-label="Close"><X size={20} /></button>
+          ) : <span className="vc-icon-space" />}
         </header>
 
         <div className="vc-stage">
-          <div className="vc-orb-wrap">
-            <Orb state={state} userLevel={userLevel} aiLevel={aiLevel} />
-            <div className="vc-state" role="status" aria-live="polite">{shownState}</div>
+          <section className="vc-talk" aria-label="Captions" aria-live="polite">
             {state === 'error' && <p className="vc-error">{error}</p>}
             {state === 'ended' && notice && <p className="vc-note">{notice}</p>}
             {live && warning && <p className="vc-note" role="status">{warning}</p>}
             {live && needsTap && (
               <button type="button" className="vc-tap" onClick={unlockAudio}>Tap to turn on sound</button>
             )}
-            {state === 'listening' && !captions.length && (
-              <p className="vc-hint">Go ahead - ask about sale, stock, stores or plans. Hindi, English or Hinglish.</p>
-            )}
-          </div>
+            {showCaptions && captions.length > 0 ? (
+              <div className="vc-captions">
+                {captions.map((c) => (
+                  <p key={c.id} className={`vc-cap vc-cap--${c.who} ${c.final ? '' : 'vc-cap--interim'}`}>{c.text}</p>
+                ))}
+                <span ref={capEnd} />
+              </div>
+            ) : live && state !== 'connecting' && !captions.length ? (
+              <p className="vc-greet">
+                <span>Namaste{firstName ? `, ${firstName}` : ''}.</span>
+                <span className="vc-greet-sub">Sale, stock, stores ya plan - kuch bhi poochiye.</span>
+              </p>
+            ) : null}
+          </section>
 
-          {showCaptions && (live || captions.length > 0) && (
-            <section className="vc-captions" aria-label="Captions" aria-live="polite">
-              {captions.map((c) => (
-                <p key={c.id} className={`vc-cap vc-cap--${c.who} ${c.final ? '' : 'vc-cap--interim'}`}>
-                  <span className="vc-cap-who">{c.who === 'user' ? 'You' : 'Ask'}</span>
-                  {c.text}
-                </p>
-              ))}
-              <span ref={capEnd} />
-            </section>
-          )}
+          <div className="vc-orb-wrap">
+            <Orb state={state} userLevel={userLevel} aiLevel={aiLevel} />
+            <div className="vc-state" role="status" aria-live="polite">{shownState}</div>
+          </div>
         </div>
 
         <footer className="vc-controls">
