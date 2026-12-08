@@ -316,7 +316,7 @@ for `VOICE_CREDIT_RETRY_S` (default 900 s); after that Sarvam is tried again, so
 | Where | While Sarvam is out of credit |
 |---|---|
 | Ask mic (mobile /m, desktop Ask panel) | `/ask/stt/status` says `down: "credit"`; the mic uses the phone's / browser's own recogniser and the screen says "Sarvam voice credit is used up ...". A question that hit the error asks the user to say it again. |
-| Voice Call | The call switches to **browser voice** instead of ending: the phone's speech recognition hears the caller (sent as `{"type":"heard"}`), the server still answers with Claude, and the phone's voice reads it (`{"type":"speak"}`, a sentence at a time). The screen shows a banner. No talking over the answer in this mode. |
+| Voice Call | The call switches to **browser voice** instead of ending: the phone's speech recognition hears the caller (sent as `{"type":"heard"}`), the server still answers with Claude, and the phone's voice reads it (`{"type":"speak"}`, a sentence at a time). The screen shows a banner. Like a call, it listens all the time - also while the answer is read - and the caller can talk over the answer to stop it (two or more words the phone did not just say, or one of ruko / stop / bas). The phone's own voice heard back by the recogniser is ignored (echo check in `browserVoice.js`). Reading time is sent as `{"type":"speaking"}` so a long answer does not count as silence. |
 | Voice Call on a browser without speech recognition (e.g. Firefox) | The call ends with "Voice calls are paused: the Sarvam voice service has run out of credit ...". |
 
 Protocol: `start` carries `browser_ok` (the page can hear and speak by itself) and, on a reconnect of a call

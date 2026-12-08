@@ -194,23 +194,40 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
     x.vad = null;
     x.player?.flush();
     userLevel.current = 0;
+    const tell = (m) => { if (x.ws?.readyState === WebSocket.OPEN) x.ws.send(JSON.stringify(m)); };
+    // Like a call (user, 08-Dec-2026): listening never stops while the answer is read. The phone's own voice
+    // comes back into the recogniser, so while it speaks (and just after) only words it did not say count.
     x.mouth = createBrowserMouth({
       lang: l,
-      onStart: () => { x.ears?.pause(); if (r.current === x) go('speaking'); },
-      onIdle: () => { if (r.current !== x) return; go('listening'); if (!mutedRef.current) x.ears?.listen(); },
+      onStart: () => { if (r.current !== x) return; go('speaking'); tell({ type: 'speaking', on: true }); },
+      onIdle: () => { if (r.current !== x) return; tell({ type: 'speaking', on: false }); if (stateRef.current === 'speaking') go('listening'); },
     });
     x.mouth.setGender(x.voices?.find((v) => v.id === x.voiceId)?.gender);
+    const isCaller = (t) => !x.mouth.recent || x.mouth.novel(t) >= 2;
+    const bargeIn = () => {
+      // The caller talks over the answer: stop the phone's voice, drop the rest of that answer, listen.
+      if (!x.mouth.busy) return;
+      x.dropSpeak = true;
+      x.mouth.stop();
+      tell({ type: 'interrupt' });
+      go('listening');
+    };
     x.ears = createBrowserEars({
       lang: l,
       onInterim: (t) => {
         if (r.current !== x) return;
-        if (t) { userLevel.current = 0.35; caption('user', t, false); } else { userLevel.current = 0; dropInterim('user'); }
+        if (!t || !isCaller(t)) { userLevel.current = 0; dropInterim('user'); return; }   // silence or its own voice
+        bargeIn();
+        userLevel.current = 0.35;
+        caption('user', t, false);
       },
       onFinal: (t) => {
         userLevel.current = 0;
         if (r.current !== x || x.ws?.readyState !== WebSocket.OPEN) return;
-        x.ears.pause();   // back after the answer (state "listening" or the phone's voice going quiet)
-        x.ws.send(JSON.stringify({ type: 'heard', text: t.slice(0, 800) }));
+        if (!isCaller(t)) { dropInterim('user'); return; }   // the phone heard itself
+        bargeIn();
+        x.dropSpeak = false;   // the answer to this question is wanted
+        tell({ type: 'heard', text: t.slice(0, 800) });
         go('thinking');
       },
       onBlocked: () => { if (r.current === x) setNeedsTap(true); },
@@ -243,14 +260,13 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
         }
         break;
       case 'fallback': goBrowser(x, m); break;
-      case 'speak': x.mouth?.say(String(m.text || '').slice(0, 2000)); break;
+      case 'speak': if (!x.dropSpeak) x.mouth?.say(String(m.text || '').slice(0, 2000)); break;   // not the interrupted answer's rest
       case 'state':
         if (['listening', 'thinking', 'speaking'].includes(m.state)) {
           // "speaking" belongs to the playback queue (it starts when audio really plays).
           if (m.state === 'speaking' && !x.player?.isPlaying()) break;
           if (m.state === 'listening' && (x.player?.isPlaying() || x.mouth?.busy)) break;
           go(m.state);
-          if (m.state === 'listening' && x.ears && !mutedRef.current) x.ears.listen();
           x.vad?.setBargeMode(m.state !== 'listening');
         }
         break;
@@ -487,7 +503,7 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
     x.stream?.getAudioTracks().forEach((t) => { t.enabled = !next; });
     if (x.ws?.readyState === WebSocket.OPEN) x.ws.send(JSON.stringify({ type: next ? 'mute' : 'unmute' }));
     if (next) { userLevel.current = 0; x.vad?.reset(); dropInterim('user'); }
-    if (x.ears) { if (next) x.ears.pause(); else if (!x.mouth?.busy && stateRef.current === 'listening') x.ears.listen(); }
+    if (x.ears) { if (next) x.ears.pause(); else x.ears.listen(); }
   }, []);
 
   // Speaker: full volume, or quiet for a private place. A web page cannot pick earpiece vs loudspeaker
@@ -509,7 +525,7 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
     const x = r.current;
     if (x.browser) {   // the tap starts the phone's voice (iOS) and, if it was refused, its listening
       x.mouth?.unlock();
-      if (!mutedRef.current && !x.mouth?.busy) x.ears?.listen(true);
+      if (!mutedRef.current) x.ears?.listen(true);
       setNeedsTap(false);
     }
     const c = r.current.ctx;

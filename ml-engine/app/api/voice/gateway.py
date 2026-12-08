@@ -58,7 +58,7 @@ AUDIO_BURST = 32000 * 5         # head start (audio before the clock is fair)
 START_TIMEOUT_S = 6
 IDLE_GRACE_S = 15               # after "are you still there?"
 LANGS = {"hi-IN", "en-IN", "auto"}
-CLIENT_TYPES = {"start", "mute", "unmute", "interrupt", "end", "ping", "voice", "heard"}
+CLIENT_TYPES = {"start", "mute", "unmute", "interrupt", "end", "ping", "voice", "heard", "speaking"}
 _CONV_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 _active: dict[str, "VoiceCall"] = {}
@@ -187,6 +187,7 @@ class VoiceCall:
         # Browser voice (08-Dec-2026): Sarvam out of credit - the phone hears (ears) and/or speaks (mouth) instead.
         self._browser_ok = False       # the page can do it (sent in start: it has speech recognition)
         self._stay_browser = False
+        self._page_speaking = False    # browser voice: the phone is reading an answer (not silence)
         self.ears_browser = False      # the caller's words arrive as text ("heard"), not audio
         self.mouth_browser = False     # answers go to the page as text to speak ("speak"), not audio
 
@@ -405,6 +406,10 @@ class VoiceCall:
                 await self.set_state("listening")
             elif t == "voice":
                 await self._set_voice(m.get("voice"))
+            elif t == "speaking":
+                # Browser voice: the phone started / finished reading; reading time is not silence.
+                self._page_speaking = self.mouth_browser and m.get("on") is True
+                self._activity()
             elif t == "heard":
                 # Browser voice: the phone's recogniser wrote the caller's question down.
                 text = m.get("text")
@@ -429,7 +434,7 @@ class VoiceCall:
             if now - self._t0 >= maxs:
                 await self._end_from_server("max-duration", 4408)
                 return
-            if (self._reply and not self._reply.done()) or now < self._speaking_until:
+            if (self._reply and not self._reply.done()) or now < self._speaking_until or self._page_speaking:
                 self._last_activity = now   # the assistant is talking - that is not silence
             quiet = now - self._last_activity
             if quiet >= idle and not self._idle_warned:
@@ -438,10 +443,10 @@ class VoiceCall:
             elif self._idle_warned and quiet >= idle + IDLE_GRACE_S:
                 await self._end_from_server("idle", 4408)
                 return
-            if self.muted and now - self._last_keepalive >= 8:
+            if self.muted and not self.ears_browser and now - self._last_keepalive >= 8:
                 self._last_keepalive = now
                 await self.stt.keepalive()
-            if int(now - self._t0) % 25 == 0 and self.tts:
+            if int(now - self._t0) % 25 == 0 and self.tts and not self.mouth_browser:
                 await self.tts.ping()
 
     async def _end_from_server(self, why: str, code: int) -> None:

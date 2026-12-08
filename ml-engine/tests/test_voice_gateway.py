@@ -537,6 +537,31 @@ class BrowserVoice(Socket):
             self.collect(ws, lambda m: m.get("type") == "pong")
         self.assertEqual(FakeLlm.questions, [])
 
+    def test_reading_is_not_silence(self):
+        """The phone reading a long answer keeps the call alive; a barge-in cancels the reply."""
+        credit.mark_out("test")
+        os.environ["VOICE_IDLE_SECONDS"] = "15"
+        try:
+            with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+                self.start(ws)
+                ws.send_text('{"type":"speaking","on":true}')
+                sess = next(iter(gateway._active.values()))
+                self.assertTrue(sess._page_speaking)
+                ws.send_text('{"type":"speaking","on":false}')
+                ws.send_text('{"type":"ping"}')
+                self.collect(ws, lambda m: m.get("type") == "pong")
+                self.assertFalse(sess._page_speaking)
+                FakeLlm.slow = True
+                ws.send_text(json.dumps({"type": "heard", "text": "kal ki sale"}))
+                self.collect(ws, lambda m: m.get("type") == "speak")
+                ws.send_text('{"type":"interrupt"}')
+                ws.send_text(json.dumps({"type": "heard", "text": "ruko top store batao"}))
+                self.collect(ws, lambda m: m.get("type") == "caption" and m.get("who") == "user" and "store" in m.get("text", ""))
+            self.assertTrue(FakeLlm.questions[-1].endswith("ruko top store batao"))
+            self.assertIn("interrupted", FakeLlm.questions[-1])   # the model is told what was already said
+        finally:
+            os.environ.pop("VOICE_IDLE_SECONDS", None)
+
     def test_known_out_page_cannot_hear(self):
         credit.mark_out("test")
         with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
