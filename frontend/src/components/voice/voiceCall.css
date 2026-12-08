@@ -212,6 +212,7 @@
   background: linear-gradient(140deg, rgb(var(--v2-red)), #b5121b); border-color: transparent; color: #fff;
   box-shadow: 0 8px 26px rgb(var(--v2-red) / 0.5);
 }
+.vc-btn--end > svg { padding: 16px; }   /* its icon is 26 px: same 58 px circle, labels in line */
 .vc-btn--end:hover > svg { filter: brightness(1.08); }
 .vc-btn--call > svg { background: #22c55e; border-color: #22c55e; color: #fff; box-shadow: 0 8px 26px rgb(34 197 94 / 0.4); }
 @media (hover: hover) { .vc-btn:not(.vc-btn--on):not(.vc-btn--end):not(.vc-btn--call):hover > svg { background: rgb(255 255 255 / 0.16); } }
