@@ -72,7 +72,7 @@ const IST_YDAY = () => iso(new Date(Date.now() + 5.5 * 3600e3 - 864e5));
 const isMetric = (c) => (c.startsWith('S_') || c.startsWith('K_') || c.startsWith('R_')
                          || c.startsWith('P_') || c.startsWith('M_') || c.startsWith('G_')
                          || c.startsWith('O_') || c.startsWith('L_') || c.startsWith('D_')
-                         || c.startsWith('W_') || c.startsWith('V_') || c.startsWith('A_') || c.startsWith('U_') || c.startsWith('N_') || c.startsWith('Y_') || c.startsWith('T_') || c.startsWith('C_') || c.startsWith('B_')
+                         || c.startsWith('W_') || c.startsWith('V_') || c.startsWith('A_') || c.startsWith('U_') || c.startsWith('N_') || c.startsWith('Y_') || c.startsWith('T_') || c.startsWith('C_') || c.startsWith('B_') || c.startsWith('I_')
                          || c.startsWith('X_') || c.startsWith('H_') || c.startsWith('J_') || c.startsWith('Z_')
                          || c.startsWith('Q_'))
                          && c.includes('__') && !isPvDate(c);
@@ -148,6 +148,12 @@ const isClrCol = (c) => c.startsWith('C_') && c.includes('__');
 const GSD_LEVEL_LABEL = { RNG_SEG: 'Range Seg', MVGR1: 'Fab MVGR-1', MVGR2: 'Fab MVGR-2', SZ: 'Size',
   FIT: 'Fit', CLR: 'Colour', VND: 'Vendor' };
 const isGsdCol = (c) => c.startsWith('B_') && c.includes('__');
+/* An AUTO SALE (AJAY) column: I_<YYYYMM>_<LVL>__<measure>, the approved Auto Sale run
+   (VW_AUTO_SALE_AJAY_AUTO_LIVE at Maj Cat, VW_AUTO_SALE_AJAY_GRID_AUTO_<LVL>_LIVE per grid level).
+   Rupees; a value has VAL in its name, FIX is a fixture count (never K/L scaled), the rest pieces. */
+const ASA_LEVEL_LABEL = { MJ: 'Maj Cat', SEG: 'Segment', SZ: 'Size', VND: 'Vendor', YRN: 'Yarn',
+  WVE: 'Weave', FIT: 'Fit', CLR: 'Colour' };
+const isAsaCol = (c) => c.startsWith('I_') && c.includes('__');
 const AUS_VAL = new Set(['SALE_V_RXL_CAP', 'FINAL_V', 'AUTO_V', 'BTM_UP_RXL', 'BGT_SALE_V', 'BGT_SALE_V_PD',
   'TTL_MONTH_SALE_V', 'TTL_REM_SALE_V', 'AUTO_SALE_V_PD', 'REM_BGT_SALE_V', 'FINAL_REM_AVG_V', 'FINAL_MONTH_AVG_V']);
 /* A DAY TREND column: W_<window>__<kpi>, the TD / L7D / L30D / MTD averages of the ST-MJ-TR day trend
@@ -213,7 +219,8 @@ function liveAxis(d, cat, kind = 'live') {
     : kind === 'yrn' ? cat.yrnMonths
     : kind === 'fit' ? cat.fitMonths
     : kind === 'clr' ? cat.clrMonths
-    : kind === 'gsd' ? cat.gsdMonths : cat.liveMonths) || []).map(m => m.id);
+    : kind === 'gsd' ? cat.gsdMonths
+    : kind === 'asa' ? cat.asaMonths : cat.liveMonths) || []).map(m => m.id);
   const now = new Date(Date.now() + 330 * 60000);
   const cm = now.getUTCFullYear() * 100 + now.getUTCMonth() + 1;
   const want = new Set();
@@ -222,7 +229,8 @@ function liveAxis(d, cat, kind = 'live') {
     : kind === 'yrn' ? d.yrn_months
     : kind === 'fit' ? d.fit_months
     : kind === 'clr' ? d.clr_months
-    : kind === 'gsd' ? d.gsd_months : d.live_months) || []) {
+    : kind === 'gsd' ? d.gsd_months
+    : kind === 'asa' ? d.asa_months : d.live_months) || []) {
     if (t === 'ALL') held.forEach(m => want.add(m));
     else if (t === 'FWD') held.filter(m => Number(m) >= cm).forEach(m => want.add(m));
     else want.add(t);
@@ -322,6 +330,10 @@ const MEAS_LABEL = {
   FINAL_DENSITY: 'Density',
   CURR_DISP_Q: 'Curr Disp Q', MODEL_DISP_Q: 'Model Disp Q', LYSP_DISP_Q: 'LYSP Disp Q',
   AUTO_DISP_Q: 'Auto Disp Q', BGT_DISP_Q: 'Bgt Disp Q', BGT_DISP_V: 'Bgt Disp V',
+  AUTO_SALE_VAL_TTL: 'Auto Sale V', AUTO_SALE_QTY_TTL: 'Auto Sale Q',
+  L7D_AUTO_FIX: 'L7D Auto Fix', L7D_AUTO_QTY: 'L7D Auto Q', L7D_AUTO_VAL_ACP: 'L7D Auto V (ACP)',
+  MTD_AUTO_FIX: 'MTD Auto Fix', MTD_AUTO_QTY: 'MTD Auto Q', MTD_AUTO_VAL_ACP: 'MTD Auto V (ACP)',
+  L30D_AUTO_FIX: 'L30D Auto Fix', L30D_AUTO_QTY: 'L30D Auto Q', L30D_AUTO_VAL_ACP: 'L30D Auto V (ACP)',
   CURR_MODEL_DISP_GAP: 'Curr-Model Disp Gap', CURR_MODEL_DISP_GAP_PCT: 'Curr-Model Disp Gap %',
   CURR_AUTO_DISP_GAP: 'Curr-Auto Disp Gap', CURR_AUTO_DISP_GAP_PCT: 'Curr-Auto Disp Gap %',
   CURR_LYSP_DISP_GAP: 'Curr-LYSP Disp Gap', CURR_LYSP_DISP_GAP_PCT: 'Curr-LYSP Disp Gap %',
@@ -646,6 +658,8 @@ function headLabel(c) {
   // B_: "Dec-26 · Colour · Bgt Sale Q" - the month, then the grid level.
   if (isGsdCol(c)) return [liveLabel(tag.slice(0, 6)), GSD_LEVEL_LABEL[tag.slice(7)] || tag.slice(7),
     MEAS_LABEL[meas] || meas].join(' · ');
+  if (isAsaCol(c)) return [liveLabel(tag.slice(0, 6)), ASA_LEVEL_LABEL[tag.slice(7)] || tag.slice(7),
+    MEAS_LABEL[meas] || meas].join(' · ');
   if (c.startsWith('D_') || c.startsWith('A_') || c.startsWith('U_') || c.startsWith('N_') || c.startsWith('Y_') || c.startsWith('T_') || c.startsWith('C_') || c.startsWith('B_')) return `${liveLabel(tag.slice(0, 6))} · ${MEAS_LABEL[meas] || meas}`;
   if (c.startsWith('L_')) {
     return [liveLabel(tag.slice(0, 6)), tag.slice(7), MEAS_LABEL[meas] || meas]
@@ -685,6 +699,11 @@ function fmtCell(c, v, scaled) {
      on _V and default to quantity, which is what every other column in the block is. */
   if (isAusCol(c) || isVndCol(c) || isYrnCol(c) || isFitCol(c) || isClrCol(c)) {
     return (n / (AUS_VAL.has(monthMeasOf(c)) ? 100000 : 1000)).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  }
+  if (isAsaCol(c)) {
+    const am = monthMeasOf(c);
+    if (/_FIX$/.test(am)) return n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+    return (n / (/VAL/.test(am) ? 100000 : 1000)).toLocaleString('en-IN', { maximumFractionDigits: 2 });
   }
   if (isMonthCol(c) || isLiveCol(c) || isDvsCol(c) || isAsgCol(c) || isGsdCol(c)) {
     // Live SALE_V_RXL_CAP (db-scripts/591) is a Rs value without the _V suffix.
@@ -1582,7 +1601,7 @@ export function SfMisReportManager() {
                   vnd_measures: [], vnd_months: [],
                   yrn_measures: [], yrn_months: [],
                   fit_measures: [], fit_months: [],
-                  clr_measures: [], clr_months: [], gsd_measures: [], gsd_months: [], gsd_levels: [], rxl_measures: [], ach_measures: [], gnd_measures: [], ahv_measures: [], alc_measures: [],
+                  clr_measures: [], clr_months: [], gsd_measures: [], gsd_months: [], gsd_levels: [], asa_measures: [], asa_months: [], asa_levels: [], rxl_measures: [], ach_measures: [], gnd_measures: [], ahv_measures: [], alc_measures: [],
                   filters: {},
                   col_filters: [], dim_filters: [], tag_plants: {}, family_plants: {},
                   layout: 'horizontal' },
@@ -1859,6 +1878,7 @@ export function SfMisReportManager() {
     [(def.fit_measures || []).length, 'Auto Sale Fit'],
     [(def.clr_measures || []).length, 'Auto Sale Colour'],
     [(def.gsd_levels || []).length && (def.gsd_measures || []).length, `Budget Grid (${(def.gsd_levels || []).map(l => GSD_LEVEL_LABEL[l] || l).join(', ')})`],
+    [(def.asa_levels || []).length && (def.asa_measures || []).length, `Auto Sale Ajay (${(def.asa_levels || []).map(l => ASA_LEVEL_LABEL[l] || l).join(', ')})`],
     [(def.rxl_measures || []).length, 'RXL'],
     [(def.ach_measures || []).length, 'Sale ACH'],
     [(def.gnd_measures || []).length, 'GND'],
@@ -2014,6 +2034,10 @@ export function SfMisReportManager() {
     for (const lv of (cat.gsdLevels || []).map(l => l.id).filter(l => (d.gsd_levels || []).includes(l))) {
       cross(`Budget Grid · ${GSD_LEVEL_LABEL[lv] || lv}`, liveAxis(d, cat, 'gsd').months, d.gsd_measures,
         (t, m) => `B_${t}_${lv}__${m}`);
+    }
+    for (const lv of (cat.asaLevels || []).map(l => l.id).filter(l => (d.asa_levels || []).includes(l))) {
+      cross(`Auto Sale Ajay · ${ASA_LEVEL_LABEL[lv] || lv}`, liveAxis(d, cat, 'asa').months, d.asa_measures,
+        (t, m) => `I_${t}_${lv}__${m}`);
     }
     if ((d.dtw_measures || []).length) measGroups['Day Trend'] = d.dtw_measures.map(m => `W_${m}`);
     {
@@ -2426,6 +2450,22 @@ export function SfMisReportManager() {
                     'Named month': (cat.gsdMonths || []).map(m => m.id) }}
           labelOf={liveMonthLabel}
           value={d.gsd_months || []} onChange={v => setDef('gsd_months', v)} />) },
+    { id: 'asa', label: 'Auto Sale (Ajay)', icon: Zap,
+      count: (d.asa_levels || []).length + (d.asa_measures || []).length + (d.asa_months || []).length,
+      hint: cat.asaNote || 'The approved Auto Sale run - total auto sale and L7D / MTD / L30D auto fix, qty and value - at the levels you pick, one column set per level and month.',
+      body: pair(
+        <div className="grid gap-4">
+          <PickList title="Level" groups={{ '': (cat.asaLevels || []).map(l => l.id) }}
+            labelOf={(o) => { const l = (cat.asaLevels || []).find(x => x.id === o); return l ? `${l.label} · ${l.dim}` : o; }}
+            value={d.asa_levels || []} onChange={v => setDef('asa_levels', v)} height="max-h-[18rem]" />
+          <PickList title="Auto Sale KPIs" groups={{ '': cat.asaMeasures || [] }} labelOf={optLabel}
+            value={d.asa_measures || []} onChange={v => setDef('asa_measures', v)} height="max-h-[18rem]" />
+        </div>,
+        <PickList title="Months" height="max-h-[26rem]" cols="sm:grid-cols-2"
+          groups={{ 'Auto (grows with the data)': (cat.liveAuto || []).map(t => t.id),
+                    'Named month': (cat.asaMonths || []).map(m => m.id) }}
+          labelOf={liveMonthLabel}
+          value={d.asa_months || []} onChange={v => setDef('asa_months', v)} />) },
     { id: 'asg', label: 'Auto Sale Gen-Clr', icon: Palette,
       count: (d.asg_measures || []).length + (d.asg_months || []).length,
       hint: cat.asgNote || 'The approved Auto Sale Gen-Art Colour plan, store x gen article x NEW_COLOR_CODE, one column per month across.',
@@ -2487,6 +2527,9 @@ export function SfMisReportManager() {
     { key: 'gsd_levels', sec: 'gsd', title: 'Budget Grid levels', items: d.gsd_levels || [], labelOf: (o) => GSD_LEVEL_LABEL[o] || o, remove: drop('gsd_levels') },
     { key: 'gsd_measures', sec: 'gsd', title: 'Budget Grid', items: d.gsd_measures || [], labelOf: optLabel, remove: drop('gsd_measures') },
     { key: 'gsd_months', sec: 'gsd', title: 'Budget Grid months', items: d.gsd_months || [], labelOf: liveMonthLabel, remove: drop('gsd_months') },
+    { key: 'asa_levels', sec: 'asa', title: 'Auto Sale Ajay levels', items: d.asa_levels || [], labelOf: (o) => ASA_LEVEL_LABEL[o] || o, remove: drop('asa_levels') },
+    { key: 'asa_measures', sec: 'asa', title: 'Auto Sale Ajay', items: d.asa_measures || [], labelOf: optLabel, remove: drop('asa_measures') },
+    { key: 'asa_months', sec: 'asa', title: 'Auto Sale Ajay months', items: d.asa_months || [], labelOf: liveMonthLabel, remove: drop('asa_months') },
     { key: 'asg_measures', sec: 'asg', title: 'Auto Sale Gen-Clr', items: d.asg_measures || [], labelOf: optLabel, remove: drop('asg_measures') },
     { key: 'asg_months', sec: 'asg', title: 'Auto Sale Gen-Clr months', items: d.asg_months || [], labelOf: liveMonthLabel, remove: drop('asg_months') },
     { key: 'art_type', sec: 'scope', title: 'Art type', items: artTypeSel, labelOf: (o) => o, remove: (o) => setArtTypeSel(artTypeSel.filter(x => x !== o)) },

@@ -915,6 +915,71 @@ GSD_NOTE = ("Budget Grid is the live grid budget (sale and display), one block p
             "category; below it, a level fills only when the report groups by its own column "
             "(REG_SEG, M_FAB_MAIN_MVGR_1/2, SIZE_1, M_FIT, NEW_COLOR_CODE, VENDOR_CODE). Values in rupees.")
 
+# ── AUTO SALE (AJAY): the approved Auto Sale run per month, at category and SEVEN grid levels ───
+#
+# Asked for 08-Dec-2026 beside the Budget Grid: the nine VW_AUTO_SALE_AJAY_* views (AKS_GOLD,
+# db-scripts/609) - category (VW_AUTO_SALE_AJAY_AUTO_LIVE) and one per grid level
+# (VW_AUTO_SALE_AJAY_GRID_AUTO_<LVL>_LIVE). The user picks the LEVELS, the KPIs and the months;
+# each picked level is its own block, I_<YYYYMM>_<LVL>__<measure>, exactly as the Budget Grid.
+#
+# KPIs: the month's Auto Sale total (value, quantity) and the L-7 / MTD / L-30 auto FIX, QTY
+# (= FIX x density) and VAL (QTY x category ACP). All of them add up. AUTO_SALE_VAL_TTL is stored
+# in LAKHS and goes back to rupees here; the VAL_ACP columns are rupees already. The L7D / MTD /
+# L30D figures are the run's as-of numbers, so every month of one run carries the same ones.
+#
+# THE GRID VALUE -> MASTER COLUMN, measured 08-Dec-2026 on the Dec-26 auto quantity, within category:
+#   SEG  RANGE_SEGMENT (REG_SEG)  98.9 %     SZ   SIZE_1                         99.9 %
+#   YRN  M_FAB_MAIN_MVGR_1        98.5 %     WVE  M_FAB_MAIN_MVGR_2  78 % + 22 % blank
+#   FIT  M_FIT       65 % + 34 % blank      CLR  COLOR_CODE (not NEW_COLOR_CODE)  98.9 %
+#   VND  VENDOR_CODE              98.1 %
+# So the colour level fills a report grouped by COLOR_CODE; ST-MJ-CLR groups by NEW_COLOR_CODE,
+# where it blanks (a colour-code -> new-colour roll-up is the master's, not the plan's).
+# One row per key and month in every view (checked), so summing cannot double count.
+ASA_MEASURES = ["AUTO_SALE_VAL_TTL", "AUTO_SALE_QTY_TTL",
+                "L7D_AUTO_FIX", "L7D_AUTO_QTY", "L7D_AUTO_VAL_ACP",
+                "MTD_AUTO_FIX", "MTD_AUTO_QTY", "MTD_AUTO_VAL_ACP",
+                "L30D_AUTO_FIX", "L30D_AUTO_QTY", "L30D_AUTO_VAL_ACP"]
+# level -> (view, report dimension or None for the category view, master blank, label)
+ASA_LEVELS = {
+    "MJ": ("VW_AUTO_SALE_AJAY_AUTO_LIVE", None, None, "Maj Cat"),
+    "SEG": ("VW_AUTO_SALE_AJAY_GRID_AUTO_SEG_LIVE", "REG_SEG", "''", "Segment"),
+    "SZ": ("VW_AUTO_SALE_AJAY_GRID_AUTO_SZ_LIVE", "SIZE_1", "''", "Size"),
+    "VND": ("VW_AUTO_SALE_AJAY_GRID_AUTO_VND_LIVE", "VENDOR_CODE", "NULL", "Vendor"),
+    "YRN": ("VW_AUTO_SALE_AJAY_GRID_AUTO_YRN_LIVE", "M_FAB_MAIN_MVGR_1", "''", "Fabric MVGR (Yarn)"),
+    "WVE": ("VW_AUTO_SALE_AJAY_GRID_AUTO_WVE_LIVE", "M_FAB_MAIN_MVGR_2", "''", "Fabric MVGR (Weave)"),
+    "FIT": ("VW_AUTO_SALE_AJAY_GRID_AUTO_FIT_LIVE", "M_FIT", "''", "Fit"),
+    "CLR": ("VW_AUTO_SALE_AJAY_GRID_AUTO_CLR_LIVE", "COLOR_CODE", "NULL", "Colour"),
+}
+
+
+def _asa_tbl(lvl):
+    view, dim, blank, _l = ASA_LEVELS[lvl]
+    gv = (f"IFF(NULLIF(NULLIF(TRIM(GRID_VALUE), ''), 'NA') IS NULL, {blank}, TRIM(GRID_VALUE)) {dim}, "
+          if dim else "")
+    # A blank grid value with nothing planned on it is an empty row, not a plan - skipped, as the
+    # Budget Grid does. A zero against a real value stays.
+    skip = ("" if not dim else
+            " WHERE NOT (NULLIF(NULLIF(TRIM(GRID_VALUE), ''), 'NA') IS NULL AND "
+            + " AND ".join(f"NVL({m}, 0) = 0" for m in ASA_MEASURES) + ")")
+    return (f"(SELECT ST_CD, MAJ_CAT, {gv}{', '.join(ASA_MEASURES)}, "
+            f"TO_NUMBER(TO_CHAR(TO_DATE(MONTH_YEAR, 'MON-YYYY'), 'YYYYMM')) MONTH_ID "
+            f"FROM V2RETAIL.AKS_GOLD.{view}{skip})")
+
+
+def _asa_own(lvl):
+    dim = ASA_LEVELS[lvl][1]
+    if lvl == "VND":
+        return dict(VND_OWN_DIMS)
+    return {dim: f"f.{dim}"} if dim else {}
+
+
+ASA_KEYS = [f"asa_{lvl.lower()}" for lvl in ASA_LEVELS]
+ASA_NOTE = ("Auto Sale (Ajay) is the approved Auto Sale run, one block per level you pick, for each "
+            "month: Maj Cat reads store x category; every grid level also fills at store x category "
+            "and, below it, when the report groups by that level's own column (REG_SEG, SIZE_1, "
+            "VENDOR_CODE, M_FAB_MAIN_MVGR_1 for yarn, M_FAB_MAIN_MVGR_2 for weave, M_FIT, COLOR_CODE). "
+            "Values in rupees; FIX is fixtures.")
+
 # ONE SPEC PER MONTH-VIEW BLOCK. Everything _mv_block needs to know about a source - which view,
 # which column prefix, which definition keys, how each measure aggregates - so the block itself is
 # written once. `sums` are the columns the CTE carries (name -> SQL over the view row `f`);
@@ -978,6 +1043,18 @@ for _lvl in GSD_LEVELS:
         "measures": GSD_MEASURES, "rdc_expr": None, "own_dims": _gsd_own(_lvl),
         "own_joins": VND_OWN_JOINS if _lvl == "VND" else [],
         "sums": {m: f"f.{m}" for m in GSD_MEASURES}, "ratio": {}, "state_sql": None}
+# The eight Auto Sale (Ajay) levels, the same way. The month list is read once, off the category
+# view - it holds every month the grid views do (and April, which the grid run does not plan yet).
+for _lvl in ASA_LEVELS:
+    _MV_SPECS[f"asa_{_lvl.lower()}"] = {
+        "tbl": _asa_tbl(_lvl), "prefix": "I_", "tag": _lvl, "level": _lvl, "levels_key": "asa_levels",
+        "axis": "asa_mj", "cte": f"asa_{_lvl.lower()}_plan", "alias": f"asa_{_lvl.lower()}",
+        "meas_key": "asa_measures", "months_key": "asa_months", "split_key": None,
+        "measures": ASA_MEASURES, "rdc_expr": None, "own_dims": _asa_own(_lvl),
+        "own_joins": VND_OWN_JOINS if _lvl == "VND" else [],
+        "sums": {m: (f"f.{m} * 100000" if m == "AUTO_SALE_VAL_TTL" else f"f.{m}")
+                 for m in ASA_MEASURES},
+        "ratio": {}, "state_sql": None}
 _MV_CACHE = {}
 
 
@@ -1052,7 +1129,7 @@ def _mv_resolve(defn, key):
     if not toks or not defn.get(spec["meas_key"]):
         return [], [None]
     # A Budget Grid level is in the report only when the report picked it.
-    if spec.get("level") and spec["level"] not in (defn.get("gsd_levels") or []):
+    if spec.get("level") and spec["level"] not in (defn.get(spec.get("levels_key") or "gsd_levels") or []):
         return [], [None]
     held, rdcs_held, _ = _mv_axis(key)
     a = (datetime.utcnow() + timedelta(hours=5, minutes=30)).date()
@@ -2293,6 +2370,14 @@ def _clean_def(d):
                   + sorted(t for t in want_gsd_m if _MONTH_ABS_RE.match(t)))
     want_gsd_l = {str(x).strip().upper() for x in (d.get("gsd_levels") or [])}
     gsd_levels = [lv for lv in GSD_LEVELS if lv in want_gsd_l]
+    # AUTO SALE (AJAY) - levels, KPIs and months, as the Budget Grid.
+    want_asa_v = {str(x).strip().upper() for x in (d.get("asa_measures") or [])}
+    asa = [m for m in ASA_MEASURES if m in want_asa_v]
+    want_asa_m = {str(x).strip().upper() for x in (d.get("asa_months") or [])}
+    asa_months = ([t for t in LIVE_AUTO if t in want_asa_m]
+                  + sorted(t for t in want_asa_m if _MONTH_ABS_RE.match(t)))
+    want_asa_l = {str(x).strip().upper() for x in (d.get("asa_levels") or [])}
+    asa_levels = [lv for lv in ASA_LEVELS if lv in want_asa_l]
     # DAY TREND WINDOWS - no axis; each id is already one window x one KPI.
     want_w = {str(x).strip().upper() for x in (d.get("dtw_measures") or [])}
     dtw = [m for m in DTW_MEASURES if m in want_w]
@@ -2396,6 +2481,14 @@ def _clean_def(d):
         gsd_months = []
     if not gsd:
         gsd_levels = []
+    if asa and not asa_months:
+        raise HTTPException(400, "Auto Sale (Ajay) measures need at least one month - pick "
+                                 "'All months', 'Current month onwards' or named months.")
+    if asa and not asa_levels:
+        raise HTTPException(400, "Auto Sale (Ajay) measures need at least one level - pick Maj Cat "
+                                 "or a grid level.")
+    if not asa:
+        asa_months, asa_levels = [], []
 
     # Sale columns are the CROSS PRODUCT of windows and measures, so one without the other yields
     # nothing - say so plainly instead of returning a report with only dimension columns.
@@ -2405,7 +2498,7 @@ def _clean_def(d):
         raise HTTPException(400, "Windows and Measures go together - a sale column is one measure "
                                  "of one window. Pick at least one of each, or clear both for a "
                                  "stock-only report.")
-    if not wins and not meas and not tags and not ref and not plan and not mmeas and not po and not pvm             and not live and not dvs and not dtw and not asg and not aus and not vnd and not yrn and not fit and not clr and not gsd and not rxl and not ach and not gnd and not flf and not ahv and not alc:
+    if not wins and not meas and not tags and not ref and not plan and not mmeas and not po and not pvm             and not live and not dvs and not dtw and not asg and not aus and not vnd and not yrn and not fit and not clr and not gsd and not asa and not rxl and not ach and not gnd and not flf and not ahv and not alc:
         raise HTTPException(400, "This report would have no measures at all. Pick some windows and "
                                  "measures, some stock tags, some Day Ref measures, some Sale "
                                  "Plan measures, some GRC measures, a Month Plan month and "
@@ -2548,6 +2641,7 @@ def _clean_def(d):
             "fit_measures": fit, "fit_months": fit_months,
             "clr_measures": clr, "clr_months": clr_months,
             "gsd_measures": gsd, "gsd_months": gsd_months, "gsd_levels": gsd_levels,
+            "asa_measures": asa, "asa_months": asa_months, "asa_levels": asa_levels,
             "rxl_measures": rxl,
             "ach_measures": ach,
             "gnd_measures": gnd,
@@ -2640,6 +2734,9 @@ def _cols_for(defn):
     cols += _alc_cols(defn)
     # Budget Grid sale + display (colour) after it, same rule.
     for k in GSD_KEYS:
+        cols += _mv_cols(defn, k)
+    # Auto Sale (Ajay) after it, same rule.
+    for k in ASA_KEYS:
         cols += _mv_cols(defn, k)
     return cols
 
@@ -4592,6 +4689,15 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
             gsd_parts.append((k, _b, _mv_cols(defn, k)))
         gsd_null += _n
     gsd_cols = [c for k in GSD_KEYS for c in _mv_cols(defn, k)]
+    # Auto Sale (Ajay): the same, one block per picked level.
+    for k in ASA_KEYS:
+        _c, _b, _n = _mv_block(k, defn, dims, dim_csv, anchors, by_day)
+        if _c:
+            gsd_ctes.append(_c)
+        if _b:
+            gsd_parts.append((k, _b, _mv_cols(defn, k)))
+        gsd_null += _n
+    asa_cols = [c for k in ASA_KEYS for c in _mv_cols(defn, k)]
     # ---- Day Trend windows (W_): LEFT JOINed onto the finished rows - see DTW_TBL -------------
     dtw_cols = _dtw_cols(defn)
     dtw_on = bool(dtw_cols) and _dtw_fills(defn, dims, by_day)
@@ -4679,7 +4785,7 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
     if not parts:
         raise HTTPException(400, "Every column in this report is a plan column the plan cannot "
                                  "resolve at this grouping, so there is nothing to read. "
-                                 f"{PLAN_NOTE if plan_cols else PO_NOTE if po_cols else PV_NOTE if pv_cols else LIVE_NOTE if live_cols else DVS_NOTE if dvs_cols else ASG_NOTE if asg_cols else AUS_NOTE if aus_cols else VND_NOTE if vnd_cols else YRN_NOTE if yrn_cols else FIT_NOTE if fit_cols else CLR_NOTE if clr_cols else GSD_NOTE if gsd_cols else RXL_NOTE if rxl_cols else DTW_NOTE if dtw_cols else FLF_NOTE if flf_cols else MONTH_NOTE}")
+                                 f"{PLAN_NOTE if plan_cols else PO_NOTE if po_cols else PV_NOTE if pv_cols else LIVE_NOTE if live_cols else DVS_NOTE if dvs_cols else ASG_NOTE if asg_cols else AUS_NOTE if aus_cols else VND_NOTE if vnd_cols else YRN_NOTE if yrn_cols else FIT_NOTE if fit_cols else CLR_NOTE if clr_cols else GSD_NOTE if gsd_cols else ASA_NOTE if asa_cols else RXL_NOTE if rxl_cols else DTW_NOTE if dtw_cols else FLF_NOTE if flf_cols else MONTH_NOTE}")
     # ref_pre holds the Day Ref scaffolding (the calendar spine, its span, the article bridge and
     # the two source scans) and MUST precede ref_daily, which reads all four.
     # gp_pre holds the article bridge the GRC and PO blocks share, and it goes FIRST because both
@@ -4991,6 +5097,11 @@ def _mis_catalogue_body():
         "gsdMonths": [{"id": m, "label": _live_label(m)} for m in _mv_axis("gsd_clr")[0]],
         "gsdLevels": [{"id": k, "label": v[4], "dim": v[2]} for k, v in GSD_LEVELS.items()],
         "gsdNote": GSD_NOTE,
+        # AUTO SALE (AJAY), on its own month axis.
+        "asaMeasures": ASA_MEASURES,
+        "asaMonths": [{"id": m, "label": _live_label(m)} for m in _mv_axis("asa_mj")[0]],
+        "asaLevels": [{"id": k, "label": v[3], "dim": v[1] or "MAJ_CAT"} for k, v in ASA_LEVELS.items()],
+        "asaNote": ASA_NOTE,
         # DAY TREND WINDOWS - fixed families, no axis.
         "dtwMeasures": DTW_MEASURE_GROUPS,
         "dtwNote": DTW_NOTE,
@@ -5198,6 +5309,7 @@ def mis_publish_live():
     _mv_axis("fit", fresh=True)
     _mv_axis("clr", fresh=True)
     _mv_axis("gsd_clr", fresh=True)
+    _mv_axis("asa_mj", fresh=True)
     conn = base._conn()
     try:
         cur = conn.cursor()
@@ -5213,7 +5325,8 @@ def mis_publish_live():
                     or defn.get("vnd_measures") or defn.get("yrn_measures")
                     or defn.get("fit_measures")
                     or defn.get("clr_measures")
-                    or defn.get("gsd_measures")):
+                    or defn.get("gsd_measures")
+                    or defn.get("asa_measures")):
                 out.append({"slug": slug, **_sync_view(conn.cursor(), slug, defn)})
         return {"views": out}
     finally:
@@ -5490,6 +5603,9 @@ def _resolve(cur, req):
                             "gsd_measures": defn.get("gsd_measures") or [],
                             "gsd_months": defn.get("gsd_months") or [],
                             "gsd_levels": defn.get("gsd_levels") or [],
+                            "asa_measures": defn.get("asa_measures") or [],
+                            "asa_months": defn.get("asa_months") or [],
+                            "asa_levels": defn.get("asa_levels") or [],
                             "rxl_measures": defn.get("rxl_measures") or [],
                             "ach_measures": defn.get("ach_measures") or [],
                             "gnd_measures": defn.get("gnd_measures") or [],
@@ -5626,6 +5742,7 @@ def _mis_values_body(req: RunReq, guard):
                      "yrn_measures": [], "yrn_months": [],
                      "fit_measures": [], "fit_months": [],
                      "clr_measures": [], "clr_months": [], "gsd_measures": [], "gsd_months": [], "gsd_levels": [],
+                     "asa_measures": [], "asa_months": [], "asa_levels": [],
                      "rxl_measures": [],
                      "filters": defn.get("filters") or {}, "layout": "horizontal", **shape}
             sql, _keys, cols = build_sql(_clean_def(probe), req.from_date, req.to_date)
