@@ -282,8 +282,14 @@ Open http://localhost:5181/m and tap the phone icon. Mic access needs https, or 
 ## Voices (08-Dec-2026)
 
 The call screen has a voice chip in the top bar: three female (Priya, Ritu, Neha) and three male (Shubh,
-Aditya, Rahul) Sarvam voices by default. The pick is kept on the device and sent with `start`; a change in
-the middle of a call applies from the next line. Hindi verbs follow the speaker, so each question carries a
+Aditya, Rahul) Sarvam voices by default. A change applies from the next line.
+
+The voice is the user's, not the device's: every pick is saved per user in `V2RETAIL.BRONZE.MIS_VOICE_PREF`
+(USER_NAME, VOICE, UPDATED_AT; made on first use by `app/api/voice/prefs.py`) and is that user's voice on their
+next call on any device. The page also sends its own last pick with `start`. The saved voice is read once per
+user and then kept in memory; when it is not in memory yet (after a restart) the call starts at once with the
+page's pick and the saved one is swapped in a moment later (a `voice` message), so a cold Snowflake never
+delays a call. A pick made on the call beats the saved one. Hindi verbs follow the speaker, so each question carries a
 one-line note of the voice's gender (feminine "karti hoon, sakti hoon" or masculine forms), and the "one
 moment" lines have both forms. The note goes with the question, not the system prompt, so both voices share
 one prompt cache. Who may call: Role Management, Command Center, RUN (`sfwg_mis_ceo:run`); the call

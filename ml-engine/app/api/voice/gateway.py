@@ -41,6 +41,7 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 from . import config, metrics, tickets
 from .chunker import SentenceChunker, speakable
 from .stt_base import SttError, SttEvent, make_stt
+from . import prefs
 from .tts_base import TtsError, TtsPool, make_tts
 from ..http import client_ip, real_client_ip
 from ..security import require_permission
@@ -170,6 +171,8 @@ class VoiceCall:
         self._ai_words: set[str] = set()   # what the assistant is saying - the echo check compares with it
         self._want_voice = None            # the voice the page asked for in start
         self.voice: dict | None = None     # config.voices() entry in use: {id, gender, name}
+        self._picked = False               # the caller chose a voice on this call (beats the saved one)
+        self._voice_task: asyncio.Task | None = None   # loading this user's saved voice
         self._closing: tuple[int, str] | None = None
         self._ended_reason = "disconnect"
         self.tts: TtsPool | None = None
@@ -243,10 +246,15 @@ class VoiceCall:
             except TtsError as e:
                 await self.send({"type": "error", "code": "tts_unavailable", "message": str(e), "fatal": True})
                 raise _Close(4503, "voice service unavailable")
-            self.voice = config.pick_voice(self._want_voice)
+            # The voice this user picked last (any device) beats the one this device remembers; when it is not
+            # in memory yet the call starts with the device's and _load_voice() swaps it in, without waiting.
+            known, saved = prefs.cached(self.who)
+            self.voice = config.pick_voice(saved if known and saved else self._want_voice)
             if self.voice:
                 self.tts.provider.speaker = self.voice["id"]
             self.tts.warm()
+            if not known and self.voice:
+                self._voice_task = asyncio.create_task(self._load_voice())
             self._conv_task = asyncio.create_task(self._load_conv())
             from .. import ceo_chat as cc
             self._asof_task = asyncio.create_task(cc.latest_asof(None))   # cold Snowflake: ~5 s, then cached
@@ -606,6 +614,18 @@ class VoiceCall:
         await self.send({"type": "error", "code": "tts", "fatal": False,
                          "message": "The voice is not available right now - answers are shown as text."})
 
+    async def _load_voice(self) -> None:
+        saved = await prefs.load(self.who)
+        v = config.pick_voice(saved) if saved else None
+        if not v or v["id"] != saved or self._picked or self._closing or (self.voice and v["id"] == self.voice["id"]):
+            return
+        try:
+            self.voice = v
+            await self.tts.set_speaker(v["id"])
+            await self.send({"type": "voice", "voice": v["id"]})
+        except Exception:  # noqa: BLE001 - the call ended meanwhile
+            pass
+
     def _gender(self) -> str | None:
         return self.voice["gender"] if self.voice else None
 
@@ -615,7 +635,9 @@ class VoiceCall:
         if not v or not isinstance(wanted, str) or v["id"] != wanted.lower() or (self.voice and v["id"] == self.voice["id"]):
             return
         self.voice = v
+        self._picked = True
         await self.tts.set_speaker(v["id"])
+        asyncio.create_task(prefs.save(self.who, v["id"]))   # this user's voice from now on, on any device
         metrics.event("voice", call=self.id, voice=v["id"])
         await self.send({"type": "voice", "voice": v["id"]})
         if (self._reply and not self._reply.done()) or time.monotonic() < self._speaking_until:

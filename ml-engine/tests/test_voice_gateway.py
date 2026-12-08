@@ -27,7 +27,7 @@ from starlette.websockets import WebSocketDisconnect  # noqa: E402
 import asyncio  # noqa: E402
 
 from app.api import ceo_chat as cc  # noqa: E402
-from app.api.voice import config, gateway, metrics, tickets, voice_llm  # noqa: E402
+from app.api.voice import prefs, config, gateway, metrics, tickets, voice_llm  # noqa: E402
 from app.api.voice.stt_base import ISttProvider, SttEvent  # noqa: E402
 from app.api.voice.tts_base import ITtsProvider, TtsError, TtsStream  # noqa: E402
 
@@ -133,6 +133,21 @@ async def _none(*a, **k):
     return None
 
 
+class FakePrefs:
+    """Stands in for the Snowflake table behind prefs.load / prefs.save."""
+    rows: dict = {}
+
+    @staticmethod
+    async def load(user):
+        prefs._cache[user] = FakePrefs.rows.get(user)
+        return prefs._cache[user]
+
+    @staticmethod
+    async def save(user, voice):
+        prefs._cache[user] = voice
+        FakePrefs.rows[user] = voice
+
+
 def _app():
     app = FastAPI()
     app.include_router(gateway.router, prefix="/api/saleplan/ceo/voice")
@@ -164,13 +179,16 @@ class Socket(unittest.TestCase):
     PATCHES = [(gateway, "make_stt", lambda: FakeStt()), (gateway, "make_tts", lambda: FakeTts()),
                (voice_llm, "answer", FakeLlm.answer), (voice_llm, "build_ctx", FakeLlm.build_ctx),
                (voice_llm, "prewarm", FakeLlm.prewarm), (cc, "get_conv", _conv), (cc, "save_conv", _none),
-               (cc, "latest_asof", _none), (cc, "voice_store_hint", _none), (cc, "guard", lambda u: None)]
+               (cc, "latest_asof", _none), (cc, "voice_store_hint", _none), (cc, "guard", lambda u: None),
+               (prefs, "load", FakePrefs.load), (prefs, "save", FakePrefs.save)]
 
     def setUp(self):
         self._saved = [(m, n, getattr(m, n)) for m, n, _ in self.PATCHES]
         for m, n, v in self.PATCHES:
             setattr(m, n, v)
         FakeLlm.slow, FakeLlm.data, FakeLlm.questions, FakeLlm.genders = False, False, [], []
+        FakePrefs.rows = {}
+        prefs._cache.clear()
         self.client = TestClient(_app())
 
     def tearDown(self):
@@ -561,6 +579,29 @@ class Voices(Socket):
             ws.send_text('{"type":"voice","voice":"not-a-voice"}')   # ignored
             ws.send_text('{"type":"ping"}')
             self.assertEqual(self.collect(ws, lambda m: m.get("type") == "pong")[-1], {"type": "pong"})
+            self.assertEqual(tts.speaker, "ritu")
+
+    def test_last_pick_follows_the_user(self):
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self.start_with(ws, "shubh")
+            ws.send_text('{"type":"voice","voice":"neha"}')
+            self.collect(ws, lambda m: m.get("type") == "voice")
+        self.assertEqual(FakePrefs.rows, {"unit": "neha"})
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:   # another device remembers shubh
+            self.assertEqual(self.start_with(ws, "shubh")["voice"], "neha")
+
+    def test_saved_voice_swapped_in_when_not_in_memory(self):
+        FakePrefs.rows = {"unit": "ritu"}   # saved earlier, server restarted since (memory empty)
+        tts = FakeTts()
+        gateway.make_tts = lambda: tts
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            ws.send_text(json.dumps({"type": "start", "lang": "hi-IN", "voice": "shubh"}))
+            got = self.collect(ws, lambda m: m.get("type") == "state")
+            # The saved voice arrives as ready.voice or a "voice" message right after, whichever is first.
+            if not any(m.get("type") == "voice" for m in got) and next(m for m in got if m["type"] == "ready")["voice"] != "ritu":
+                got += self.collect(ws, lambda m: m.get("type") == "voice")
+            voice_now = [m["voice"] for m in got if m.get("type") in ("ready", "voice")][-1]
+            self.assertEqual(voice_now, "ritu")
             self.assertEqual(tts.speaker, "ritu")
 
     def test_female_fillers(self):
