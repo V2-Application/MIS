@@ -98,11 +98,13 @@ class FakeLlm:
     slow = False
     data = False
     questions: list = []
+    genders: list = []
 
     @staticmethod
     async def answer(conv, user_text, ctx, *, on_text, on_tool_start=None, on_tools=None, on_visual=None, usage=None,
-                     marks=None):
+                     marks=None, gender=None):
         FakeLlm.questions.append(user_text)
+        FakeLlm.genders.append(gender)
         if FakeLlm.data:   # goes for data first, as a real sale question does
             await on_tool_start(0)
             await on_tools(["get_yesterday"])
@@ -168,7 +170,7 @@ class Socket(unittest.TestCase):
         self._saved = [(m, n, getattr(m, n)) for m, n, _ in self.PATCHES]
         for m, n, v in self.PATCHES:
             setattr(m, n, v)
-        FakeLlm.slow, FakeLlm.data, FakeLlm.questions = False, False, []
+        FakeLlm.slow, FakeLlm.data, FakeLlm.questions, FakeLlm.genders = False, False, [], []
         self.client = TestClient(_app())
 
     def tearDown(self):
@@ -521,11 +523,57 @@ class FloodCheck(unittest.TestCase):
         self.assertFalse(all(c._take_audio(1280) for _ in range(250)))
 
 
+class Voices(Socket):
+    """The caller picks the voice: on start, and mid-call; only voices on the server's list."""
+
+    def start_with(self, ws, voice):
+        ws.send_text(json.dumps({"type": "start", "lang": "hi-IN", "voice": voice}))
+        got = [m for m in self.collect(ws, lambda m: m.get("type") == "state") if m.get("type") != "conv"]
+        return got[0]
+
+    def test_choice_on_start(self):
+        tts = FakeTts()
+        gateway.make_tts = lambda: tts
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            ready = self.start_with(ws, "priya")
+            self.assertEqual(ready["voice"], "priya")
+            self.assertIn({"id": "priya", "gender": "female", "name": "Priya"}, ready["voices"])
+            self.assertEqual(tts.speaker, "priya")
+            self.speak(ws)
+            self.collect(ws, lambda m: m.get("who") == "ai" and m.get("final"))
+            self.assertEqual(FakeLlm.genders, ["female"])
+
+    def test_unknown_voice_gets_default(self):
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self.assertEqual(self.start_with(ws, "zzz; drop")["voice"], "shubh")
+
+    def test_switch_mid_call(self):
+        tts = FakeTts()
+        gateway.make_tts = lambda: tts
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self.start_with(ws, "shubh")
+            ws.send_text('{"type":"voice","voice":"ritu"}')
+            got = self.collect(ws, lambda m: m.get("type") == "caption" and m.get("who") == "ai")
+            self.assertIn({"type": "voice", "voice": "ritu"}, got)
+            hello = got[-1]
+            self.assertTrue(hello["filler"] and "karungi" in hello["text"], hello)   # kept out of the chat thread
+            self.assertEqual(tts.speaker, "ritu")
+            ws.send_text('{"type":"voice","voice":"not-a-voice"}')   # ignored
+            ws.send_text('{"type":"ping"}')
+            self.assertEqual(self.collect(ws, lambda m: m.get("type") == "pong")[-1], {"type": "pong"})
+            self.assertEqual(tts.speaker, "ritu")
+
+    def test_female_fillers(self):
+        for _ in range(20):
+            self.assertRegex(gateway.filler("hi-IN", "female"), r"rahi|karti|nikaalti")
+            self.assertNotRegex(gateway.filler("hi-IN", "male"), r"rahi |karti|nikaalti")
+
+
 def load_tests(loader, tests, pattern):
     """Hardening reuses Socket's helpers; run only its own tests, not Socket's a second time."""
     suite = unittest.TestSuite()
-    for cls in (Tickets, Socket, Hardening, Noise, Cost, FloodCheck):
-        names = [n for n in loader.getTestCaseNames(cls) if cls not in (Hardening, Noise) or n in vars(cls)]
+    for cls in (Tickets, Socket, Hardening, Noise, Voices, Cost, FloodCheck):
+        names = [n for n in loader.getTestCaseNames(cls) if cls not in (Hardening, Noise, Voices) or n in vars(cls)]
         suite.addTests(cls(n) for n in names)
     return suite
 

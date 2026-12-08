@@ -33,6 +33,8 @@ const MAX_CAPTIONS = 8;
 const FRAMES_PER_SEND = 2;       // 2 x 20 ms
 const PING_MS = 20000;           // keeps proxies (Cloudflare ~100 s) from closing a quiet socket
 const OPEN_TIMEOUT_MS = 10000;
+const VOICE_KEY = 'vc-voice';    // the caller's voice pick (a server voice id), kept on this device
+const savedVoice = () => { try { return localStorage.getItem(VOICE_KEY) || null; } catch { return null; } };
 
 /** Call from the click / tap handler itself (iOS): a running AudioContext, or null when there is none. */
 /** ctx.resume(), but give up after ms (iOS can leave it pending forever); true when running. */
@@ -89,6 +91,8 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
   const [reconnecting, setReconnecting] = useState(false);
   const [warning, setWarning] = useState(null);   // a problem the call carries on through (no voice: text only)
   const [needsTap, setNeedsTap] = useState(false); // iOS: the audio is paused until the caller taps once
+  const [voices, setVoices] = useState([]);        // [{id, gender, name}] the server offers ('ready')
+  const [voice, setVoice] = useState(savedVoice);  // the id in use
 
   const r = useRef({});            // audio graph, socket and timers of the live call
   const stateRef = useRef('idle');
@@ -181,6 +185,11 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
         if (!x.began) { x.began = Date.now(); setStartedAt(x.began); }
         if (stateRef.current === 'connecting') go('listening');
         if (mutedRef.current) x.ws?.send(JSON.stringify({ type: 'mute' }));
+        if (Array.isArray(m.voices)) setVoices(m.voices);
+        if (m.voice) setVoice(m.voice);
+        break;
+      case 'voice':
+        if (m.voice) setVoice(m.voice);
         break;
       case 'state':
         if (['listening', 'thinking', 'speaking'].includes(m.state)) {
@@ -277,7 +286,8 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
     ws.onopen = () => {
       const { lang: l } = opts.current;
       const c = x.convId || opts.current.convId;
-      ws.send(JSON.stringify({ type: 'start', lang: l, ...(c ? { conv_id: String(c) } : {}) }));
+      const v = savedVoice();
+      ws.send(JSON.stringify({ type: 'start', lang: l, ...(c ? { conv_id: String(c) } : {}), ...(v ? { voice: v } : {}) }));
       x.ping = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"ping"}'); }, PING_MS);
     };
     ws.onmessage = (ev) => {
@@ -427,6 +437,14 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
     setSpeaker((s) => { r.current.player?.setVolume(s ? 0.35 : 1); return !s; });
   }, []);
 
+  /** The caller picks a voice: kept on this device, used from the server's next line on. */
+  const chooseVoice = useCallback((id) => {
+    try { localStorage.setItem(VOICE_KEY, id); } catch { /* fine */ }
+    setVoice(id);
+    const ws = r.current.ws;
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'voice', voice: id }));
+  }, []);
+
   /** From a tap on the call screen: start audio that iOS paused. */
   const unlockAudio = useCallback(() => {
     const c = r.current.ctx;
@@ -439,8 +457,8 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
   useEffect(() => () => { if (r.current.ctx) teardown(); }, [teardown]);
 
   return {
-    state, error, notice, warning, muted, speaker, captions, startedAt, reconnecting, needsTap,
-    start, end, toggleMute, toggleSpeaker, unlockAudio,
+    state, error, notice, warning, muted, speaker, captions, startedAt, reconnecting, needsTap, voices, voice,
+    start, end, toggleMute, toggleSpeaker, unlockAudio, chooseVoice,
     userLevel, aiLevel,
   };
 }

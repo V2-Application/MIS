@@ -86,6 +86,31 @@
 }
 .vc-icon:active { background: rgb(255 255 255 / 0.16); }
 
+/* ── Voice picker: a chip in the top bar, a frosted sheet under it ── */
+.vc-voice {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px;
+  font-size: 13px; font-weight: 600; color: #f8fafc; cursor: pointer;
+  background: rgb(255 255 255 / 0.08); border: 1px solid rgb(255 255 255 / 0.12);
+}
+.vc-voice[aria-expanded='true'] { background: #f8fafc; color: #0b0b12; }
+.vc-voices {
+  position: relative; z-index: 2; margin: 10px 16px 0; padding: 14px 14px 10px; border-radius: 20px;
+  background: rgb(20 20 28 / 0.72); border: 1px solid rgb(255 255 255 / 0.12);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4); backdrop-filter: blur(22px) saturate(1.4);
+  box-shadow: 0 18px 40px rgb(0 0 0 / 0.45);
+  animation: vc-cap-in 0.2s ease-out;
+}
+.vc-voices-group + .vc-voices-group { margin-top: 12px; }
+.vc-voices-label { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: rgb(255 255 255 / 0.55); margin-bottom: 8px; }
+.vc-voices-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.vc-chip {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 38px; padding: 0 16px; border-radius: 999px;
+  font-size: 15px; font-weight: 600; color: #f1f5f9; cursor: pointer;
+  background: rgb(255 255 255 / 0.08); border: 1px solid rgb(255 255 255 / 0.12);
+}
+.vc-chip--on { color: #fff; border-color: transparent; background: linear-gradient(100deg, rgb(var(--v2-red)), rgb(var(--v2-coral))); }
+.vc-voices-note { margin: 12px 0 0; font-size: 12px; color: rgb(255 255 255 / 0.5); }
+
 /* ── Stage: the words above, the orb below ── */
 .vc-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 8px 22px 0; }
 .vc-talk {

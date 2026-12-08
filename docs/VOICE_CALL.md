@@ -52,7 +52,8 @@ desktop Ask panel. Started 07-Dec-2026, delivered in phases:
 | `VOICE_EFFORT` | `low` | `low`, `medium` or `high`: lower answers sooner |
 | `CC_ANTHROPIC_API_KEY` | | already used by the text Ask |
 | `VOICE_TTS_PROVIDER` | `sarvam` | `sarvam` or `elevenlabs` |
-| `VOICE_TTS_SPEAKER` | `shubh` | Sarvam bulbul:v3 voice |
+| `VOICE_TTS_SPEAKER` | `shubh` | Sarvam bulbul:v3 voice when the caller has not picked one |
+| `VOICE_TTS_VOICES` | `shubh:m:Shubh,aditya:m:Aditya,rahul:m:Rahul,priya:f:Priya,ritu:f:Ritu,neha:f:Neha` | the voices offered on the call screen (`id:m\|f:Name`, up to 12; Sarvam has 37). Only these ids are accepted from the page. |
 | `VOICE_TTS_PACE` | `1.05` | Sarvam speaking speed (0.6-1.6) |
 | `VOICE_TTS_RATE` | `24000` | Sarvam sample rate: 8000, 16000, 22050 or 24000 |
 | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL` | | only with `VOICE_TTS_PROVIDER=elevenlabs` (not yet tried against the live service) |
@@ -83,9 +84,10 @@ Text messages are JSON of at most 2 KB, and the first one must be `start`:
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `start` | `lang` (`hi-IN` \| `en-IN` \| `auto`), `conv_id`? | Begin the call. Audio is refused before it. |
+| `start` | `lang` (`hi-IN` \| `en-IN` \| `auto`), `conv_id`?, `voice`? | Begin the call. Audio is refused before it. `voice`: an id from `ready.voices` (unknown ids get the default). |
 | `mute` / `unmute` | | While muted, no audio is sent on to speech-to-text. |
 | `interrupt` | | The caller talked over the assistant (barge-in). |
+| `voice` | `voice` | The caller picked another voice: used from the next line on; when nothing is playing the new voice says a short hello (a `filler` caption, kept out of the thread). |
 | `ping` | | Sent every 20 s. Answered with `pong`. |
 | `end` | | Hang up. |
 
@@ -96,7 +98,8 @@ the last `audio_format` gave. Text messages are JSON:
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `ready` | `callId`, `maxSeconds`, `idleSeconds`, `stt` | Speech-to-text is connected. Audio may flow. |
+| `ready` | `callId`, `maxSeconds`, `idleSeconds`, `stt`, `voices`, `voice` | Speech-to-text is connected. Audio may flow. `voices`: `[{id, gender, name}]` to choose from (empty: no choice). |
+| `voice` | `voice` | The voice now in use, after the caller's pick. |
 | `state` | `state`: `listening` \| `thinking` \| `speaking` | Call state. |
 | `vad` | `speech: true`, `utt` | The caller started speaking. |
 | `caption` | `who` (`user` \| `ai`), `text`, `final`, `utt`, `filler`? | Live caption. Interim ones are replaced by the next. The assistant's grows sentence by sentence; one ending in "…" was cut off by the caller. `filler: true` is the "one moment" line, which is not part of the answer. |
@@ -275,3 +278,13 @@ venv\Scripts\python -m unittest tests.test_voice_gateway -v
 ```
 
 Open http://localhost:5181/m and tap the phone icon. Mic access needs https, or http on localhost.
+
+## Voices (08-Dec-2026)
+
+The call screen has a voice chip in the top bar: three female (Priya, Ritu, Neha) and three male (Shubh,
+Aditya, Rahul) Sarvam voices by default. The pick is kept on the device and sent with `start`; a change in
+the middle of a call applies from the next line. Hindi verbs follow the speaker, so each question carries a
+one-line note of the voice's gender (feminine "karti hoon, sakti hoon" or masculine forms), and the "one
+moment" lines have both forms. The note goes with the question, not the system prompt, so both voices share
+one prompt cache. Who may call: Role Management, Command Center, RUN (`sfwg_mis_ceo:run`); the call
+button is hidden without it.

@@ -70,6 +70,38 @@ def tts_provider() -> str:
     return (os.getenv("VOICE_TTS_PROVIDER") or "sarvam").strip().lower()
 
 
+# The voices a caller may pick on the call screen (Sarvam bulbul:v3 speakers; 37 exist, checked 08-Dec-2026).
+# VOICE_TTS_VOICES = "id:m|f:Name,...". The page sends an id; only ids on this list are used.
+_DEFAULT_VOICES = "shubh:m:Shubh,aditya:m:Aditya,rahul:m:Rahul,priya:f:Priya,ritu:f:Ritu,neha:f:Neha"
+
+
+def voices() -> list[dict]:
+    if tts_provider() != "sarvam":
+        return []   # ElevenLabs: the one ELEVENLABS_VOICE_ID, no choice
+    out, seen = [], set()
+    for item in (os.getenv("VOICE_TTS_VOICES") or _DEFAULT_VOICES).split(","):
+        parts = [p.strip() for p in item.split(":")]
+        vid = parts[0].lower()
+        if not vid.isalpha() or not 2 <= len(vid) <= 20 or vid in seen:
+            continue
+        seen.add(vid)
+        g = parts[1].lower() if len(parts) > 1 else "m"
+        name = (parts[2] if len(parts) > 2 and parts[2] else vid.capitalize())[:20]
+        out.append({"id": vid, "gender": "female" if g == "f" else "male", "name": name})
+    return out[:12]
+
+
+def pick_voice(wanted) -> dict | None:
+    """The caller's choice if it is on the list, else VOICE_TTS_SPEAKER (default shubh), else the first."""
+    vs = voices()
+    if not vs:
+        return None
+    by_id = {v["id"]: v for v in vs}
+    if isinstance(wanted, str) and wanted.lower() in by_id:
+        return by_id[wanted.lower()]
+    return by_id.get((os.getenv("VOICE_TTS_SPEAKER") or "shubh").strip().lower(), vs[0])
+
+
 def tts_configured() -> bool:
     p = tts_provider()
     if p == "sarvam":

@@ -1,6 +1,6 @@
 import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Mic, MicOff, Phone, PhoneOff, Subtitles, Volume1, Volume2, X } from 'lucide-react';
+import { AudioLines, Check, Mic, MicOff, Phone, PhoneOff, Subtitles, Volume1, Volume2, X } from 'lucide-react';
 import { createCallAudio, useVoiceCall } from './useVoiceCall';
 import { AuthContext } from '../../contexts/useAuth';
 import './voiceCall.css';
@@ -105,7 +105,10 @@ export function VoiceCallOverlay({ ctx, onClose, maxMinutes, lang, convId, title
     maxMinutes, lang, convId, onEvent,
     onEnded: ({ durationMs, reason }) => setSummary({ durationMs, reason }),
   });
-  const { state, error, notice, warning, muted, speaker, captions, startedAt, reconnecting, needsTap, start, end, toggleMute, toggleSpeaker, unlockAudio, userLevel, aiLevel } = call;
+  const { state, error, notice, warning, muted, speaker, captions, startedAt, reconnecting, needsTap, voices, voice,
+    start, end, toggleMute, toggleSpeaker, unlockAudio, chooseVoice, userLevel, aiLevel } = call;
+  const [picking, setPicking] = useState(false);
+  const current = voices.find((v) => v.id === voice);
   const live = !['idle', 'ended', 'error'].includes(state);
   const now = useTicker(live && !!startedAt);
   const capEnd = useRef(null);
@@ -151,11 +154,39 @@ export function VoiceCallOverlay({ ctx, onClose, maxMinutes, lang, convId, title
             <V2Mark />
             <span className="vc-name">V2 Ask</span>
           </div>
+          {live && voices.length > 1 && (
+            <button type="button" className="vc-voice" onClick={() => setPicking((p) => !p)} aria-expanded={picking}
+                    aria-label={`Voice: ${current?.name || 'default'}. Change voice`}>
+              <AudioLines size={15} /><span>{current?.name || 'Voice'}</span>
+            </button>
+          )}
           <span className="vc-timer" aria-label="Call time">{timer}</span>
           {!live ? (
             <button type="button" className="vc-icon" onClick={onClose} aria-label="Close"><X size={20} /></button>
           ) : <span className="vc-icon-space" />}
         </header>
+
+        {picking && live && (
+          <div className="vc-voices" role="dialog" aria-label="Choose a voice">
+            {[['female', 'Female voices'], ['male', 'Male voices']].map(([g, label]) => {
+              const list = voices.filter((v) => v.gender === g);
+              return list.length ? (
+                <div key={g} className="vc-voices-group">
+                  <div className="vc-voices-label">{label}</div>
+                  <div className="vc-voices-row">
+                    {list.map((v) => (
+                      <button key={v.id} type="button" className={`vc-chip ${v.id === voice ? 'vc-chip--on' : ''}`}
+                              aria-pressed={v.id === voice} onClick={() => { chooseVoice(v.id); setPicking(false); }}>
+                        {v.id === voice && <Check size={14} />}{v.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null;
+            })}
+            <p className="vc-voices-note">Kept on this device. The new voice says hello, then answers in it.</p>
+          </div>
+        )}
 
         <div className="vc-stage">
           <section className="vc-talk" aria-label="Captions" aria-live="polite">

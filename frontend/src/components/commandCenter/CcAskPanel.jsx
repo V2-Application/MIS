@@ -134,7 +134,7 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
             </div>
             <div className="text-[11px] text-content-muted">{subtitle}</div>
           </div>
-          {(status?.voiceCall || import.meta.env.DEV) && (
+          {pageCan('run', CC) && (status?.voiceCall || import.meta.env.DEV) && (
             <VoiceCallButton className={iconBtn} size={16} maxMinutes={status?.voiceMaxMinutes} title={title} lang={lang} convId={convId}
                              disabled={!pageCan('run', CC)} onOpen={() => { releaseMic(); setVoiceMsg(null); }} onCallEvent={onCallEvent} />
           )}

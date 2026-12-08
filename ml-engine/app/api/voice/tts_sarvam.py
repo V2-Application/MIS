@@ -8,7 +8,7 @@ Protocol (sarvamai 0.1.50): send config {type:"config", data:{...}} first, then 
 {type:"flush"}, {type:"ping"}; receive {type:"audio", data:{audio: base64, content_type}}, events, errors.
 The socket closes itself after a minute without traffic (TtsPool pings an idle one).
 
-Settings: VOICE_TTS_SPEAKER (default shubh), VOICE_TTS_PACE (default 1.05), VOICE_TTS_RATE (default 24000).
+Settings: VOICE_TTS_SPEAKER (default shubh; the caller's pick from config.voices() wins), VOICE_TTS_PACE (default 1.05), VOICE_TTS_RATE (default 24000).
 """
 from __future__ import annotations
 
@@ -146,7 +146,7 @@ class SarvamTts(ITtsProvider):
         rate = _rate()
         await ws.send(json.dumps({"type": "config", "data": {
             "language_code": "en-IN" if lang == "en-IN" else "hi-IN",
-            "speaker": (os.getenv("VOICE_TTS_SPEAKER") or "shubh").strip().lower(),
+            "speaker": (self.speaker or os.getenv("VOICE_TTS_SPEAKER") or "shubh").strip().lower(),
             "pace": _pace(),
             "speech_sample_rate": rate,
             "output_audio_codec": "linear16",

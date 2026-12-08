@@ -57,7 +57,7 @@ AUDIO_BURST = 32000 * 5         # head start (audio before the clock is fair)
 START_TIMEOUT_S = 6
 IDLE_GRACE_S = 15               # after "are you still there?"
 LANGS = {"hi-IN", "en-IN", "auto"}
-CLIENT_TYPES = {"start", "mute", "unmute", "interrupt", "end", "ping"}
+CLIENT_TYPES = {"start", "mute", "unmute", "interrupt", "end", "ping", "voice"}
 _CONV_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 _active: dict[str, "VoiceCall"] = {}
@@ -168,6 +168,8 @@ class VoiceCall:
         self._used_utt = None
         self._used_words = 0
         self._ai_words: set[str] = set()   # what the assistant is saying - the echo check compares with it
+        self._want_voice = None            # the voice the page asked for in start
+        self.voice: dict | None = None     # config.voices() entry in use: {id, gender, name}
         self._closing: tuple[int, str] | None = None
         self._ended_reason = "disconnect"
         self.tts: TtsPool | None = None
@@ -241,14 +243,19 @@ class VoiceCall:
             except TtsError as e:
                 await self.send({"type": "error", "code": "tts_unavailable", "message": str(e), "fatal": True})
                 raise _Close(4503, "voice service unavailable")
+            self.voice = config.pick_voice(self._want_voice)
+            if self.voice:
+                self.tts.provider.speaker = self.voice["id"]
             self.tts.warm()
             self._conv_task = asyncio.create_task(self._load_conv())
             from .. import ceo_chat as cc
             self._asof_task = asyncio.create_task(cc.latest_asof(None))   # cold Snowflake: ~5 s, then cached
             self._prep = asyncio.create_task(self._prepare())
-            metrics.event("call_start", call=self.id, user=self.who, stt=self.stt.name, tts=self.tts.provider.name, lang=self.lang)
+            metrics.event("call_start", call=self.id, user=self.who, stt=self.stt.name, tts=self.tts.provider.name, lang=self.lang,
+                          voice=self.voice["id"] if self.voice else None)
             await self.send({"type": "ready", "callId": self.id, "maxSeconds": config.max_call_seconds(),
-                             "idleSeconds": config.idle_seconds(), "stt": self.stt.name})
+                             "idleSeconds": config.idle_seconds(), "stt": self.stt.name,
+                             "voices": config.voices(), "voice": self.voice["id"] if self.voice else None})
             await self.set_state("listening")
             watchdog = asyncio.create_task(self._watchdog())
             await self._receive_loop()
@@ -302,6 +309,7 @@ class VoiceCall:
             raise _Close(4400, "the first message must be start")
         lang = m.get("lang")
         self.lang = lang if lang in LANGS else "hi-IN"
+        self._want_voice = m.get("voice") if isinstance(m.get("voice"), str) else None
         cid = m.get("conv_id")
         self.conv_id = cid if isinstance(cid, str) and _CONV_RE.match(cid) else None
 
@@ -362,6 +370,8 @@ class VoiceCall:
                 self._speaking_until = 0.0
                 await self._cancel_reply()
                 await self.set_state("listening")
+            elif t == "voice":
+                await self._set_voice(m.get("voice"))
             elif t == "end":
                 self._ended_reason = "hangup"
                 return
@@ -596,9 +606,27 @@ class VoiceCall:
         await self.send({"type": "error", "code": "tts", "fatal": False,
                          "message": "The voice is not available right now - answers are shown as text."})
 
-    async def _say_only(self, text: str) -> None:
-        """Speak a fixed line (limits, errors) - no model."""
-        await self.send({"type": "caption", "who": "ai", "text": text, "final": True})
+    def _gender(self) -> str | None:
+        return self.voice["gender"] if self.voice else None
+
+    async def _set_voice(self, wanted) -> None:
+        """The caller picked another voice: it speaks from the next line on; a short line in it now, when idle."""
+        v = config.pick_voice(wanted)
+        if not v or not isinstance(wanted, str) or v["id"] != wanted.lower() or (self.voice and v["id"] == self.voice["id"]):
+            return
+        self.voice = v
+        await self.tts.set_speaker(v["id"])
+        metrics.event("voice", call=self.id, voice=v["id"])
+        await self.send({"type": "voice", "voice": v["id"]})
+        if (self._reply and not self._reply.done()) or time.monotonic() < self._speaking_until:
+            return   # an answer is playing: the new voice takes over at the next one
+        line = voice_hello(self.lang, v)
+        self._ai_words = set(self._norm(line))
+        self._reply = asyncio.create_task(self._say_only(line, filler=True))
+
+    async def _say_only(self, text: str, filler: bool = False) -> None:
+        """Speak a fixed line (limits, errors) - no model. filler: kept out of the chat thread."""
+        await self.send({"type": "caption", "who": "ai", "text": text, "final": True, **({"filler": True} if filler else {})})
         try:
             tts = await self.tts.take()
             await tts.say(speakable(text))
@@ -687,7 +715,7 @@ class VoiceCall:
                 if rest:
                     await say(rest)
                 if rnd == 0 and not spoken:
-                    line = filler(self.lang)
+                    line = filler(self.lang, self._gender())
                     fillers.append(line)
                     self._ai_words.update(self._norm(line))
                     await tts_say(line)
@@ -718,7 +746,7 @@ class VoiceCall:
             res = await asyncio.wait_for(
                 voice_llm.answer(conv, f"{note}\n{text}" if note else text, ctx, on_text=on_text,
                                  on_tool_start=on_tool_start, on_tools=on_tools, on_visual=on_visual,
-                                 usage=usage, marks=marks),
+                                 usage=usage, marks=marks, gender=self._gender()),
                 config.answer_timeout_s())
             if holder and not holder.done():
                 holder.cancel()
@@ -789,6 +817,9 @@ HOLD_AFTER_S = 5.0   # data still loading this long after the calls went out: on
 _FILLERS = {"hi": ["Ek second, dekh raha hoon.", "Haan, ek minute, check karta hoon.", "Theek hai, data dekh raha hoon.",
                    "Ek pal, nikaalta hoon."],
             "en": ["One moment, let me check.", "Sure, pulling that up.", "Give me a second, checking the numbers."]}
+_FILLERS_F = {"hi": ["Ek second, dekh rahi hoon.", "Haan, ek minute, check karti hoon.", "Theek hai, data dekh rahi hoon.",
+                     "Ek pal, nikaalti hoon."],
+              "en": _FILLERS["en"]}
 _HOLD = {"hi": ["Bas thoda sa aur, data aa raha hai.", "Ek moment aur, nikal raha hai."],
          "en": ["Almost there, the numbers are coming in.", "Just a moment more."]}
 
@@ -798,9 +829,16 @@ def _pick(table: dict, lang: str) -> str:
     return random.choice(table["en" if lang == "en-IN" else "hi"])
 
 
-def filler(lang: str) -> str:
-    """Said the moment the model starts a data call, when it has said nothing yet."""
-    return _pick(_FILLERS, lang)
+def filler(lang: str, gender: str | None = None) -> str:
+    """Said the moment the model starts a data call, when it has said nothing yet (in the voice's gender)."""
+    return _pick(_FILLERS_F if gender == "female" else _FILLERS, lang)
+
+
+def voice_hello(lang: str, v: dict) -> str:
+    """One line in a newly picked voice, so the caller hears it."""
+    if lang == "en-IN":
+        return f"Hi, this is {v['name']}. I'll speak in this voice now."
+    return f"Namaste, main {v['name']}. Ab main is awaaz mein baat {'karungi' if v['gender'] == 'female' else 'karunga'}."
 
 
 def hold(lang: str) -> str:

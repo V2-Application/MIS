@@ -4,6 +4,7 @@ import {
   ArrowUp, Check, ChevronRight, Languages, LogOut, MessageSquarePlus, Mic, Moon, MoreVertical, Phone, PlusSquare, RefreshCw, Share, Smartphone, Square, Sun, Volume2, VolumeX, WifiOff, X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/useAuth';
+import { pageCan } from '../services/permGate';
 import { useTheme } from '../contexts/useTheme';
 import { useMotionPrefs } from '../lib/motionPrefs';
 import V2Mark from '../components/brand/V2Mark';
@@ -127,6 +128,8 @@ function Thinking({ since, onStop, motionOK }) {
 
 export default function MobileAsk() {
   const { user, logout } = useAuth();
+  // Voice Call needs Command Center RUN (Role Management), as the server's /voice/ticket does.
+  const canCall = pageCan('run', { module: 'sfwg_mis_ceo' });
   const { theme, toggleTheme } = useTheme();
   const { motionOK } = useMotionPrefs();
   const navigate = useNavigate();
@@ -492,7 +495,7 @@ export default function MobileAsk() {
             </div>
           </div>
           {/* Voice Call (07-Dec-2026): VOICE_CALL_ENABLED=1 on the server; always on the dev server. */}
-          {(status?.voiceCall || import.meta.env.DEV) && (
+          {canCall && (status?.voiceCall || import.meta.env.DEV) && (
             <VoiceCallButton className={`${iconBtn} disabled:opacity-35`} disabled={!online} maxMinutes={status?.voiceMaxMinutes}
                              lang={lang} convId={convId} onOpen={() => { stopSpeaking(); releaseMic(); }}
                              onCallEvent={onCallEvent} />

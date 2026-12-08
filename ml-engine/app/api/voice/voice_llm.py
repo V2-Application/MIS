@@ -76,8 +76,21 @@ async def prewarm() -> dict:
             "input": getattr(u, "input_tokens", 0) or 0}
 
 
+def voice_note(gender: str | None) -> str | None:
+    """Hindi verbs follow the speaker's gender: the answer must match the voice the caller hears. Sent with
+    each question (not in the system prompt), so both voices share one prompt cache and a switch mid-call
+    applies from the next answer."""
+    if gender == "female":
+        return ("[Your voice on this call is a woman's. In Hinglish use feminine first-person forms: "
+                "karti hoon, rahi hoon, sakti hoon, dekhti hoon.]")
+    if gender == "male":
+        return ("[Your voice on this call is a man's. In Hinglish use masculine first-person forms: "
+                "karta hoon, raha hoon, sakta hoon, dekhta hoon.]")
+    return None
+
+
 async def answer(conv: dict, user_text: str, ctx: dict, *, on_text, on_tool_start=None, on_tools=None, on_visual=None,
-                 usage: dict | None = None, marks: dict | None = None) -> dict:
+                 usage: dict | None = None, marks: dict | None = None, gender: str | None = None) -> dict:
     """Stream one answer. on_text(delta) for every piece of spoken text; on_tool_start(round) the moment the
     model begins a data call (the caller plays a filler then, ~1 s before the call is complete);
     on_tools([names]) when the calls run; on_visual(visual) for a table / KPI block built from what a tool
@@ -88,7 +101,9 @@ async def answer(conv: dict, user_text: str, ctx: dict, *, on_text, on_tool_star
     usage = usage if usage is not None else {}
     marks = marks if marks is not None else {}
     cc.repair_history(conv["messages"])
-    cc.push_user(conv, [{"type": "text", "text": user_text}, {"type": "text", "text": cc.context_note(ctx)}])
+    note = voice_note(gender)
+    cc.push_user(conv, [{"type": "text", "text": user_text}, {"type": "text", "text": cc.context_note(ctx)}]
+                 + ([{"type": "text", "text": note}] if note else []))
     tools_used: list = []
     stop = None
     for rnd in range(MAX_ROUNDS + 1):

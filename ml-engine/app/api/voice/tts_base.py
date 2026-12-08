@@ -53,6 +53,7 @@ class TtsStream(abc.ABC):
 
 class ITtsProvider(abc.ABC):
     name = "tts"
+    speaker: str | None = None   # the caller's voice choice (Sarvam speaker id); None: the server default
 
     @abc.abstractmethod
     async def open(self, lang: str) -> TtsStream: ...
@@ -86,6 +87,22 @@ class TtsPool:
             s = await self.provider.open(self.lang)
         self.warm()
         return s
+
+    async def set_speaker(self, speaker: str | None) -> None:
+        """A new voice from the next stream on: the one warmed for the old voice is dropped."""
+        if getattr(self.provider, "speaker", None) == speaker:
+            return
+        self.provider.speaker = speaker
+        t, self._next = self._next, None
+        if t:
+            if not t.done():
+                t.cancel()
+            elif not t.cancelled() and not t.exception():
+                try:
+                    await t.result().cancel()
+                except Exception:  # noqa: BLE001
+                    pass
+        self.warm()
 
     async def ping(self) -> None:
         if self._next and self._next.done() and not self._next.cancelled() and not self._next.exception():
