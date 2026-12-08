@@ -10,6 +10,7 @@ import { useMotionPrefs } from '../lib/motionPrefs';
 import V2Mark from '../components/brand/V2Mark';
 import { Markdown, useAskVoice, useSarvamVoice } from '../components/commandCenter/askShared';
 import { VoiceCallButton } from '../components/voice/VoiceCallOverlay';
+import AskPrefs from '../components/commandCenter/AskPrefs';
 import { useCallTranscript } from '../components/voice/callTranscript';
 import { askCc, getAskSttStatus, getCcChatStatus, getCcPulse, resetCcChat, transcribeAsk } from '../services/commandCenterApi';
 import './mobileAsk.css';
@@ -96,7 +97,7 @@ function Sheet({ open, onClose, children }) {
     <div className="fixed inset-0 z-[80]" role="dialog" aria-modal="true" aria-label="Settings">
       <button type="button" aria-label="Close" onClick={onClose} className="ma-fade absolute inset-0 h-full w-full cursor-default bg-black/45" />
       <div ref={panel} tabIndex={-1}
-           className="ma-sheet absolute inset-x-0 bottom-0 rounded-t-2xl border-t border-line bg-card pb-[max(1rem,env(safe-area-inset-bottom))] text-content-body shadow-glow-3 outline-none">
+           className="ma-sheet absolute inset-x-0 bottom-0 max-h-[90dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-line bg-card pb-[max(1rem,env(safe-area-inset-bottom))] text-content-body shadow-glow-3 outline-none">
         <div className="flex justify-center pb-1 pt-2.5"><span className="h-1 w-10 rounded-full bg-line-strong" aria-hidden="true" /></div>
         {children}
       </div>
@@ -332,6 +333,14 @@ export default function MobileAsk() {
   };
   // Silent phone (03-Dec-2026): iPhone mutes web speech in silent mode and can refuse speech that was not
   // started by a tap - so every answer has its own 🔊 (a tap always works), and a refusal is shown, not hidden.
+  // Stops after a few minutes (08-Dec-2026): the "Natural / Online / Google" voices are network voices -
+  // Chrome cuts one off after ~15 s of speech and, after a while, can leave the engine stuck "speaking" with
+  // no sound until a reload; Chrome can also drop an utterance it holds no reference to, so its end never
+  // comes. So: the answer is read a sentence at a time (short pieces), each piece is held in a ref, a piece
+  // that does not start (4 s) or does not finish (its length + 10 s) is cancelled and said again with the
+  // device's own offline voice - used for the rest of the session - and a stuck engine is reported.
+  const uttRef = useRef(null);
+  const offlineOnly = useRef(false);
   const speak = (md, idx = -1) => {
     const said = forSpeech(md);
     if (!canSpeak || !said) return;
@@ -342,34 +351,68 @@ export default function MobileAsk() {
     const synth = window.speechSynthesis;
     synth.cancel();
     synth.resume();   // Chrome / iOS can be left paused after a cancel
-    const u = new window.SpeechSynthesisUtterance(said);
-    const voices = synth.getVoices();
     const want = lang === 'hi-IN' ? ['hi-IN', 'en-IN'] : ['en-IN', 'hi-IN'];
-    // Best voice for the language: a natural / online one first (much clearer), then any.
-    const good = (x) => /natural|online|google|enhanced|premium/i.test(x.name || '');
-    const of = (l) => voices.filter((x) => x.lang?.replace('_', '-') === l);
-    const v = want.map((l) => of(l).find(good) || of(l)[0]).find(Boolean);
-    if (v) u.voice = v;
-    u.lang = v?.lang || want[0];
-    u.rate = 1;
-    u.onend = () => { setSpeaking(false); setSpeakingIdx(-1); };
-    u.onerror = (e) => {
-      setSpeaking(false); setSpeakingIdx(-1);
-      if (e?.error && e.error !== 'interrupted' && e.error !== 'canceled') {
-        setVoiceMsg({ kind: 'error', text: `The phone did not play the answer (${e.error}). Tap 🔊 on the answer to hear it.` });
-      }
+    const online = (x) => /natural|online|google|enhanced|premium/i.test(x.name || '') || x.localService === false;
+    const pickVoice = (offline) => {
+      const voices = synth.getVoices();
+      const of = (l) => voices.filter((x) => x.lang?.replace('_', '-') === l);
+      // Best voice for the language: a natural / online one first (much clearer) unless it has failed here.
+      return want.map((l) => (offline ? of(l).find((x) => !online(x)) || of(l)[0] : of(l).find(online) || of(l)[0])).find(Boolean);
     };
-    // A phone that never starts the voice (no onstart in 4 s) must not show "Reading..." forever.
-    let started = false;
-    u.onstart = () => { started = true; };
+    // Sentences, then pieces of at most ~180 characters (a long sentence is split at a comma or space).
+    const pieces = said.split(/(?<=[.!?।])\s+/).flatMap((t) => {
+      const out = [];
+      let rest = t.trim();
+      while (rest.length > 180) {
+        const comma = rest.lastIndexOf(', ', 180);
+        const cut = comma > 60 ? comma + 1 : rest.lastIndexOf(' ', 180);
+        out.push(rest.slice(0, cut > 60 ? cut : 180)); rest = rest.slice(cut > 60 ? cut : 180).replace(/^[,\s]+/, '');
+      }
+      if (rest) out.push(rest);
+      return out;
+    }).filter((t) => /[\p{L}\p{N}]/u.test(t));   // Hindi (Devanagari) too
     const token = ++speakTok.current;
-    setTimeout(() => {
-      if (token !== speakTok.current || started || synth.speaking) return;
-      synth.cancel(); setSpeaking(false); setSpeakingIdx(-1);
-      setVoiceMsg({ kind: 'error', text: 'The phone did not start reading. Turn off silent mode, then tap 🔊 on the answer.' });
-    }, 4000);
+    const done = () => { if (token === speakTok.current) { uttRef.current = null; setSpeaking(false); setSpeakingIdx(-1); } };
+    const fail = (text) => { synth.cancel(); done(); setVoiceMsg({ kind: 'error', text }); };
+    let i = 0;
+    const sayPiece = (retry) => {
+      if (token !== speakTok.current) return;
+      if (i >= pieces.length) { done(); return; }
+      const text = pieces[i];
+      const v = pickVoice(offlineOnly.current);
+      const u = new window.SpeechSynthesisUtterance(text);
+      if (v) u.voice = v;
+      u.lang = v?.lang || want[0];
+      u.rate = 1;
+      uttRef.current = u;   // held: an utterance Chrome can collect never ends
+      let started = false;
+      let over = false;
+      const timers = [];
+      const finish = () => { over = true; timers.forEach(clearTimeout); };
+      const tryAgainOffline = (why) => {
+        finish();
+        synth.cancel();
+        if (!retry && v && online(v)) { offlineOnly.current = true; setTimeout(() => sayPiece(true), 120); return; }
+        fail(why);
+      };
+      u.onstart = () => { started = true; };
+      u.onend = () => { if (over) return; finish(); i += 1; sayPiece(false); };
+      u.onerror = (e) => {
+        if (over || token !== speakTok.current) return;
+        if (e?.error === 'interrupted' || e?.error === 'canceled') { finish(); return; }
+        tryAgainOffline(`The phone did not play the answer (${e?.error || 'error'}). Tap 🔊 on the answer to hear it.`);
+      };
+      // Not started in 4 s (silent mode, a refused or stuck voice) - or started but never finished.
+      timers.push(setTimeout(() => {
+        if (!over && !started && token === speakTok.current) tryAgainOffline('The phone did not start reading. Turn off silent mode, then tap 🔊 on the answer.');
+      }, 4000));
+      timers.push(setTimeout(() => {
+        if (!over && token === speakTok.current) tryAgainOffline('Reading stopped half-way. Tap 🔊 on the answer to hear it again.');
+      }, 10000 + text.length * 120));
+      synth.speak(u);
+    };
     setSpeaking(true); setSpeakingIdx(idx);
-    synth.speak(u);
+    sayPiece(false);
   };
   useEffect(() => () => { if (canSpeak) window.speechSynthesis.cancel(); }, []);
 
@@ -742,6 +785,7 @@ export default function MobileAsk() {
               )}
             </div>
           </div>
+          <AskPrefs />
           <div className="divide-y divide-line overflow-hidden rounded-2xl border border-line">
             {canSpeak && (
               <button type="button" role="switch" aria-checked={speakOn} onClick={() => { buzz(); if (speakOn) stopSpeaking(); setSpeakOn(!speakOn); }} className={`${row} text-content`}>

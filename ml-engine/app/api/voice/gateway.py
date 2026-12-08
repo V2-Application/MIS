@@ -248,7 +248,8 @@ class VoiceCall:
                 raise _Close(4503, "voice service unavailable")
             # The voice this user picked last (any device) beats the one this device remembers; when it is not
             # in memory yet the call starts with the device's and _load_voice() swaps it in, without waiting.
-            known, saved = prefs.cached(self.who)
+            mine = prefs.cached(self.who)
+            known, saved = mine is not None, (mine or {}).get("voice")
             self.voice = config.pick_voice(saved if known and saved else self._want_voice)
             if self.voice:
                 self.tts.provider.speaker = self.voice["id"]
@@ -615,7 +616,7 @@ class VoiceCall:
                          "message": "The voice is not available right now - answers are shown as text."})
 
     async def _load_voice(self) -> None:
-        saved = await prefs.load(self.who)
+        saved = (await prefs.load(self.who)).get("voice")
         v = config.pick_voice(saved) if saved else None
         if not v or v["id"] != saved or self._picked or self._closing or (self.voice and v["id"] == self.voice["id"]):
             return
@@ -637,7 +638,7 @@ class VoiceCall:
         self.voice = v
         self._picked = True
         await self.tts.set_speaker(v["id"])
-        asyncio.create_task(prefs.save(self.who, v["id"]))   # this user's voice from now on, on any device
+        asyncio.create_task(prefs.save(self.who, "voice", v["id"]))   # this user's voice from now on, on any device
         metrics.event("voice", call=self.id, voice=v["id"])
         await self.send({"type": "voice", "voice": v["id"]})
         if (self._reply and not self._reply.done()) or time.monotonic() < self._speaking_until:

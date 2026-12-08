@@ -9,9 +9,10 @@ import './voiceCall.css';
    A hands-free call with the Ask assistant - "V2 Ask", V2 Retail's own voice assistant (08-Dec look).
    <VoiceCallButton> sits in the chat header (mobile /m and the desktop Ask panel); it opens the full-screen
    call (<VoiceCallOverlay>, a portal on <body>).
-   The look (08-Dec-2026, "V2 Retail Siri"): a glow runs round the edge of the screen and a fluid orb of
-   colour blobs sits above the buttons; both follow the live audio - cool sky / violet while the caller
-   talks, V2 red / coral / amber while V2 Ask answers, a slow swirl while it thinks. What the caller says
+   The look (08-Dec-2026, "V2 Retail Siri"): a glow runs round the edge of the screen and the V2 bag - a
+   rounded square with its handle, filled with fluid colour blobs - sits above the buttons; both follow the
+   live audio in V2 colours only: red / pink / rose while the caller talks, red / coral / amber while V2 Ask
+   answers, the colours swirling inside the bag while it thinks. What the caller says
    is shown in large type, the answer in a frosted card; older lines fade. Mute / Speaker / Captions / End.
    Phones: stacked (words, orb, buttons); wide screens: orb left, words right. */
 
@@ -37,6 +38,11 @@ function useTicker(on) {
 }
 
 /** The orb: CSS variables written straight from requestAnimationFrame - no React render per frame. */
+// The V2 Retail logo (public/favicon.svg): the bag's handle and the white V and 2.
+const BAG_HANDLE = 'M26.5 29.3V23.5a23.5 23.5 0 0 1 47 0v5.8h-9v-5.8a14.5 14.5 0 0 0-29 0v5.8z';
+const V2_V = 'M20.6 49 33.4 91.6 46.2 49';
+const V2_2 = 'M57.8 57.4c1.6-5.8 6-9.4 11.1-9.4 6 0 10.6 4.8 10.6 10.7 0 4.2-2.4 8-6 9.8l-10.7 5.4c-3.3 1.7-4.9 4.9-4.9 8.1v7.6h21.6';
+
 function Orb({ state, userLevel, aiLevel }) {
   const el = useRef(null);
   const stateRef = useRef(state);
@@ -65,14 +71,20 @@ function Orb({ state, userLevel, aiLevel }) {
     return () => cancelAnimationFrame(raf);
   }, [userLevel, aiLevel]);
   return (
+    // The orb is the V2 Retail logo itself (08-Dec-2026): the logo's handle and bag, in its proportions, solid V2
+    // red, with the white V2 in the middle - the colours move as light inside the bag, behind the letters.
     <div ref={el} className={`vc-orb vc-orb--${state}`} aria-hidden="true">
       <span className="vc-orb-halo" />
+      <svg className="vc-orb-handle" viewBox="0 0 100 104"><path d={BAG_HANDLE} /></svg>
       <span className="vc-orb-ball">
         <i className="vc-blob vc-blob--1" />
         <i className="vc-blob vc-blob--2" />
         <i className="vc-blob vc-blob--3" />
         <i className="vc-blob vc-blob--4" />
         <i className="vc-orb-gloss" />
+        <svg className="vc-orb-v2" viewBox="0 29.3 100 74.7">
+          <path d={V2_V} /><path d={V2_2} />
+        </svg>
       </span>
     </div>
   );
@@ -82,11 +94,11 @@ function Orb({ state, userLevel, aiLevel }) {
 function V2Mark() {
   return (
     <svg className="vc-mark" viewBox="0 0 100 104" aria-hidden="true">
-      <path fill="#E31E25" d="M26.5 29.3V23.5a23.5 23.5 0 0 1 47 0v5.8h-9v-5.8a14.5 14.5 0 0 0-29 0v5.8z" />
+      <path fill="#E31E25" d={BAG_HANDLE} />
       <rect fill="#E31E25" x="0" y="29.3" width="100" height="74.7" rx="6" />
       <g fill="none" stroke="#fff" strokeWidth="8.6" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M20.6 49 33.4 91.6 46.2 49" />
-        <path d="M57.8 57.4c1.6-5.8 6-9.4 11.1-9.4 6 0 10.6 4.8 10.6 10.7 0 4.2-2.4 8-6 9.8l-10.7 5.4c-3.3 1.7-4.9 4.9-4.9 8.1v7.6h21.6" />
+        <path d={V2_V} />
+        <path d={V2_2} />
       </g>
     </svg>
   );

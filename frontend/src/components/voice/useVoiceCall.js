@@ -34,6 +34,8 @@ const FRAMES_PER_SEND = 2;       // 2 x 20 ms
 const PING_MS = 20000;           // keeps proxies (Cloudflare ~100 s) from closing a quiet socket
 const OPEN_TIMEOUT_MS = 10000;
 const VOICE_KEY = 'vc-voice';    // the caller's voice pick (a server voice id), kept on this device
+/** Settings changed the voice: this device starts its next call with it too (the server's copy wins anyway). */
+export const rememberVoice = (id) => { try { localStorage.setItem(VOICE_KEY, id); } catch { /* fine */ } };
 const savedVoice = () => { try { return localStorage.getItem(VOICE_KEY) || null; } catch { return null; } };
 
 /** Call from the click / tap handler itself (iOS): a running AudioContext, or null when there is none. */

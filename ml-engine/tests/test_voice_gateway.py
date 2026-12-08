@@ -139,12 +139,12 @@ class FakePrefs:
 
     @staticmethod
     async def load(user):
-        prefs._cache[user] = FakePrefs.rows.get(user)
+        prefs._cache[user] = {"voice": FakePrefs.rows[user]} if user in FakePrefs.rows else {}
         return prefs._cache[user]
 
     @staticmethod
-    async def save(user, voice):
-        prefs._cache[user] = voice
+    async def save(user, key, voice):
+        prefs._cache.setdefault(user, {})[key] = voice
         FakePrefs.rows[user] = voice
 
 

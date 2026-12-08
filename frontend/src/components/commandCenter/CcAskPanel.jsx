@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ArrowUpRight, Download, FileSpreadsheet, Maximize2, Mic, MicOff, Minimize2, Paperclip, Phone, RotateCcw, Send, Sparkles, X,
+  ArrowUpRight, Download, FileSpreadsheet, Maximize2, Mic, MicOff, Minimize2, Paperclip, Phone, RotateCcw, Send, Settings2, Sparkles, X,
 } from 'lucide-react';
 import { VoiceCallButton } from '../voice/VoiceCallOverlay';
+import AskPrefs from './AskPrefs';
 import { useCallTranscript } from '../voice/callTranscript';
 import {
   getCcChatStatus, askCc, askCcWithWorkbook, downloadCcChatFile, resetCcChat, getAskSttStatus, transcribeAsk,
@@ -25,6 +26,7 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
   const [open, setOpen] = useState(false);
   const { motionOK } = useMotionPrefs();
   const [full, setFull] = useState(false);   // full-screen chat: centred reading column, wide tables
+  const [prefsOpen, setPrefsOpen] = useState(false);   // settings popover: answer mode + voice (AskPrefs)
   // Answer mode: 'quick' = short text answer, few data calls, no dashboard (fast); 'full' = answer + dashboard.
   const [mode, setModeState] = useState(() => { try { return localStorage.getItem('cc-ask-mode') || 'quick'; } catch { return 'quick'; } });
   const setMode = (m) => { setModeState(m); try { localStorage.setItem('cc-ask-mode', m); } catch { /* per-viewer nicety */ } };
@@ -138,7 +140,15 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
             <VoiceCallButton className={iconBtn} size={16} maxMinutes={status?.voiceMaxMinutes} title={title} lang={lang} convId={convId}
                              disabled={!pageCan('run', CC)} onOpen={() => { releaseMic(); setVoiceMsg(null); }} onCallEvent={onCallEvent} />
           )}
+          <button type="button" onClick={() => setPrefsOpen((o) => !o)} title="Settings - answer mode, voice" aria-label="Settings"
+                  aria-expanded={prefsOpen} className={iconBtn}><Settings2 size={16} /></button>
           <button type="button" onClick={reset} disabled={!pageCan('run', CC)} title="New conversation" className={iconBtn}><RotateCcw size={16} /></button>
+          {prefsOpen && (
+            <div className="absolute right-3 top-full z-20 mt-2 w-[340px] max-w-[calc(100%-1.5rem)] rounded-xl border border-line bg-card p-4 shadow-glow-3" role="dialog" aria-label="Ask settings">
+              <AskPrefs compact />
+              <button type="button" onClick={() => setPrefsOpen(false)} className="mt-3 w-full rounded-lg border border-line py-1.5 text-[12px] text-content-secondary hover:bg-raised">Done</button>
+            </div>
+          )}
           <button type="button" onClick={() => setFull((f) => !f)} title={full ? 'Exit full screen (Esc)' : 'Full screen'}
                   aria-label={full ? 'Exit full screen' : 'Full screen'} className={iconBtn}>
             {full ? <Minimize2 size={16} /> : <Maximize2 size={16} />}

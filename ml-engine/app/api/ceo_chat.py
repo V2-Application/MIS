@@ -100,6 +100,30 @@ def MODEL():
     return os.getenv("CC_CHAT_MODEL") or "claude-opus-5-5"
 
 
+# The models a user may pick for typed questions (Settings -> AI model, 08-Dec-2026). Sonnet 5.5 costs half
+# of Opus 5.5 per token; both take the same request (effort, fallbacks). CC_CHAT_MODELS narrows the list
+# (comma-separated ids); an id not listed here is never used, whatever the page sends.
+_ASK_MODELS = [
+    {"id": "claude-sonnet-5-5", "name": "Standard", "note": "Daily numbers and quick checks. About half the cost."},
+    {"id": "claude-opus-5-5", "name": "Advanced", "note": "Best for why-questions, comparisons and reports. Slower."},
+]
+
+
+def ask_models() -> list[dict]:
+    allow = {m.strip() for m in (os.getenv("CC_CHAT_MODELS") or "").split(",") if m.strip()}
+    return [m for m in _ASK_MODELS if not allow or m["id"] in allow]
+
+
+async def user_model(who: str) -> str:
+    """The user's pick (Settings) when it is allowed, else CC_CHAT_MODEL."""
+    from .voice import prefs
+    mine = prefs.cached(who)
+    if mine is None:
+        mine = await prefs.load(who)
+    m = mine.get("model")
+    return m if m in {x["id"] for x in ask_models()} else MODEL()
+
+
 def DAILY_LIMIT():
     return js.to_number(os.getenv("CC_CHAT_DAILY_LIMIT") or 100)
 
@@ -1258,7 +1282,7 @@ def _usage(resp, k):
     return v if truthy(v) else 0
 
 
-async def converse(conv, user_content, ctx, with_template):
+async def converse(conv, user_content, ctx, with_template, model=None):
     api = client()
     repair_history(conv["messages"])
     push_user(conv, user_content)
@@ -1280,7 +1304,7 @@ async def converse(conv, user_content, ctx, with_template):
     for rnd in range(max_rounds + 1):
         # Streamed, then collected whole: a 32k-token answer budget needs streaming.
         async with api.beta.messages.stream(
-            model=MODEL(),
+            model=model or MODEL(),
             max_tokens=32000,
             system=SYSTEM,
             tools=tools,
@@ -1461,13 +1485,14 @@ async def handle(request_body, user, question, content_blocks, with_template=Fal
         conv["workbook"] = attach
     conv["updated"] = now_ms()
     before = list(conv["messages"])
+    model = await user_model(who)
     try:
         out = await converse(conv, [*content_blocks, {"type": "text", "text": context_note(ctx)}], ctx,
-                             with_template or truthy(conv.get("workbook")))
+                             with_template or truthy(conv.get("workbook")), model=model)
         repair_history(conv["messages"])
         await save_conv(conv)
         _bg(log_chat({"u": who, "c": conv["id"], "q": js.slice_(question, 0, 16000), "a": js.slice_(out["answer"], 0, 16000),
-                      "t": js.slice_(js.dumps(out["toolsUsed"]), 0, 16000), "m": MODEL(), "s": out["stopReason"],
+                      "t": js.slice_(js.dumps(out["toolsUsed"]), 0, 16000), "m": model, "s": out["stopReason"],
                       "i": out["usage"]["input"], "o": out["usage"]["output"], "cr": out["usage"]["cacheRead"], "l": now_ms() - t0, "e": None}))
         return 200, {"conv_id": conv["id"], "asOf": ctx["asof"], "answer": out["answer"], "view": out["view"], "file": out["file"],
                      "visuals": or_(out["visuals"], []), "queries": or_(out["queries"], []), "tools": [x["tool"] for x in out["toolsUsed"]],
@@ -1476,7 +1501,7 @@ async def handle(request_body, user, question, content_blocks, with_template=Fal
         status, msg = classify_error(e)
         # A failed turn is rolled back whole.
         conv["messages"] = repair_history(before)
-        _bg(log_chat({"u": who, "c": conv["id"], "q": js.slice_(question, 0, 16000), "a": None, "t": None, "m": MODEL(), "s": None,
+        _bg(log_chat({"u": who, "c": conv["id"], "q": js.slice_(question, 0, 16000), "a": None, "t": None, "m": model, "s": None,
                       "i": 0, "o": 0, "cr": 0, "l": now_ms() - t0, "e": js.slice_(msg, 0, 4000)}))
         return status, {"error": msg, "conv_id": conv["id"], "new_conversation": lost}
 
@@ -2246,6 +2271,39 @@ def voice_flags():
     except ValueError:
         mins = 15
     return {"voiceCall": on, "voiceMaxMinutes": mins}
+
+
+@router.get("/prefs")
+async def get_prefs(request: Request, user: dict = Depends(view)):
+    """This user's Ask settings and the choices (Settings sheet): answer model, call voice."""
+    from .voice import config as vconfig, prefs
+    who = _user(user)
+    mine = prefs.cached(who)
+    if mine is None:
+        mine = await prefs.load(who)
+    v = vconfig.pick_voice(mine.get("voice"))
+    return jresp(200, {"model": await user_model(who), "models": ask_models(), "defaultModel": MODEL(),
+                       "voice": v["id"] if v else None, "voices": vconfig.voices()})
+
+
+@router.put("/prefs")
+async def put_prefs(request: Request, user: dict = Depends(view)):
+    """Change one or both: {model?, voice?}. Only ids from the lists above are kept."""
+    from .voice import config as vconfig, prefs
+    who = _user(user)
+    body = await _json_body(request)
+    body = body if isinstance(body, dict) else {}
+    model, voice = body.get("model"), body.get("voice")
+    if model is not None:
+        if model not in {m["id"] for m in ask_models()}:
+            return jresp(400, {"error": "That model is not available."})
+        await prefs.save(who, "model", model)
+    if voice is not None:
+        v = vconfig.pick_voice(voice) if isinstance(voice, str) else None
+        if not v or v["id"] != voice:
+            return jresp(400, {"error": "That voice is not available."})
+        await prefs.save(who, "voice", voice)
+    return await get_prefs(request, user)
 
 
 @router.get("/status")

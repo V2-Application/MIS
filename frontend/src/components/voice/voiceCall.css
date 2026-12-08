@@ -2,8 +2,8 @@
    Always dark, like a phone call, in either app theme. Exempt from the desktop Calibri 8pt rule
    (index.css), like the mobile Ask app: it is a full-screen call, read at arm's length.
    --u / --a / --lvl (0..1) are written on .vc-root every frame by the orb's animation loop; the orb and
-   the edge glow both read them. Colours: the caller's voice cool (sky, violet, pink), V2 Ask's voice the
-   V2 Retail red with coral and amber. */
+   the edge glow both read them. Colours: V2 Value & Variety only - the bag red with pink and rose while the
+   caller talks, with coral and amber while V2 Ask answers. The orb is the V2 bag: a rounded square + handle. */
 
 @property --vc-ang { syntax: '<angle>'; inherits: true; initial-value: 0deg; }
 
@@ -13,10 +13,10 @@
   --v2-coral: 255 99 72;
   --v2-amber: 255 178 62;
   --v2-pink: 240 70 150;
-  --v2-violet: 140 92 246;
-  --v2-sky: 56 189 248;
+  --v2-rose: 255 196 204;    /* the bag's white, warmed: a light glow inside the red */
+  --v2-deep: 150 10 20;      /* the bag's shadow red */
   --vc-ai: var(--v2-red);
-  --vc-user: var(--v2-sky);
+  --vc-user: var(--v2-pink);
   /* the four blob / glow colours of the current state */
   --c1: var(--v2-red); --c2: var(--v2-coral); --c3: var(--v2-amber); --c4: var(--v2-pink);
   position: fixed;
@@ -37,10 +37,10 @@
   touch-action: manipulation;
   transition: background 0.6s;
 }
-.vc-state-listening { --c1: var(--v2-sky); --c2: var(--v2-violet); --c3: var(--v2-pink); --c4: 96 165 250; }
-.vc-state-thinking { --c1: var(--v2-violet); --c2: var(--v2-red); --c3: var(--v2-sky); --c4: var(--v2-pink); }
-.vc-state-connecting, .vc-state-idle { --c1: var(--v2-red); --c2: var(--v2-violet); --c3: var(--v2-coral); --c4: var(--v2-sky); }
-.vc-state-ended, .vc-state-error { --c1: 100 116 139; --c2: 71 85 105; --c3: 148 163 184; --c4: 100 116 139; }
+.vc-state-listening { --c1: var(--v2-red); --c2: var(--v2-pink); --c3: var(--v2-rose); --c4: var(--v2-coral); }
+.vc-state-thinking { --c1: var(--v2-red); --c2: var(--v2-amber); --c3: var(--v2-pink); --c4: var(--v2-coral); }
+.vc-state-connecting, .vc-state-idle { --c1: var(--v2-red); --c2: var(--v2-coral); --c3: var(--v2-rose); --c4: var(--v2-deep); }
+.vc-state-ended, .vc-state-error { --c1: 150 40 48; --c2: 110 30 36; --c3: 180 90 96; --c4: 120 40 46; }   /* the brand red, muted - never grey */
 @keyframes vc-in { from { opacity: 0; transform: scale(1.03); filter: blur(6px); } to { opacity: 1; transform: none; filter: none; } }
 
 /* ── Edge glow: a ring of colour round the screen that swells with the voice ── */
@@ -117,7 +117,7 @@
   flex: 1; min-height: 0; width: 100%; max-width: 620px;
   display: flex; flex-direction: column; justify-content: flex-end; gap: 12px; padding-top: 18px;
 }
-.vc-orb-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 18px 0 6px; }
+.vc-orb-wrap { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 18px 0 6px; }
 .vc-state {
   font-size: 13px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; min-height: 18px;
   color: rgb(255 255 255 / 0.6);
@@ -167,47 +167,71 @@
 .vc-cap:not(:nth-last-child(-n+3)) { opacity: 0.38; }
 @keyframes vc-cap-in { from { opacity: 0; transform: translateY(8px); filter: blur(3px); } to { opacity: 1; transform: none; filter: none; } }
 
-/* ── The orb: four colour blobs drifting inside a glass ball ── */
+/* ── The orb: the V2 Retail logo, alive (08-Dec-2026) ──
+   The logo's own shape (100 x 104: a 47-wide handle over a 100 x 74.7 bag, square corners softened a touch),
+   solid V2 red so it reads as the brand at a glance, the white V2 in the middle. The state colours are light
+   moving inside the bag behind the letters; the voice makes the bag and the letters swell and glow. */
 .vc-orb {
   position: relative;
   width: min(34vw, 140px);
-  aspect-ratio: 1;
-  display: grid; place-items: center;
+  aspect-ratio: 100 / 104;
 }
 .vc-orb-halo {
-  position: absolute; inset: -30%; border-radius: 50%;
-  background: radial-gradient(circle, rgb(var(--c1) / 0.45), rgb(var(--c2) / 0.18) 45%, transparent 70%);
+  position: absolute; inset: -22% -30% -30%; border-radius: 34%;
+  background: radial-gradient(circle at 50% 62%, rgb(var(--c1) / 0.5), rgb(var(--c2) / 0.18) 45%, transparent 70%);
   filter: blur(18px);
   transform: scale(calc(0.85 + var(--lvl) * 0.5));
   transition: transform 0.12s linear, background 0.6s;
 }
+.vc-orb-handle {
+  position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;
+  fill: rgb(var(--v2-red));
+  filter: drop-shadow(0 -1px calc(6px + var(--lvl) * 14px) rgb(var(--c1) / 0.7));
+  transition: filter 0.15s;
+}
 .vc-orb-ball {
-  position: absolute; inset: 0; border-radius: 50%; overflow: hidden; isolation: isolate;
-  background: radial-gradient(circle at 50% 60%, rgb(var(--c1) / 0.2), #0b0b12 78%);
-  box-shadow: 0 0 calc(24px + var(--lvl) * 60px) rgb(var(--c1) / 0.5), inset 0 0 0 1px rgb(255 255 255 / 0.12);
-  transform: scale(calc(0.94 + var(--lvl) * 0.16));
+  position: absolute; left: 0; right: 0; bottom: 0; top: 28.17%;   /* 29.3 / 104 */
+  border-radius: 7% / 9%; overflow: hidden; isolation: isolate;
+  background: linear-gradient(160deg, rgb(var(--v2-red)) 35%, rgb(var(--v2-deep)) 120%);
+  box-shadow: 0 0 calc(22px + var(--lvl) * 60px) rgb(var(--c1) / 0.55), inset 0 0 0 1px rgb(255 255 255 / 0.14);
+  transform-origin: 50% 0;
+  transform: scale(calc(0.97 + var(--lvl) * 0.08));
   transition: transform 0.08s linear, box-shadow 0.15s;
 }
 .vc-blob {
-  position: absolute; width: 58%; height: 58%; border-radius: 45% 55% 52% 48% / 50% 45% 55% 50%;
-  mix-blend-mode: screen; filter: blur(9px); opacity: 0.85;
-  transition: background 0.6s;
+  position: absolute; width: 62%; height: 75%; border-radius: 45% 55% 52% 48% / 50% 45% 55% 50%;
+  mix-blend-mode: screen; filter: blur(12px); opacity: 0.5;   /* light inside the bag - the red stays the logo red */
+  transition: background 0.6s, opacity 0.3s;
 }
-.vc-blob--1 { left: -6%; top: 2%;   background: rgb(var(--c1)); animation: vc-drift-a 7s ease-in-out infinite; }
-.vc-blob--2 { right: -8%; top: 10%; background: rgb(var(--c2)); animation: vc-drift-b 9s ease-in-out infinite; }
-.vc-blob--3 { left: 10%; bottom: -10%; background: rgb(var(--c3)); animation: vc-drift-c 8s ease-in-out infinite; }
-.vc-blob--4 { inset: 30%; width: auto; height: auto; background: rgb(var(--c4) / 0.7); animation: vc-drift-d 5s ease-in-out infinite; }
+.vc-blob--1 { left: -10%; top: -6%;  background: rgb(var(--c1)); animation: vc-drift-a 7s ease-in-out infinite; }
+.vc-blob--2 { right: -12%; top: 4%;  background: rgb(var(--c2)); animation: vc-drift-b 9s ease-in-out infinite; }
+.vc-blob--3 { left: 8%; bottom: -16%; background: rgb(var(--c3)); animation: vc-drift-c 8s ease-in-out infinite; }
+.vc-blob--4 { inset: 28% 32%; width: auto; height: auto; background: rgb(var(--c4) / 0.7); animation: vc-drift-d 5s ease-in-out infinite; }
 .vc-orb-gloss {
-  position: absolute; inset: 0; border-radius: 50%;
-  background: radial-gradient(circle at 34% 26%, rgb(255 255 255 / 0.4), transparent 22%),
-              radial-gradient(circle at 70% 85%, rgb(255 255 255 / 0.12), transparent 30%);
+  position: absolute; inset: 0;
+  background: linear-gradient(170deg, rgb(255 255 255 / 0.22), transparent 38%),
+              radial-gradient(circle at 80% 95%, rgb(255 255 255 / 0.1), transparent 35%);
 }
-/* louder voice: the blobs move further and faster */
-.vc-orb--listening .vc-blob, .vc-orb--speaking .vc-blob { scale: calc(0.9 + var(--lvl) * 0.45); }
-.vc-orb--thinking .vc-orb-ball { animation: vc-spin 2.2s linear infinite; }
-.vc-orb--thinking .vc-blob { animation-duration: 2.4s, 2.4s; }
-.vc-orb--connecting .vc-orb-ball, .vc-orb--idle .vc-orb-ball { animation: vc-breathe 1.8s ease-in-out infinite; }
-.vc-orb--ended .vc-orb-ball, .vc-orb--error .vc-orb-ball { opacity: 0.5; }
+/* The logo's V2: white, crisp, on top of the light; it glows and swells a little with the voice. */
+.vc-orb-v2 {
+  position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; z-index: 1;
+  fill: none; stroke: #fff; stroke-width: 8.6; stroke-linecap: round; stroke-linejoin: round;
+  filter: drop-shadow(0 0 calc(2px + var(--lvl) * 10px) rgb(255 255 255 / calc(0.35 + var(--lvl) * 0.5)))
+          drop-shadow(0 2px 3px rgb(var(--v2-deep) / 0.6));
+  transform: scale(calc(1 + var(--lvl) * 0.07));
+  transition: transform 0.08s linear;
+}
+/* louder voice: the light moves further and brighter */
+.vc-orb--listening .vc-blob, .vc-orb--speaking .vc-blob { scale: calc(0.9 + var(--lvl) * 0.45); opacity: calc(0.45 + var(--lvl) * 0.4); }
+.vc-orb--thinking .vc-blob { animation: vc-spin 2.4s linear infinite; opacity: 0.65; }   /* the colours swirl behind the V2 */
+.vc-orb--thinking .vc-orb-v2 { animation: vc-v2-think 1.4s ease-in-out infinite; }
+.vc-orb--connecting .vc-orb-ball, .vc-orb--idle .vc-orb-ball,
+.vc-orb--connecting .vc-orb-handle, .vc-orb--idle .vc-orb-handle { animation: vc-breathe 1.8s ease-in-out infinite; }
+/* ended / failed: the logo stays the logo, only quieter */
+.vc-orb--ended .vc-orb-ball, .vc-orb--error .vc-orb-ball,
+.vc-orb--ended .vc-orb-handle, .vc-orb--error .vc-orb-handle { opacity: 0.55; filter: saturate(0.6); }
+.vc-orb--ended .vc-orb-v2, .vc-orb--error .vc-orb-v2 { opacity: 0.8; }
+@keyframes vc-v2-think { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
 @keyframes vc-drift-a { 0%, 100% { transform: translate(0, 0) rotate(0deg); } 50% { transform: translate(18%, 14%) rotate(120deg); } }
 @keyframes vc-drift-b { 0%, 100% { transform: translate(0, 0) rotate(0deg); } 50% { transform: translate(-20%, 18%) rotate(-140deg); } }
 @keyframes vc-drift-c { 0%, 100% { transform: translate(0, 0) rotate(0deg); } 50% { transform: translate(14%, -22%) rotate(160deg); } }
@@ -264,6 +288,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .vc-root, .vc-cap, .vc-greet { animation: none; }
-  .vc-edge, .vc-blob, .vc-orb-ball { animation: none !important; }
+  .vc-edge, .vc-blob, .vc-orb-ball, .vc-orb-handle, .vc-orb-v2 { animation: none !important; }
   .vc-orb-halo, .vc-orb-ball { transition: none; }
 }

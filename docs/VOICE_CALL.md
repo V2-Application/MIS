@@ -284,8 +284,9 @@ Open http://localhost:5181/m and tap the phone icon. Mic access needs https, or 
 The call screen has a voice chip in the top bar: three female (Priya, Ritu, Neha) and three male (Shubh,
 Aditya, Rahul) Sarvam voices by default. A change applies from the next line.
 
-The voice is the user's, not the device's: every pick is saved per user in `V2RETAIL.BRONZE.MIS_VOICE_PREF`
-(USER_NAME, VOICE, UPDATED_AT; made on first use by `app/api/voice/prefs.py`) and is that user's voice on their
+The voice is the user's, not the device's: every pick is saved per user in `V2RETAIL.BRONZE.MIS_ASK_PREF`
+(USER_NAME, PREF, VALUE, UPDATED_AT - PREF `voice` or `model`; made on first use by `app/api/voice/prefs.py`;
+the morning's `MIS_VOICE_PREF` is no longer read) and is that user's voice on their
 next call on any device. The page also sends its own last pick with `start`. The saved voice is read once per
 user and then kept in memory; when it is not in memory yet (after a restart) the call starts at once with the
 page's pick and the saved one is swapped in a moment later (a `voice` message), so a cold Snowflake never
@@ -294,3 +295,13 @@ one-line note of the voice's gender (feminine "karti hoon, sakti hoon" or mascul
 moment" lines have both forms. The note goes with the question, not the system prompt, so both voices share
 one prompt cache. Who may call: Role Management, Command Center, RUN (`sfwg_mis_ceo:run`); the call
 button is hidden without it.
+
+## Ask settings (08-Dec-2026)
+
+Settings sheet (mobile `/m`) and the settings button of the desktop Ask panel: **AI model** for typed
+questions - Standard (Claude Sonnet 5.5, about half the cost) or Advanced (Claude Opus 5.5) - and
+**Assistant voice** (the voices above). `GET /api/saleplan/ceo/chat/prefs` returns the user's choices and
+the options; `PUT` with `{model?, voice?}` changes them (ids not offered are refused with 400).
+`CC_CHAT_MODELS` (comma-separated ids) narrows the models offered; `CC_CHAT_MODEL` stays the default for
+users who never chose. Voice calls always use `VOICE_MODEL` (Sonnet 5.5) for speed. Switching model in the
+middle of a conversation is safe: the API ignores earlier thinking the new model cannot read.
