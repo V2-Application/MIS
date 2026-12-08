@@ -25,6 +25,8 @@ export const getCcRows = (params) => api.get('/saleplan/ceo/rows', { params: cle
 export const exportCcTable = (body) => api.post('/saleplan/ceo/export/table', body, { responseType: 'blob', timeout: 300000 }).then((r) => r.data);
 export const exportCcBoardpack = (params) => api.get('/saleplan/ceo/export/boardpack', { params: clean(params), responseType: 'blob', timeout: 600000 }).then((r) => r.data);
 // P3 - insights and the Action Tracker.
+// Operations band - one card per MIS module outside the snapshot (ml-engine routes/sf_ceo_ops.py).
+export const getCcOps = (params) => api.get('/saleplan/ceo/ops', { params: clean(params), timeout: 120000 }).then((r) => r.data);
 export const getCcInsights = (params) => api.get('/saleplan/ceo/insights', { params: clean(params) }).then((r) => r.data);
 export const getCcActions = (status = 'open') => api.get('/saleplan/ceo/actions', { params: { status } }).then((r) => r.data);
 export const createCcAction = (body) => api.post('/saleplan/ceo/actions', body).then((r) => r.data);

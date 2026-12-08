@@ -694,6 +694,7 @@ class VoiceCall:
             except Exception:  # noqa: BLE001 - build_ctx reads it again
                 pass
             ctx = await voice_llm.build_ctx(text, asof)
+            ctx["user"] = self.user        # get_operations: only the cards this caller's pages allow
             note, self._interrupted_note = self._interrupted_note, None
             try:
                 tts = await self.tts.take()

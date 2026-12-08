@@ -50,6 +50,7 @@ from .routes.sf_alloc_gap import router as sf_alloc_gap_router
 from .routes.sf_stmj_gap import router as sf_stmj_gap_router
 from .routes.sf_mis_monitor import router as sf_mis_monitor_router
 from .routes.sf_ceo import router as sf_ceo_router
+from .routes.sf_ceo_ops import router as sf_ceo_ops_router
 
 logging.basicConfig(level=logging.INFO)
 
@@ -156,6 +157,8 @@ app.include_router(sf_stmj_gap_router, prefix="/sf-stmj-gap", tags=["sf-stmj-gap
 app.include_router(sf_mis_monitor_router, prefix="/sf-mis-monitor", tags=["sf-mis-monitor"])
 # CEO Command Center: reads the nightly MIS_CEO_* snapshot.
 app.include_router(sf_ceo_router, prefix="/sf-ceo", tags=["sf-ceo"])
+# Command Center Operations band (08-Dec-2026): one card per MIS module outside the snapshot.
+app.include_router(sf_ceo_ops_router, prefix="/sf-ceo", tags=["sf-ceo"])
 
 
 # ── The MIS web API (/api/*), merged here from the Node mis-service (02-Dec-2026) ─────────────

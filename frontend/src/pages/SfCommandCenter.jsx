@@ -36,6 +36,7 @@ import CcReportView from '../components/commandCenter/CcReportView';
 import CcPresentation from '../components/commandCenter/CcPresentation';
 import CcDeepStrip from '../components/commandCenter/CcDeepStrip';
 import CcArticleCard from '../components/commandCenter/CcArticleCard';
+import CcOpsBand from '../components/commandCenter/CcOpsBand';
 
 // Stores & regions panels (map + leaderboard) load on demand so the first paint stays light.
 // A crash in either of those panels must not take the page down - each has its own boundary.
@@ -615,6 +616,12 @@ function SfCommandCenter() {
         </div>
         {kpis?.sparkNote && <div className="text-[12px] text-content-muted">{kpis.sparkNote}.</div>}
       </section>
+
+      {!deepScope && (
+        <ErrorBoundary label="operations">
+          <CcOpsBand SectionHead={SectionHead} canManage={canManage} />
+        </ErrorBoundary>
+      )}
 
       {(showMap || showBoard) && (
         <section className="space-y-3" aria-label="Stores & regions">

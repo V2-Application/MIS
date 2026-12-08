@@ -150,6 +150,77 @@ async def rebuild(request: Request, user: dict = Depends(manage)):
     return await relay("POST", "/sf-ceo/rebuild", {"asof": b.get("asof") or None, "user": _who(user)})
 
 
+# ── Operations band (08-Dec-2026): one card per MIS module the snapshot does not cover ──
+# The engine builds every card; here each card is kept only when the user can open its page (one
+# permission per page - the band must not show a module's numbers to someone Role Management keeps
+# out of it), and the Dump Scheduler card is added: it is per-user (the jobs this user can see).
+def _dump_card(user):
+    from .dump_scheduler import _day_status
+    res = _day_status(user, "1", None)
+    if not isinstance(res, dict):
+        raise RuntimeError("dump scheduler status unavailable")
+    day = (res.get("days") or [None])[0]
+    n = {"DONE": 0, "FAILED": 0, "RUNNING": 0, "NOT_RUN": 0, "OTHER": 0}
+    for per in (res.get("status") or {}).values():
+        cell = (per or {}).get(day)
+        if not cell:
+            continue
+        st = str(cell.get("st") or "").upper()
+        if not st:
+            n["NOT_RUN" if cell.get("due") else "OTHER"] += 1
+        elif st in ("RUNNING", "QUEUED"):
+            n["RUNNING"] += 1
+        elif st in n:
+            n[st] += 1
+        else:
+            n["OTHER"] += 1
+    total = sum(n.values())
+    status = "alert" if n["FAILED"] else ("watch" if n["NOT_RUN"] else "ok")
+    reason = (f"{n['FAILED']} dump job(s) failed today" if n["FAILED"] else
+              f"{n['NOT_RUN']} job(s) due today have not run yet" if n["NOT_RUN"] else None)
+    return {"headline": {"label": "Dump jobs finished today", "value": n["DONE"], "kind": "int",
+                         "hint": f"of {total}"},
+            "lines": [{"label": "Failed", "value": n["FAILED"], "kind": "int"},
+                      {"label": "Running", "value": n["RUNNING"], "kind": "int"},
+                      {"label": "Due, not run yet", "value": n["NOT_RUN"], "kind": "int"}],
+            "status": status, "reason": reason, "asOf": day, "ok": True}
+
+
+async def ops_for_user(user, refresh=False, perms=None):
+    """The Operations band as `user` may see it: the engine's cards for pages they can open, plus their own
+    Dump Scheduler card. Shared by the page (/ops) and the Ask assistant (get_operations), so both say the
+    same thing. Raises _EngineError when the engine fails."""
+    from starlette.concurrency import run_in_threadpool
+    path = "/sf-ceo/ops" + ("?refresh=1" if refresh else "")
+    status, raw, _ = await call("GET", path)
+    text = raw.decode("utf-8", errors="replace")
+    if status >= 400:
+        raise _EngineError(text[:300] or f"HTTP {status}", status)
+    data = json.loads(text or "{}")
+    have = set(perms if perms is not None else (user.get("permissions") or []))
+    cards = [c for c in data.get("cards") or [] if c.get("perm") in have]
+    if "dump_sched:view" in have:
+        meta = {"key": "dump", "title": "Dump scheduler", "group": "Dump Scheduler",
+                "to": "/sf-dump-scheduler", "perm": "dump_sched:view"}
+        try:
+            cards.append({**meta, **(await run_in_threadpool(_dump_card, user))})
+        except Exception as e:  # noqa: BLE001 - shown on the card
+            cards.append({**meta, "ok": False, "status": "watch", "error": str(e).splitlines()[0][:240]})
+    for c in cards:
+        c.pop("perm", None)
+    return {**data, "cards": cards}
+
+
+@router.get("/ops")
+async def ops(request: Request, user: dict = Depends(view)):
+    refresh = (request.query_params.get("refresh") in ("1", "true")
+               and "sfwg_mis_ceo:manage" in (user.get("permissions") or []))
+    try:
+        return JsJSONResponse(await ops_for_user(user, refresh))
+    except _EngineError as e:
+        return JsJSONResponse({"error": str(e)}, status_code=e.status)
+
+
 # ── workbook helpers (shared with the Ask assistant so a chat export looks like a page export) ──
 NODE_KEYS = ["zone", "reg", "area", "state", "store", "seg", "div", "sub", "mj"]
 DEEP_KEYS = ["gen", "art", "rdc", "zone_retail", "oldnew", "color", "size", "fabric", "yarn", "fit", "vendor",

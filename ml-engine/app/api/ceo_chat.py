@@ -502,6 +502,15 @@ DATA_TOOLS = [
            "season, RDC, retail zone, old/new) that contain some text, by sale - e.g. colour \"black\" -> JET BLACK, BLACK, "
            "CHARCOAL BLACK. Use before filtering on a grid value.",
            {"attribute": {"type": "string", "enum": FIND_ATTRS}, "text": {"type": "string", "description": "Part of the value; empty = top values"}}),
+    # Operations band (08-Dec-2026): the same cards the Command Center shows under Key Numbers.
+    strict("get_operations", "The Command Center's OPERATIONS cards - one per MIS module outside the sale snapshot: ST-MJ gaps, "
+           "inventory health (total / DC / in-transit / slow+dead / excess / out-of-stock / negative), display vs sale, live plans "
+           "(sale, transfer-in, purchase, fixtures), festival split, production (TNA pending / overdue PO), receipts (GRC MTD vs LY), "
+           "supply chain (in-transit, PRD, picking, putaway), DC bins, data health (loads), masters and the user's dump jobs. "
+           "Each card: status ok / watch / alert with the reason, the headline and its lines, and its as-of. Use FIRST for "
+           "\"what needs attention today\", \"operations kaisa hai\" and for any of those modules' headline figure; go to "
+           "run_sql only for detail the card does not carry. Company-wide (no filters).",
+           {"module": {"type": ["string", "null"], "description": "Optional: one card key (inventory, scm, tna, grc, bin, plans, fest, disp, stmj, monitor, masters, dump); null = all"}}),
     # ── live MIS tables
     strict("list_datasets", "The MIS tables you may query with run_sql: for each, the page it feeds, what one row is, the date column "
            "to filter, size and joining rules. Call it first for any question the Command Center tools above do not cover.",
@@ -632,6 +641,10 @@ Two ways to the data - choose per question:
    get_store, get_insights, analyze_any_level, get_article ...). Built nightly as of D-1, validated, and identical to the
    dashboard. Use them FIRST for sale / growth / LFL / plan achievement / GM / discount / stock cover / excess at any
    store, product or grid level.
+   OPERATIONS - get_operations: the Command Center's Operations cards (inventory health, SCM, TNA, GRC, DC bins,
+   live plans, festival split, display vs sale, ST-MJ gaps, data health, masters, dump jobs) - the same figures and
+   ok / watch / alert the user sees under Key Numbers. Use it first for those modules' headline questions and for
+   "what needs attention / kya dikkat hai" across operations (with get_insights for sale-side issues).
 2. LIVE - list_datasets -> describe_table -> run_sql on the MIS tables in Snowflake, as loaded (often newer than the
    snapshot). Use it for everything the snapshot tools do not carry (PO lines, vendors, GRC, TNA stages, SCM, bins,
    inventory movement / ageing, allocation runs, plans, masters, load status, a specific day or date range, row-level
@@ -958,6 +971,36 @@ def _enc_uri_comp(s: str) -> str:
     return quote(s, safe="-_.!~*'()")
 
 
+async def _operations(ctx, module=None):
+    """get_operations: the band as THIS user sees it (api/ceo.ops_for_user - one permission per page), waiting up to
+    ~60 s when the engine is still building it. Values stay raw (rupees, 0-1 shares); kind says how to read each."""
+    from . import ceo as ceo_api
+    from .security import _permissions_of
+    user = ctx.get("user") or {}
+    perms = user.get("permissions")
+    if perms is None and user.get("id") is not None:
+        perms = await asyncio.to_thread(_permissions_of, user["id"])
+    want = js.trim(js_str(module)).lower() if isinstance(module, str) and module.strip() else None
+    data = {}
+    for _ in range(20):
+        data = await ceo_api.ops_for_user(user, perms=perms or [])
+        busy = [c for c in data.get("cards") or [] if c.get("loading") and (not want or c.get("key") == want)]
+        if not busy:
+            break
+        await asyncio.sleep(3)
+    cards = []
+    for c in data.get("cards") or []:
+        if want and c.get("key") != want:
+            continue
+        cards.append({k: c.get(k) for k in ("key", "title", "status", "reason", "headline", "lines", "asOf", "error", "loading", "to")
+                      if c.get(k) not in (None, [], "")})
+    if not cards:
+        return {"note": "No Operations card for this user" + (f" named {want}" if want else "")
+                        + " - they may not have access to that page, or the module has no card."}
+    return {"builtAt": data.get("builtAt"), "units": "inr = rupees; pct / spct = share 0-1 (spct signed); qty = pieces; days = days",
+            "cards": cards}
+
+
 async def run_data_tool(name, inp, ctx):
     f = or_(get(inp, "filters"), {})
     base = _spread({"asof": ctx["asof"]}, f)
@@ -1005,6 +1048,8 @@ async def run_data_tool(name, inp, ctx):
                          "status": get(x, "status"), "overdue": get(x, "overdue"), "scope": get(x, "scopeLabel"), "metric": get(x, "metric"),
                          "then": get(x, "baseValue"), "now": get(x, "nowValue"), "lastNote": notes[-1] if notes else UNDEF})
         return slim({"counts": get(d, "counts"), "actions": acts})
+    if name == "get_operations":
+        return await _operations(ctx, g("module"))
     if name == "search":
         return await search(g("kind"), g("text"), ctx["asof"])
     if name == "analyze_any_level":
@@ -1411,6 +1456,7 @@ async def handle(request_body, user, question, content_blocks, with_template=Fal
     if get(request_body, "via") == "voice":
         ctx["via"] = "voice"
         ctx["voice_stores"] = await voice_store_hint(question)
+    ctx["user"] = user        # get_operations shows only the cards this user's pages allow
     if attach:
         conv["workbook"] = attach
     conv["updated"] = now_ms()
