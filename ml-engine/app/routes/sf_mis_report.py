@@ -902,10 +902,24 @@ def _gsd_tbl(lvl):
             f"AND NVL(BGT_DISP_Q, 0) = 0 AND NVL(BGT_DISP_V, 0) = 0))")
 
 
+# SIZE -> NEW_SIZE_DESC (09-Dec-2026, ST-MJ-SZ groups by NEW_SIZE_DESC, not SIZE_1, so its Budget
+# Grid and Auto Sale size columns came out blank). In the product master every SIZE1 maps to exactly
+# ONE NEW_SIZE_DESC (921 sizes, 0 with two, 0 blank - measured 09-Dec-2026), so the size grid rolls
+# up to it exactly; 99.9 % of the Dec-26 auto quantity finds its size there. Same raw column the
+# report rows read (pv.NEW_SIZE_DESC), so the keys match.
+SZ_OWN_DIMS = {"SIZE_1": "f.SIZE_1", "NEW_SIZE_DESC": "szm.NEW_SIZE_DESC"}
+SZ_OWN_JOINS = [({"NEW_SIZE_DESC"}, (
+    " LEFT JOIN (SELECT UPPER(TRIM(SIZE1)) SIZE_1, MIN(NEW_SIZE_DESC) NEW_SIZE_DESC "
+    f"FROM {base.PROD_TBL} WHERE NULLIF(TRIM(SIZE1), '') IS NOT NULL "
+    "GROUP BY 1) szm ON szm.SIZE_1 = UPPER(f.SIZE_1)"))]
+
+
 def _gsd_own(lvl):
     dim = GSD_LEVELS[lvl][2]
     if lvl == "VND":
         return dict(VND_OWN_DIMS)
+    if lvl == "SZ":
+        return dict(SZ_OWN_DIMS)
     return {dim: f"f.{dim}"}
 
 
@@ -913,7 +927,7 @@ GSD_KEYS = [f"gsd_{lvl.lower()}" for lvl in GSD_LEVELS]
 GSD_NOTE = ("Budget Grid is the live grid budget (sale and display), one block per grid level, read "
             "at store x category x that level's value for each month. Every level fills at store x "
             "category; below it, a level fills only when the report groups by its own column "
-            "(REG_SEG, M_FAB_MAIN_MVGR_1/2, SIZE_1, M_FIT, NEW_COLOR_CODE, VENDOR_CODE). Values in rupees.")
+            "(REG_SEG, M_FAB_MAIN_MVGR_1/2, SIZE_1 or NEW_SIZE_DESC, M_FIT, NEW_COLOR_CODE, VENDOR_CODE). Values in rupees.")
 
 # ── AUTO SALE (AJAY): the approved Auto Sale run per month, at category and SEVEN grid levels ───
 #
@@ -970,13 +984,15 @@ def _asa_own(lvl):
     dim = ASA_LEVELS[lvl][1]
     if lvl == "VND":
         return dict(VND_OWN_DIMS)
+    if lvl == "SZ":
+        return dict(SZ_OWN_DIMS)
     return {dim: f"f.{dim}"} if dim else {}
 
 
 ASA_KEYS = [f"asa_{lvl.lower()}" for lvl in ASA_LEVELS]
 ASA_NOTE = ("Auto Sale (Ajay) is the approved Auto Sale run, one block per level you pick, for each "
             "month: Maj Cat reads store x category; every grid level also fills at store x category "
-            "and, below it, when the report groups by that level's own column (REG_SEG, SIZE_1, "
+            "and, below it, when the report groups by that level's own column (REG_SEG, SIZE_1 or NEW_SIZE_DESC, "
             "VENDOR_CODE, M_FAB_MAIN_MVGR_1 for yarn, M_FAB_MAIN_MVGR_2 for weave, M_FIT, COLOR_CODE). "
             "Values in rupees; FIX is fixtures.")
 
@@ -1041,7 +1057,7 @@ for _lvl in GSD_LEVELS:
         "cte": f"gsd_{_lvl.lower()}_plan", "alias": f"gsd_{_lvl.lower()}",
         "meas_key": "gsd_measures", "months_key": "gsd_months", "split_key": None,
         "measures": GSD_MEASURES, "rdc_expr": None, "own_dims": _gsd_own(_lvl),
-        "own_joins": VND_OWN_JOINS if _lvl == "VND" else [],
+        "own_joins": VND_OWN_JOINS if _lvl == "VND" else SZ_OWN_JOINS if _lvl == "SZ" else [],
         "sums": {m: f"f.{m}" for m in GSD_MEASURES}, "ratio": {}, "state_sql": None}
 # The eight Auto Sale (Ajay) levels, the same way. The month list is read once, off the category
 # view - it holds every month the grid views do (and April, which the grid run does not plan yet).
@@ -1051,7 +1067,7 @@ for _lvl in ASA_LEVELS:
         "axis": "asa_mj", "cte": f"asa_{_lvl.lower()}_plan", "alias": f"asa_{_lvl.lower()}",
         "meas_key": "asa_measures", "months_key": "asa_months", "split_key": None,
         "measures": ASA_MEASURES, "rdc_expr": None, "own_dims": _asa_own(_lvl),
-        "own_joins": VND_OWN_JOINS if _lvl == "VND" else [],
+        "own_joins": VND_OWN_JOINS if _lvl == "VND" else SZ_OWN_JOINS if _lvl == "SZ" else [],
         "sums": {m: (f"f.{m} * 100000" if m == "AUTO_SALE_VAL_TTL" else f"f.{m}")
                  for m in ASA_MEASURES},
         "ratio": {}, "state_sql": None}
