@@ -86,3 +86,62 @@ Scheduler crons; its log says "MIS schedules run in the MIS app". So this app fi
   "(DUMP_SCHEDULER_ENABLED=0 - crons off, Run now still works)".
 * Missed fires are not caught up (e.g. while the service is down): use **Run now**.
 * Both apps still share the Snowflake tables (`APP_OPS.DUMP_SCHEDULE*`); each fires only its own kinds.
+
+## V2Pulse module
+
+The V2Pulse workspace (Report Library, Masters Library, dynamic reports, master grids, favourites /
+recent, Catalogue Admin), built into this app as its own module. It is **off unless both flags are
+on**. With the flags off, the app behaves exactly as it does without the module.
+
+| Where | What |
+|---|---|
+| `ml-engine/app/v2pulse/` | API under `/api/v2pulse/*` (`routes.py`), catalogue store, report and master SQL builders, Excel export, daily job |
+| `ml-engine/scripts/v2pulse_import.py` | loads a V2Pulse catalogue export into the `V2PULSE_*` tables |
+| `deploy/snowflake/v2pulse_migrate.sql` / `v2pulse_rollback.sql` | creates / drops the `V2PULSE_*` tables and the two permissions |
+| `frontend/src/modules/v2pulse/` | pages (one lazy chunk), sidebar node `nav.js`, scoped `v2pulse.css` |
+
+**Permissions:** `v2pulse:view` opens the libraries, reports and masters. `v2pulse:admin` opens
+Catalogue Admin and the folder editing. The migration creates both permissions but grants them to
+nobody: grant them in Admin → Role Management. Without `v2pulse:view` every `/api/v2pulse/*` call
+answers 403 and the page shows Access Denied.
+
+**Data:** the reports and masters read the curated `V2RETAIL.PULSE` views through the app's own
+Snowflake pool, using bound parameters only. The catalogue lives in `V2RETAIL.APP_PREFS.V2PULSE_*`.
+Entries this module does not rebuild (workbook pages, SAP-fed tables, MIS workspace pages) open on
+V2Pulse in a new tab.
+
+**Settings** (`ml-engine/.env`; build-time for the frontend):
+
+```
+FEATURE_V2PULSE=true          # backend: mount /api/v2pulse
+V2PULSE_JOBS_ENABLED=false    # daily master row-count refresh (off by default)
+V2PULSE_JOB_AT=07:45          # IST
+V2PULSE_SF_SCHEMA=            # default V2RETAIL.APP_PREFS
+V2PULSE_SF_WAREHOUSE=         # default the app's read warehouse
+V2PULSE_EXTERNAL_BASE=https://v2pulse.v2retail.com
+VITE_FEATURE_V2PULSE=true     # frontend (.env.local or the shell), at build / dev-server start
+```
+
+**Install (Windows):**
+
+```bat
+REM 1. tables + permissions (once; safe to re-run)
+snowsql -f deploy\snowflake\v2pulse_migrate.sql
+
+REM 2. catalogue: dry run first, then load
+cd ml-engine
+venv\Scripts\python -m scripts.v2pulse_import v2pulse_catalog.json v2pulse_report_details.json
+venv\Scripts\python -m scripts.v2pulse_import v2pulse_catalog.json v2pulse_report_details.json --apply
+
+REM 3. tests
+venv\Scripts\python -m unittest tests.test_v2pulse -v
+```
+
+```powershell
+# dev run with the module on (PowerShell)
+$env:FEATURE_V2PULSE='true'; cd ml-engine; venv\Scripts\python -m uvicorn app.main:app --port 3101
+$env:VITE_FEATURE_V2PULSE='true'; cd frontend; npm run dev
+```
+
+**Remove:** set both flags to false and restart, which hides the module. To drop its data as well, run
+`deploy\snowflake\v2pulse_rollback.sql`.
