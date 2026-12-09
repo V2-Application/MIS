@@ -913,6 +913,35 @@ SZ_OWN_JOINS = [({"NEW_SIZE_DESC"}, (
     f"FROM {base.PROD_TBL} WHERE NULLIF(TRIM(SIZE1), '') IS NOT NULL "
     "GROUP BY 1) szm ON szm.SIZE_1 = UPPER(f.SIZE_1)"))]
 
+# COLOUR, the same way (09-Dec-2026, ST-MJ-CLR / DC-MJ-CLR group by NEW_COLOR_CODE and NEW_COLOR_DESC).
+# Measured 09-Dec-2026 in the product master: every COLOR_CODE maps to exactly ONE NEW_COLOR_CODE
+# (745 codes, 0 with two, 0 blank) and every NEW_COLOR_CODE to ONE NEW_COLOR_DESC (203, 0 with two,
+# 0 blank) - so both roll-ups are exact. The Budget Grid plans on NEW_COLOR_CODE and only needs the
+# description; the Auto Sale (Ajay) grid plans on COLOR_CODE and needs both.
+_CLR_MAP = ("SELECT UPPER(TRIM(COLOR_CODE)) COLOR_CODE, MIN(NEW_COLOR_CODE) NEW_COLOR_CODE, "
+            f"MIN(NEW_COLOR_DESC) NEW_COLOR_DESC FROM {base.PROD_TBL} "
+            "WHERE NULLIF(TRIM(COLOR_CODE), '') IS NOT NULL GROUP BY 1")
+ASA_CLR_OWN_DIMS = {"COLOR_CODE": "f.COLOR_CODE", "NEW_COLOR_CODE": "clm.NEW_COLOR_CODE",
+                    "NEW_COLOR_DESC": "clm.NEW_COLOR_DESC"}
+ASA_CLR_OWN_JOINS = [({"NEW_COLOR_CODE", "NEW_COLOR_DESC"}, (
+    f" LEFT JOIN ({_CLR_MAP}) clm ON clm.COLOR_CODE = UPPER(f.COLOR_CODE)"))]
+GSD_CLR_OWN_DIMS = {"NEW_COLOR_CODE": "f.NEW_COLOR_CODE", "NEW_COLOR_DESC": "ncm.NEW_COLOR_DESC"}
+GSD_CLR_OWN_JOINS = [({"NEW_COLOR_DESC"}, (
+    " LEFT JOIN (SELECT UPPER(TRIM(NEW_COLOR_CODE)) NEW_COLOR_CODE, MIN(NEW_COLOR_DESC) NEW_COLOR_DESC "
+    f"FROM {base.PROD_TBL} WHERE NULLIF(TRIM(NEW_COLOR_CODE), '') IS NOT NULL "
+    "GROUP BY 1) ncm ON ncm.NEW_COLOR_CODE = UPPER(TRIM(f.NEW_COLOR_CODE))"))]
+
+
+def _grid_joins(lvl, src):
+    """The master joins a grid level needs to roll up to its related columns."""
+    if lvl == "VND":
+        return VND_OWN_JOINS
+    if lvl == "SZ":
+        return SZ_OWN_JOINS
+    if lvl == "CLR":
+        return ASA_CLR_OWN_JOINS if src == "asa" else GSD_CLR_OWN_JOINS
+    return []
+
 
 def _gsd_own(lvl):
     dim = GSD_LEVELS[lvl][2]
@@ -920,6 +949,8 @@ def _gsd_own(lvl):
         return dict(VND_OWN_DIMS)
     if lvl == "SZ":
         return dict(SZ_OWN_DIMS)
+    if lvl == "CLR":
+        return dict(GSD_CLR_OWN_DIMS)
     return {dim: f"f.{dim}"}
 
 
@@ -927,7 +958,7 @@ GSD_KEYS = [f"gsd_{lvl.lower()}" for lvl in GSD_LEVELS]
 GSD_NOTE = ("Budget Grid is the live grid budget (sale and display), one block per grid level, read "
             "at store x category x that level's value for each month. Every level fills at store x "
             "category; below it, a level fills only when the report groups by its own column "
-            "(REG_SEG, M_FAB_MAIN_MVGR_1/2, SIZE_1 or NEW_SIZE_DESC, M_FIT, NEW_COLOR_CODE, VENDOR_CODE). Values in rupees.")
+            "(REG_SEG, M_FAB_MAIN_MVGR_1/2, SIZE_1 or NEW_SIZE_DESC, M_FIT, NEW_COLOR_CODE / NEW_COLOR_DESC, VENDOR_CODE). Values in rupees.")
 
 # ── AUTO SALE (AJAY): the approved Auto Sale run per month, at category and SEVEN grid levels ───
 #
@@ -946,8 +977,8 @@ GSD_NOTE = ("Budget Grid is the live grid budget (sale and display), one block p
 #   YRN  M_FAB_MAIN_MVGR_1        98.5 %     WVE  M_FAB_MAIN_MVGR_2  78 % + 22 % blank
 #   FIT  M_FIT       65 % + 34 % blank      CLR  COLOR_CODE (not NEW_COLOR_CODE)  98.9 %
 #   VND  VENDOR_CODE              98.1 %
-# So the colour level fills a report grouped by COLOR_CODE; ST-MJ-CLR groups by NEW_COLOR_CODE,
-# where it blanks (a colour-code -> new-colour roll-up is the master's, not the plan's).
+# So the colour level fills a report grouped by COLOR_CODE, and (09-Dec-2026) also by NEW_COLOR_CODE /
+# NEW_COLOR_DESC through the master roll-up ASA_CLR_OWN_JOINS - exact, see there.
 # One row per key and month in every view (checked), so summing cannot double count.
 ASA_MEASURES = ["AUTO_SALE_VAL_TTL", "AUTO_SALE_QTY_TTL",
                 "L7D_AUTO_FIX", "L7D_AUTO_QTY", "L7D_AUTO_VAL_ACP",
@@ -986,6 +1017,8 @@ def _asa_own(lvl):
         return dict(VND_OWN_DIMS)
     if lvl == "SZ":
         return dict(SZ_OWN_DIMS)
+    if lvl == "CLR":
+        return dict(ASA_CLR_OWN_DIMS)
     return {dim: f"f.{dim}"} if dim else {}
 
 
@@ -993,7 +1026,7 @@ ASA_KEYS = [f"asa_{lvl.lower()}" for lvl in ASA_LEVELS]
 ASA_NOTE = ("Auto Sale (Ajay) is the approved Auto Sale run, one block per level you pick, for each "
             "month: Maj Cat reads store x category; every grid level also fills at store x category "
             "and, below it, when the report groups by that level's own column (REG_SEG, SIZE_1 or NEW_SIZE_DESC, "
-            "VENDOR_CODE, M_FAB_MAIN_MVGR_1 for yarn, M_FAB_MAIN_MVGR_2 for weave, M_FIT, COLOR_CODE). "
+            "VENDOR_CODE, M_FAB_MAIN_MVGR_1 for yarn, M_FAB_MAIN_MVGR_2 for weave, M_FIT, COLOR_CODE / NEW_COLOR_CODE / NEW_COLOR_DESC). "
             "Values in rupees; FIX is fixtures.")
 
 # ONE SPEC PER MONTH-VIEW BLOCK. Everything _mv_block needs to know about a source - which view,
@@ -1057,7 +1090,7 @@ for _lvl in GSD_LEVELS:
         "cte": f"gsd_{_lvl.lower()}_plan", "alias": f"gsd_{_lvl.lower()}",
         "meas_key": "gsd_measures", "months_key": "gsd_months", "split_key": None,
         "measures": GSD_MEASURES, "rdc_expr": None, "own_dims": _gsd_own(_lvl),
-        "own_joins": VND_OWN_JOINS if _lvl == "VND" else SZ_OWN_JOINS if _lvl == "SZ" else [],
+        "own_joins": _grid_joins(_lvl, "gsd"),
         "sums": {m: f"f.{m}" for m in GSD_MEASURES}, "ratio": {}, "state_sql": None}
 # The eight Auto Sale (Ajay) levels, the same way. The month list is read once, off the category
 # view - it holds every month the grid views do (and April, which the grid run does not plan yet).
@@ -1067,7 +1100,7 @@ for _lvl in ASA_LEVELS:
         "axis": "asa_mj", "cte": f"asa_{_lvl.lower()}_plan", "alias": f"asa_{_lvl.lower()}",
         "meas_key": "asa_measures", "months_key": "asa_months", "split_key": None,
         "measures": ASA_MEASURES, "rdc_expr": None, "own_dims": _asa_own(_lvl),
-        "own_joins": VND_OWN_JOINS if _lvl == "VND" else SZ_OWN_JOINS if _lvl == "SZ" else [],
+        "own_joins": _grid_joins(_lvl, "asa"),
         "sums": {m: (f"f.{m} * 100000" if m == "AUTO_SALE_VAL_TTL" else f"f.{m}")
                  for m in ASA_MEASURES},
         "ratio": {}, "state_sql": None}
