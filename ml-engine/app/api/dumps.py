@@ -3126,6 +3126,45 @@ def start_cc_rebuild(opts=None):
     return start_job("ccrebuild", lambda jid: _run_cc_rebuild(jid, waitMinutes=w, force=force), total=2)
 
 
+def _run_report_snapshot(job_id, *, group):
+    """Report Snapshots daily batch (app/report_snapshot/engine.py). Writes no files: `files` counts the
+    reports loaded. Any failed or skipped report fails the job, so the Dump Scheduler marks the run FAILED
+    and sends its failure mail with the batch summary (which reports, which step, why)."""
+    from ..report_snapshot import engine as RS
+    job = _job(job_id)
+    job["status"] = "running"
+    job["current"] = f"report snapshots - group {group}"
+
+    def progress(state, beat=False):
+        job["total"] = state["total"]
+        job["files"] = sum(1 for r in state["reports"].values() if r["status"] == "SUCCESS")
+        job["done"] = state["finished"]
+        if beat:
+            # The scheduler calls a job stalled when its counters stop moving; one long load can take
+            # longer than that. The batch's own heartbeat proves it is alive.
+            job["staged"] = (job.get("staged") or 0) + 1
+        running = [r["name"] for r in state["reports"].values() if r["status"] == "RUNNING"]
+        job["current"] = (f"{state['finished']}/{state['total']} done" +
+                          (f" - running {', '.join(running)[:150]}" if running else ""))
+
+    res = RS.run_batch(None, "SCHEDULED", "scheduler", group=group, on_progress=progress,
+                       cancelled=lambda: bool(job.get("cancel")))
+    job["files"] = res["success"]
+    job["note"] = res["summary"]
+    job["current"] = ""
+    print(f"[report-snapshot] batch {res['batchId']} {res['status']}: {res['summary']}", flush=True)
+    if res["status"] != "SUCCESS":
+        job["status"] = "failed"
+        job["error"] = f"Report Snapshots batch {res['batchId']} {res['status']}: {res['summary']}"
+    else:
+        job["status"] = "done"
+
+
+def start_report_snapshot(opts=None):
+    group = str(_opt(opts or {}, "group", "DAILY") or "DAILY").upper()
+    return start_job(f"reportsnap|{group}", lambda jid: _run_report_snapshot(jid, group=group), total=0)
+
+
 def _run_vert_inv_build(job_id, *, dateRule):
     job = _job(job_id)
     job["status"] = "running"

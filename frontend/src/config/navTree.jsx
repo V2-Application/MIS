@@ -33,7 +33,7 @@ import {
   GitCompareArrows, Boxes, Play, Table2, LayoutGrid, LineChart, Activity, Share2,
   SlidersHorizontal, ListOrdered, Map as MapIcon,
   ClipboardList, PackageSearch, GraduationCap, Scale, ShoppingCart, PackageOpen, Workflow,
-  MonitorSmartphone,
+  MonitorSmartphone, Camera,
 } from 'lucide-react';
 import { V2PULSE_ON, V2PULSE_NAV } from '../modules/v2pulse/nav';
 
@@ -169,6 +169,10 @@ export const GROUPS = [
       ],
       { to: '/sf-dump-scheduler',      label: 'Dump Scheduler',      icon: CalendarClock,
         perm: 'dump_sched:view' },
+      // Report Snapshots (09-Dec-2026): registered views (dynamic reports) copied once a day into static
+      // tables, with the view SQL versioned and every run logged. Admin only to start (report_snap:*).
+      { to: '/report-snapshots',       label: 'Report Snapshots',    icon: Camera,
+        perm: 'report_snap:view' },
       // V2Pulse workspace (Report Library, Masters Library, Catalogue Admin) - only when the build has
       // VITE_FEATURE_V2PULSE=true; otherwise this list is exactly as before. See modules/v2pulse/nav.js.
       ...(V2PULSE_ON ? [V2PULSE_NAV] : []),

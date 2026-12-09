@@ -86,10 +86,15 @@ api.interceptors.response.use(
         setApiToken(newToken);
         original.headers.Authorization = `Bearer ${newToken}`;
         return api(original);
-      } catch (_) {
-        // Refresh failed → redirect to login
-        setApiToken(null);
-        window.location.href = '/login';
+      } catch (refreshErr) {
+        // Only a 401 from /refresh means the session is gone. A timeout, a
+        // network error or a 5xx (the server waiting on a Snowflake login)
+        // fails just this request; signing out over it bounced users to /login
+        // with a valid session.
+        if (refreshErr?.response?.status === 401) {
+          setApiToken(null);
+          window.location.href = '/login';
+        }
         return Promise.reject(err);
       }
     }

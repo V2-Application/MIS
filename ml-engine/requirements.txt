@@ -24,3 +24,5 @@ PyJWT==2.15.1
 # Voice Call (07-Dec-2026): the gateway talks to Sarvam / Deepgram with websockets.asyncio (>= 13).
 # Already pulled in by uvicorn[standard]; pinned so a resolver change cannot drop it.
 websockets==17.4
+# Gemini voice / Ask mic (09-Dec-2026): plain HTTPS + SSE. Already pulled in by anthropic; pinned so it stays.
+httpx==0.29.0

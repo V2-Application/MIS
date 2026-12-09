@@ -21,11 +21,38 @@ const authApi = axios.create({ baseURL: '/api/auth', withCredentials: true, time
 // successful call, so two parallel calls race — the second sees a revoked token
 // and returns 401, silently logging the user out. Coalesce all concurrent
 // callers onto one in-flight promise.
+// /refresh gets 30 s, not the 10 s of the other auth calls: when the server's
+// Snowflake connections have gone idle it has to log in again first, which was
+// measured at 5-30 s (09-Dec-2026). Giving up at 10 s sent a page reload to
+// /login although the session was perfectly valid.
+const REFRESH_TIMEOUT_MS = 30000;
 let inFlightRefresh = null;
 function refreshOnce() {
   if (inFlightRefresh) return inFlightRefresh;
-  inFlightRefresh = authApi.post('/refresh').finally(() => { inFlightRefresh = null; });
+  inFlightRefresh = authApi.post('/refresh', {}, { timeout: REFRESH_TIMEOUT_MS })
+    .finally(() => { inFlightRefresh = null; });
   return inFlightRefresh;
+}
+
+// Only a 401 from /refresh means "no session" (no cookie, revoked, expired).
+// A timeout, a network error or a 5xx says nothing about the session.
+function isNoSession(err) {
+  return err?.response?.status === 401;
+}
+
+// Cold-load restore: retry while the server is slow or unreachable, so a slow
+// Snowflake login shows "Connecting…" for a few more seconds instead of the
+// login page. A 401 ends it at once.
+const RESTORE_ATTEMPTS = 4;
+async function restoreSession() {
+  for (let i = 1; ; i++) {
+    try {
+      return await refreshOnce();
+    } catch (err) {
+      if (isNoSession(err) || i >= RESTORE_ATTEMPTS) throw err;
+      await new Promise(r => setTimeout(r, 3000));
+    }
+  }
 }
 
 // Returns milliseconds until JWT expires (negative if already expired)
@@ -147,14 +174,14 @@ export function AuthProvider({ children }) {
       // already cleared `loading`; clear it again rather than tearing that
       // session down, and never fall through to /login on a live session.
       if (sessionRef.current) { setLoading(false); return; }
-      console.warn('[auth] session restore did not settle in 15s — falling through to /login');
+      console.warn('[auth] session restore did not settle in 150s — falling through to /login');
       setToken(null);
       setUser(null);
       setApiToken(null);
       setLoading(false);
-    }, 15000);
+    }, 150000);   // above RESTORE_ATTEMPTS x (REFRESH_TIMEOUT_MS + 3 s)
 
-    refreshOnce()
+    restoreSession()
       .then(res => applySession(res.data))
       .catch(() => {
         // A 401 HERE DOES NOT ALWAYS MEAN "NO SESSION". The server rotates the

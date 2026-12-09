@@ -105,6 +105,55 @@ export function createBrowserEars({ lang, onInterim, onFinal, onBlocked, onBroke
   };
 }
 
+/** What the call said lately, so the phone's recogniser can tell its own voice from the caller's. */
+function createEcho() {
+  let said = [];             // [{w: skeleton, at}]
+  return {
+    remember(t) {
+      const now = Date.now();
+      said = said.filter((x) => now - x.at < 30000);
+      withInitials(wordsOf(t)).forEach((w) => said.push({ w: skel(w), at: now }));
+    },
+    /** How many of the heard words the call did not say itself (numbers and fillers left out). */
+    novel(text) {
+      const mine = new Set(said.map((x) => x.w));
+      const stems = new Set(said.filter((x) => x.w.length >= 4).map((x) => stem(x.w)));
+      const ws = wordsOf(text);
+      if (ws.some((w) => STOP.has(w))) return 9;   // "ruko" / "stop" alone is enough to stop the reading
+      return ws.filter((w) => {
+        const k = skel(w);
+        return !isNeutral(w) && !mine.has(k) && !(k.length >= 4 && stems.has(stem(k)));
+      }).length;
+    },
+  };
+}
+
+/** The phone listens but the server's voice (Gemini, 09-Dec-2026) still plays through the call's audio player:
+    the same face as createBrowserMouth for the ears' echo check and barge-in. getPlayer() - the player can be
+    made again on a reconnect. heard(text): the AI's caption, i.e. what is being spoken. */
+export function createServerMouth(getPlayer) {
+  const echo = createEcho();
+  let lastEnd = 0;
+  let was = false;
+  const tick = setInterval(() => {
+    const p = !!getPlayer()?.isPlaying();
+    if (was && !p) lastEnd = Date.now();
+    was = p;
+  }, 200);
+  return {
+    kind: 'server',
+    setGender() {},
+    say() {},
+    heard(text) { echo.remember(text); },
+    get busy() { return !!getPlayer()?.isPlaying(); },
+    get recent() { return this.busy || Date.now() - lastEnd < 1800; },
+    novel: (t) => echo.novel(t),
+    stop() { getPlayer()?.flush(); lastEnd = Date.now(); },
+    unlock() {},
+    destroy() { clearInterval(tick); },
+  };
+}
+
 /** onStart(), onIdle(): the queue started / emptied. */
 export function createBrowserMouth({ lang, onStart, onIdle }) {
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
@@ -113,7 +162,7 @@ export function createBrowserMouth({ lang, onStart, onIdle }) {
   let gen = 0;               // stop() starts a new one: callbacks of older pieces are ignored
   let gender = null;
   let lastEnd = 0;
-  let said = [];             // [{w: skeleton, at}] what the phone said lately (the echo check)
+  const echo = createEcho(); // what the phone said lately (the echo check)
   let quietSince = 0;        // the engine reported nothing playing while pieces were queued (watchdog)
 
   const pickVoice = () => {
@@ -140,13 +189,12 @@ export function createBrowserMouth({ lang, onStart, onIdle }) {
   }, 500);
 
   return {
+    kind: 'phone',
     setGender(g) { gender = g || null; },
     say(text) {
       const t = String(text || '').trim();
       if (!synth || !t) return;
-      const now = Date.now();
-      said = said.filter((x) => now - x.at < 30000);
-      withInitials(wordsOf(t)).forEach((w) => said.push({ w: skel(w), at: now }));
+      echo.remember(t);
       const u = new window.SpeechSynthesisUtterance(t);
       const v = pickVoice();
       if (v) u.voice = v;
@@ -174,16 +222,7 @@ export function createBrowserMouth({ lang, onStart, onIdle }) {
     /** Speaking now, or just stopped (the last words can still be in the room). */
     get recent() { return busy > 0 || Date.now() - lastEnd < 1800; },
     /** How many of the heard words the phone did not say itself (numbers and fillers left out). */
-    novel(text) {
-      const mine = new Set(said.map((x) => x.w));
-      const stems = new Set(said.filter((x) => x.w.length >= 4).map((x) => stem(x.w)));
-      const ws = wordsOf(text);
-      if (ws.some((w) => STOP.has(w))) return 9;   // "ruko" / "stop" alone is enough to stop the reading
-      return ws.filter((w) => {
-        const k = skel(w);
-        return !isNeutral(w) && !mine.has(k) && !(k.length >= 4 && stems.has(stem(k)));
-      }).length;
-    },
+    novel: (t) => echo.novel(t),
     stop() {
       gen += 1;
       held.splice(0);

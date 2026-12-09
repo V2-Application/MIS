@@ -51,7 +51,7 @@ desktop Ask panel. Started 07-Dec-2026, delivered in phases:
 | `VOICE_MODEL` | `claude-sonnet-5-5` | the model for spoken answers (text chat keeps `CC_CHAT_MODEL`) |
 | `VOICE_EFFORT` | `low` | `low`, `medium` or `high`: lower answers sooner |
 | `CC_ANTHROPIC_API_KEY` | | already used by the text Ask |
-| `VOICE_TTS_PROVIDER` | `sarvam` | `sarvam` or `elevenlabs` |
+| `VOICE_TTS_PROVIDER` | `sarvam` | `sarvam`, `gemini` or `elevenlabs` |
 | `VOICE_TTS_SPEAKER` | `shubh` | Sarvam bulbul:v3 voice when the caller has not picked one |
 | `VOICE_TTS_VOICES` | `shubh:m:Shubh,aditya:m:Aditya,rahul:m:Rahul,priya:f:Priya,ritu:f:Ritu,neha:f:Neha` | the voices offered on the call screen (`id:m\|f:Name`, up to 12; Sarvam has 37). Only these ids are accepted from the page. |
 | `VOICE_TTS_PACE` | `1.05` | Sarvam speaking speed (0.6-1.6) |
@@ -322,3 +322,32 @@ for `VOICE_CREDIT_RETRY_S` (default 900 s); after that Sarvam is tried again, so
 Protocol: `start` carries `browser_ok` (the page can hear and speak by itself) and, on a reconnect of a call
 already in this mode, `browser: true`. The server sends `fallback {why, ears, mouth, message}` (or `fallback` in
 `ready` when it already knew). The log has `stt_out_of_credit`, `browser_voice` and `refused why=credit`.
+
+## Gemini voice and Ask mic (09-Dec-2026)
+
+`GEMINI_API_KEY` in `ml-engine/.env` adds Google Gemini in two places; Claude still writes every answer.
+
+- **Voice Call voice** - `VOICE_TTS_PROVIDER=gemini` (`voice/tts_gemini.py`). Each sentence is one streamed request to
+  the Interactions API (`/v1beta/interactions`, `audio/l16` 24 kHz); up to `VOICE_GEMINI_PARALLEL` sentences are
+  fetched at once and played in order. Voices: `VOICE_GEMINI_VOICES` (default Kore, Aoede, Leda, Charon, Orus, Puck),
+  default `VOICE_GEMINI_SPEAKER`. A style note (`VOICE_GEMINI_STYLE`) asks for an Indian accent and Hindi read as
+  Hindi; if the service refuses it once (400), plain text is sent from then on.
+- **Sarvam out of credit with the Gemini voice**: only the *ears* move to the phone (`fallback` with `ears: true,
+  mouth: false`); the answers keep coming as the call's audio. The page's echo check uses the AI's captions
+  (`createServerMouth` in `browserVoice.js`). If Gemini then fails too, a second `fallback` with `mouth: true` moves the
+  voice to the phone. A Gemini error never sets Sarvam's credit flag.
+- **Live listening** in a call stays Sarvam's realtime stream (Gemini has no streaming speech-to-text), or the phone's
+  recogniser when Sarvam is out of credit.
+- **Ask mic** (`ask_stt.py` + `voice/gemini_stt.py`): `ASK_STT_PROVIDER` = `sarvam` (default) or `gemini` is tried
+  first, the other one is the fallback (also when Sarvam is out of credit); the phone's recogniser only when neither
+  works. Model `GEMINI_STT_MODEL` (default `gemini-3.5-flash-lite`). `logs/ask_stt.log` lines carry `engine=`.
+- **Measured live 09-Dec-2026** (this laptop): first audio of a new sentence ~2.6 s warm / ~3.9 s cold (flash and
+  flash-lite alike; Sarvam ~0.3 s). The stream often runs slower than speech (1-3 s holes), so each sentence plays
+  only when complete (`VOICE_GEMINI_BUFFER=sentence`, 3 fetched at once): no holes inside sentences. Short lines
+  (<=120 chars: fillers, hellos) are kept as audio and play at once the next time; the connection is warmed when a
+  call opens. Ask mic: ~3.6-4 s per question, Hinglish written correctly. A prompt that allowed an empty reply
+  for silence got NO answer 1 time in 3 - it now says `[no speech]`, and an empty answer is asked again once.
+- Prices (Dec-2026 list): flash-lite TTS about $0.0015 per 10 s of speech (doubles from 1-Jan-2027); a 10 s Ask
+  question to flash-lite is ~320 audio tokens.
+- Tests: `venv\Scripts\python -m unittest tests.test_gemini_voice` (mocked service) and the Gemini cases in
+  `tests.test_voice_gateway`.

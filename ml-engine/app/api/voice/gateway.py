@@ -246,7 +246,7 @@ class VoiceCall:
                 # Sarvam is known to be out of credit: the phone's own voice from the start, or no call.
                 if not self._browser_ok:
                     await self._refuse_credit()
-                self.ears_browser = self.mouth_browser = True
+                self._phone_ears()
             else:
                 try:
                     await self.stt.start(self.lang, self.on_stt)
@@ -255,7 +255,7 @@ class VoiceCall:
                         credit.mark_out(str(e))
                         if not self._browser_ok:
                             await self._refuse_credit()
-                        self.ears_browser = self.mouth_browser = True
+                        self._phone_ears()
                     else:
                         await self.send({"type": "error", "code": "stt_unavailable", "message": str(e), "fatal": True})
                         raise _Close(4503, "speech service unavailable")
@@ -531,9 +531,21 @@ class VoiceCall:
             if ev.fatal:
                 await self._end_from_server("stt-lost", 1011)
 
+    def _phone_ears(self) -> None:
+        """Sarvam is out of credit: the phone's recogniser hears the caller. The voice goes to the phone too only
+        when it is Sarvam's (VOICE_TTS_PROVIDER=gemini keeps speaking from the server, 09-Dec-2026)."""
+        self.ears_browser = True
+        if config.voice_on_sarvam():
+            self.mouth_browser = True
+
     def _fallback_msg(self) -> dict:
-        return {"why": "credit", "ears": self.ears_browser, "mouth": self.mouth_browser,
-                "message": "Sarvam voice credit is used up - this call uses your phone's own voice for now."}
+        if self.ears_browser and not self.mouth_browser:
+            msg = "Sarvam voice credit is used up - your phone listens for now; the answers still come in the call's voice."
+        elif self.mouth_browser and not config.voice_on_sarvam():
+            msg = "The call's voice is not available right now - your phone reads the answers for now."
+        else:
+            msg = "Sarvam voice credit is used up - this call uses your phone's own voice for now."
+        return {"why": "credit", "ears": self.ears_browser, "mouth": self.mouth_browser, "message": msg}
 
     async def _refuse_credit(self) -> None:
         """Sarvam out of credit and this page cannot hear by itself: no call, and say why."""
@@ -546,7 +558,7 @@ class VoiceCall:
         """Mid-call: Sarvam ran out of credit - the phone hears and speaks from now on."""
         if self.ears_browser:
             return
-        self.ears_browser = self.mouth_browser = True
+        self._phone_ears()
         metrics.event("browser_voice", call=self.id, at="mid-call")
         await self.send({"type": "fallback", **self._fallback_msg()})
         try:
@@ -684,6 +696,16 @@ class VoiceCall:
 
     async def _voice_lost(self, e: Exception) -> None:
         metrics.event("tts_error", call=self.id, why=str(e)[:120])
+        if not config.voice_on_sarvam():
+            # Gemini / ElevenLabs: their failure says nothing about the Sarvam account. A call already on the
+            # phone's ears moves the voice to the phone as well; otherwise the answers come as text.
+            if self.ears_browser and self._browser_ok and not self.mouth_browser:
+                self.mouth_browser = True
+                await self.send({"type": "fallback", **self._fallback_msg()})
+                return
+            await self.send({"type": "error", "code": "tts", "fatal": False,
+                             "message": "The voice is not available right now - answers are shown as text."})
+            return
         if (credit.looks_out(e) or credit.is_out()) and self._browser_ok:
             credit.mark_out(str(e))
             if not self.mouth_browser:

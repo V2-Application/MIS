@@ -27,7 +27,7 @@ import { toHinglish } from '../../lib/hinglish';
 import { createPlayer } from './audioPlayer';
 import { createTurnDetector } from './turnDetector';
 import { createNoiseGate } from './noiseGate';
-import { browserVoiceOk, createBrowserEars, createBrowserMouth } from './browserVoice';
+import { browserVoiceOk, createBrowserEars, createBrowserMouth, createServerMouth } from './browserVoice';
 
 const WORKLET_URL = '/voice/pcm-capture-worklet.js';
 const MAX_CAPTIONS = 8;
@@ -183,26 +183,38 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
   /* Sarvam out of credit (08-Dec-2026): the server says "fallback" - the phone hears and speaks from here on
      (browserVoice.js); the server still answers. The call's own microphone capture stops, so the phone's
      recogniser gets the mic (both at once fail on some phones). */
+  /* 09-Dec-2026: with the Gemini voice only the ears move to the phone (fb.mouth === false) - the answers keep
+     coming as audio from the server; a later "fallback" with mouth true moves the voice too. */
   const goBrowser = (x, fb) => {
-    if (x.browser || !browserVoiceOk()) return;
-    x.browser = true;
+    if (!browserVoiceOk()) return;
+    const phoneMouth = fb?.mouth !== false;
+    if (x.browser && (!phoneMouth || x.mouth?.kind === 'phone')) return;
     setWarning(String(fb?.message || "Sarvam voice credit is used up - this call uses your phone's own voice for now.").slice(0, 200));
     const l = opts.current.lang;
+    const tell = (m) => { if (x.ws?.readyState === WebSocket.OPEN) x.ws.send(JSON.stringify(m)); };
+    if (phoneMouth) {
+      x.player?.flush();
+      x.mouth?.destroy();
+      // Like a call (user, 08-Dec-2026): listening never stops while the answer is read. The phone's own voice
+      // comes back into the recogniser, so while it speaks (and just after) only words it did not say count.
+      x.mouth = createBrowserMouth({
+        lang: l,
+        onStart: () => { if (r.current !== x) return; go('speaking'); tell({ type: 'speaking', on: true }); },
+        onIdle: () => { if (r.current !== x) return; tell({ type: 'speaking', on: false }); if (stateRef.current === 'speaking') go('listening'); },
+      });
+      x.mouth.setGender(x.voices?.find((v) => v.id === x.voiceId)?.gender);
+      // iPhone: the phone's voice plays only after a tap has started speech once - ask for that one tap.
+      if (/iPhone|iPad|iPod/.test(navigator.userAgent)) setNeedsTap(true);
+    } else if (!x.mouth) {
+      x.mouth = createServerMouth(() => x.player);   // the server's voice, through the call's player
+    }
+    if (x.browser) return;   // the ears were already on the phone
+    x.browser = true;
     try { if (x.node) { x.node.port.onmessage = null; x.node.disconnect(); } } catch { /* fine */ }
     x.stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
     x.stream = null;
     x.vad = null;
-    x.player?.flush();
     userLevel.current = 0;
-    const tell = (m) => { if (x.ws?.readyState === WebSocket.OPEN) x.ws.send(JSON.stringify(m)); };
-    // Like a call (user, 08-Dec-2026): listening never stops while the answer is read. The phone's own voice
-    // comes back into the recogniser, so while it speaks (and just after) only words it did not say count.
-    x.mouth = createBrowserMouth({
-      lang: l,
-      onStart: () => { if (r.current !== x) return; go('speaking'); tell({ type: 'speaking', on: true }); },
-      onIdle: () => { if (r.current !== x) return; tell({ type: 'speaking', on: false }); if (stateRef.current === 'speaking') go('listening'); },
-    });
-    x.mouth.setGender(x.voices?.find((v) => v.id === x.voiceId)?.gender);
     const isCaller = (t) => !x.mouth.recent || x.mouth.novel(t) >= 2;
     const bargeIn = () => {
       // The caller talks over the answer: stop the phone's voice, drop the rest of that answer, listen.
@@ -233,8 +245,6 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
       onBlocked: () => { if (r.current === x) setNeedsTap(true); },
       onBroken: () => { if (r.current === x) end('service-credit'); },
     });
-    // iPhone: the phone's voice plays only after a tap has started speech once - ask for that one tap.
-    if (/iPhone|iPad|iPod/.test(navigator.userAgent)) setNeedsTap(true);
     if (!mutedRef.current) x.ears.listen();
   };
 
@@ -275,6 +285,7 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
         const who = m.who === 'ai' ? 'ai' : 'user';
         const text = hasDevanagari(raw) ? toHinglish(raw) : raw;
         caption(who, text, !!m.final);
+        if (who === 'ai') x.mouth?.heard?.(text);   // server voice + phone ears: its words are not the caller's
         if (m.final && text.trim() && !m.filler) {
           emit({ type: 'turn', who, text, ...(who === 'ai' ? { visuals: x.visuals || [] } : {}) });
           if (who === 'ai') x.visuals = [];
@@ -282,7 +293,7 @@ export function useVoiceCall({ maxMinutes = 15, lang = 'hi-IN', convId = null, o
         break;
       }
       case 'caption_clear': dropInterim(m.who === 'ai' ? 'ai' : 'user'); break;
-      case 'reply': caption('ai', String(m.text || ''), m.final !== false); break;
+      case 'reply': caption('ai', String(m.text || ''), m.final !== false); x.mouth?.heard?.(String(m.text || '')); break;
       case 'idle_warning': caption('ai', 'Are you still there?', true); break;
       case 'error':
         if (m.fatal) x.fatalMsg = String(m.message || '');

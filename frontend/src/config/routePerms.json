@@ -15,6 +15,9 @@
     "/sf-dump-scheduler": [
       "dump_sched:view"
     ],
+    "/report-snapshots": [
+      "report_snap:view"
+    ],
     "/sf-mis-variant-article": [
       "sfwg_mis_var_kpi:view"
     ],
