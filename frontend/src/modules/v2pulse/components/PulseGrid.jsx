@@ -50,8 +50,8 @@ export default function PulseGrid({
   );
 
   return (
-    <div className="v2p-grid relative overflow-auto border border-gray-200 dark:border-gray-700 rounded-lg"
-      style={maxHeight ? { maxHeight } : undefined}>
+    <div className={`v2p-grid relative overflow-auto border border-gray-200 dark:border-gray-700 rounded-lg ${maxHeight === 'fill' ? 'h-full' : ''}`}
+      style={maxHeight && maxHeight !== 'fill' ? { maxHeight } : undefined}>
       <table className="min-w-full text-xs border-collapse">
         <thead ref={headRef} className="sticky top-0 z-20">
           <tr>

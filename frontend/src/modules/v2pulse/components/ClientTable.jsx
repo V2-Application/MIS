@@ -125,7 +125,7 @@ export default function ClientTable({ res, measures, opts = {}, density = 'M', o
           </button>
         )}
       </div>
-      <div className="flex-1 min-h-0">
+      <div className="flex-1 min-h-0 overflow-hidden">
         <PulseGrid columns={columns} rows={rows} getCell={(r, c) => r[idx[c.key]]} frozen={1} density={density}
           sort={sort} onSort={onSort} totals={totals} totalsTop={!!opts.totalsTop}
           filtered={Object.fromEntries(Object.entries(fil).map(([k, f]) => [k, !!(f.values?.length || f.cond)]))}

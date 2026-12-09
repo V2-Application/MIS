@@ -21,7 +21,8 @@ import { fmtCompact, fmtDim, fmtNum, presetRange, RANGE_PRESETS } from '../utils
 
    Not ported in phase 1 (shown as a plain table instead): the hierarchical 'tree' table, drill-down
    and pivot bands. */
-const ROW_H = 40;            // px per layout row (V2Pulse grid unit)
+const ROW_H = 56;            // px per layout row - V2Pulse's own grid: 12 columns, gridAutoRows 56, gap 12, row dense
+const NARROW = 520;          // below this width V2Pulse stacks every tile full width (KPI 2 rows, others 5+)
 const PALETTE = ['rgb(var(--c-brand))', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6', '#f97316', '#64748b', '#ec4899'];
 
 function visualQuery(ds, v, filters) {
@@ -294,11 +295,11 @@ function VisualCard({ reportId, reportName, ds, v, filters, compact, density }) 
       saveBlob(r.data, `${reportName} - ${v.title || 'table'}.xlsx`.replace(/[\\/:*?"<>|]/g, '-'));
     } catch (e) { toast.error(errText(e, 'Export failed')); } finally { setExporting(false); }
   };
-  const style = { gridColumn: `${(v.x || 0) + 1} / span ${v.w || 12}`, gridRow: `${(v.y || 0) + 1} / span ${v.h || 4}` };
+  const style = { gridColumn: `span ${v.w || 12}`, gridRow: `span ${v.h || 4}` };   // placed in (y, x) order by the grid, as V2Pulse does
   const kpi = v.type === 'kpi';
   return (
     <div style={style}
-      className={`min-w-0 min-h-0 flex flex-col rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 ${kpi ? 'border-l-4 border-l-indigo-600 px-3 py-2' : 'p-3'}`}>
+      className={`min-w-0 min-h-0 overflow-hidden flex flex-col rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 ${kpi ? 'border-l-4 border-l-indigo-600 px-3 py-2' : 'p-3'}`}>
       <div className="flex items-center gap-2 mb-1 min-w-0">
         <p className={`truncate ${kpi ? 'text-[11px] text-gray-500' : 'text-sm font-semibold'}`} title={v.title}>{v.title}</p>
         {loading && <Loader2 size={12} className="animate-spin text-gray-400 shrink-0" />}
@@ -307,7 +308,7 @@ function VisualCard({ reportId, reportName, ds, v, filters, compact, density }) 
         {err ? <p className="text-xs text-rose-600">{err}</p>
           : !res ? <div className="h-full animate-pulse rounded bg-gray-100 dark:bg-gray-800" />
           : kpi ? <Kpi v={v} ds={ds} res={res} compact={compact} />
-          : v.type === 'table' ? <ClientTable res={res} measures={measures} opts={v} density={density} onExport={doExport} exporting={exporting} />
+          : v.type === 'table' ? <ClientTable res={res} measures={measures} opts={v} density={density} onExport={doExport} exporting={exporting} maxHeight="fill" />
           : v.type === 'matrix' ? <Matrix res={res} ds={ds} />
           : <Chart v={v} res={res} />}
       </div>
@@ -367,6 +368,17 @@ export default function DashboardPage() {
     return out;
   }, [rep, page, picks]);
 
+  const visuals = useMemo(() => [...(page?.visuals || [])].sort((a, b) => (a.y || 0) - (b.y || 0) || (a.x || 0) - (b.x || 0)), [page]);
+  // narrow container -> every tile full width (V2Pulse: ResizeObserver, width < 520)
+  const [gridEl, gridRef] = useState(null);
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    if (!gridEl) return undefined;
+    const ro = new ResizeObserver(([e]) => setNarrow(e.contentRect.width < NARROW));
+    ro.observe(gridEl);
+    return () => ro.disconnect();
+  }, [gridEl]);
+
   const toggleFav = async () => {
     try {
       if (fav) await v2p.removeFavorite('dashboard', id); else await v2p.addFavorite('dashboard', id, rep.name);
@@ -377,8 +389,6 @@ export default function DashboardPage() {
   if (err) return <div className="v2pulse-root p-4"><p className="text-sm text-rose-600">{err}</p><Link to="/v2pulse/reports" className="text-xs text-indigo-600 hover:underline">Back to the library</Link></div>;
   if (!rep) return <div className="v2pulse-root p-6 flex items-center gap-2 text-sm text-gray-500"><Loader2 size={14} className="animate-spin" /> Loading report…</div>;
 
-  const visuals = page?.visuals || [];
-  const rowsUsed = Math.max(4, ...visuals.map(v => (v.y || 0) + (v.h || 4)));
   return (
     <div className="v2pulse-root flex flex-col gap-3 min-h-0">
       <div className="flex flex-wrap items-start gap-3">
@@ -425,9 +435,9 @@ export default function DashboardPage() {
 
       {page && <SlicerChips reportId={id} ds={ds} slicers={page.slicers || []} picks={picks} setPick={setPick} />}
 
-      <div key={`${tab}-${nonce}`} className="grid gap-3" style={{ gridTemplateColumns: 'repeat(12, minmax(0, 1fr))', gridTemplateRows: `repeat(${rowsUsed}, ${ROW_H}px)` }}>
+      <div key={`${tab}-${nonce}`} ref={gridRef} className="grid gap-3" style={{ gridTemplateColumns: 'repeat(12, minmax(0, 1fr))', gridAutoRows: ROW_H, gridAutoFlow: 'row dense' }}>
         {visuals.map(v => (
-          <VisualCard key={v.id} reportId={id} reportName={rep.name} ds={ds} v={v} filters={filters} compact={compact} density={density} />
+          <VisualCard key={v.id} reportId={id} reportName={rep.name} ds={ds} v={narrow ? { ...v, w: 12, h: v.type === 'kpi' ? 2 : Math.max(5, v.h || 5) } : v} filters={filters} compact={compact} density={density} />
         ))}
       </div>
       {!visuals.length && <p className="text-xs text-gray-400">This page has no visuals.</p>}
