@@ -155,6 +155,11 @@ def _shape_item(i: dict) -> dict:
     else:
         tt, ref = resolve(i["url"], _known_dashboards(), _known_masters())
         title, target, desc, status = i["title"] or i["url"], {"type": tt, "ref": ref}, "", "live"
+    if target["type"] == "external" and target["ref"]:
+        from .links import mis_target
+        mt = mis_target(target["ref"])
+        if mt:                                   # a V2Pulse MIS explorer report: opens in this app (app/v2pulse/mis)
+            target = {"type": "mis", "ref": mt}
     if target["type"] == "external" and not target["ref"]:
         target = {"type": "missing", "ref": None}
     return {"id": i["id"], "folder_id": i["folder_id"], "kind": kind, "ref_code": i["ref_code"], "title": title,

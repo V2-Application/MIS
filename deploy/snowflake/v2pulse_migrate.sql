@@ -167,6 +167,17 @@ CREATE TABLE IF NOT EXISTS V2RETAIL.APP_PREFS.V2PULSE_IMPORT_LOG (
     APPLIED_BY     VARCHAR(200)
 );
 
+-- Phase 2 (V2Pulse MIS explorers, app/v2pulse/mis): each viewer's own saved presets, one row per explorer x login
+-- (V2Pulse kept them in V2RETAIL.PULSE.<config table>_VIEWS; this app only READS those). EXPLORER = the explorer's
+-- config table name, EMP_CODE = 'MIS:<login>', VIEWS = JSON text {views, default, owner_name}.
+CREATE TABLE IF NOT EXISTS V2RETAIL.APP_PREFS.V2PULSE_EXPLORER_VIEWS (
+    EXPLORER       VARCHAR(200)  NOT NULL,
+    EMP_CODE       VARCHAR(200)  NOT NULL,
+    VIEWS          VARCHAR       NOT NULL,
+    UPDATED_AT     TIMESTAMP_NTZ,
+    PRIMARY KEY (EXPLORER, EMP_CODE)
+);
+
 -- --------------------------------------------------------------------------------------------
 --  Permissions: v2pulse:view (menu, pages, APIs) and v2pulse:admin (catalogue admin).
 --  Added to the permission catalogue only - NO existing role is changed. Grant them to roles in

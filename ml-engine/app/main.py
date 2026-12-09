@@ -226,6 +226,8 @@ if _v2pulse.enabled():
     from .v2pulse import routes as _v2pulse_routes, jobs as _v2pulse_jobs  # noqa: E402
     app.include_router(_v2pulse_routes.router, prefix="/api/v2pulse", tags=["v2pulse"])
     app.on_event("startup")(_v2pulse_jobs.start)   # no-op unless V2PULSE_JOBS_ENABLED=true
+    from .v2pulse.mis import routes as _v2pulse_mis  # noqa: E402  (V2Pulse MIS explorers, phase 2)
+    _v2pulse_mis.include(app)
 
 
 # Security headers, CORS, rate limits, /health - LAST, so it is the outermost layer. A no-op

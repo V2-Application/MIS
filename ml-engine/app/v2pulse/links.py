@@ -62,3 +62,27 @@ def report_target(r: dict, dashboards: set, masters: set) -> tuple[str, str | No
     # table / file / portal: their data or file is served by V2Pulse; open the entry there.
     code = re.sub(r"[^A-Za-z0-9_.-]", "", str(r.get("code") or ""))
     return "external", (EXTERNAL_BASE + "/reports/view/" + code) if code else None
+
+
+# ── Phase 2: V2Pulse MIS explorers now run in this app (app/v2pulse/mis) ─────────────────────────────────
+_MISX = re.compile(r"/mis/(pln-explorer|alc-explorer)\?((?:[^#\s]*&)?rpt=([A-Za-z0-9_-]{1,80})[^#\s]*)", re.I)
+
+
+def mis_target(url: str | None) -> str | None:
+    """'/mis/pln-explorer?rpt=<code>[&div=..]' when the link is a V2Pulse MIS explorer report this app has, else None."""
+    m = _MISX.search(url or "")
+    if not m:
+        return None
+    try:
+        from .mis.routes import known_codes
+        codes = _known_cache.get("v") or _known_cache.setdefault("v", known_codes())
+    except Exception:  # noqa: BLE001 - explorers not loaded: the link keeps opening on V2Pulse
+        return None
+    page, code = m.group(1).lower(), m.group(3).lower()
+    if code not in codes.get(page, ()):
+        return None
+    keep = [p for p in m.group(2).split("&") if re.match(r"^(rpt|div|preset)=[A-Za-z0-9_.%-]{1,80}$", p, re.I)]
+    return f"/mis/{page}?" + "&".join(keep)
+
+
+_known_cache: dict = {}
