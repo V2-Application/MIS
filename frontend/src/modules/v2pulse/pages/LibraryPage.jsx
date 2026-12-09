@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { BarChart3, ChevronDown, ChevronRight, Clock, Database, ExternalLink, FileWarning, Folder, FolderOpen,
-         FolderPlus, Loader2, Pencil, Plus, Search, Star, Trash2, X } from 'lucide-react';
+         FolderPlus, Loader2, Network, Pencil, Plus, Search, Star, Trash2, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { v2p, errText } from '../services/v2pulseApi';
 
@@ -12,11 +12,12 @@ import { v2p, errText } from '../services/v2pulseApi';
    An entry opens where it lives: a rebuilt dynamic report or master opens inside this module,
    anything else (workbook pages, SAP-fed tables, MIS workspace pages) opens on V2Pulse in a new tab.
    Admins (v2pulse:admin) also get new / rename / delete folder and add / remove entry. */
-const KIND_ICON = { dashboard: BarChart3, master: Database, external: ExternalLink, missing: FileWarning };
+const KIND_ICON = { dashboard: BarChart3, master: Database, mis: Network, external: ExternalLink, missing: FileWarning };
 
 function targetHref(t) {
   if (t.type === 'dashboard') return `/v2pulse/dashboards/${t.ref}`;
   if (t.type === 'master') return `/v2pulse/masters/${t.ref}`;
+  if (t.type === 'mis') return `/v2pulse${t.ref}`;          // /mis/pln-explorer?rpt=..
   return null;
 }
 
