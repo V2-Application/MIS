@@ -5,6 +5,7 @@ Snowflake enforces no UNIQUE and no ON DELETE CASCADE, so - as in Node - uniquen
 each INSERT/UPDATE (WHERE NOT EXISTS + affected-row count) and children are deleted explicitly,
 in one transaction with their parent.
 """
+import logging
 import re
 from datetime import date, datetime, timezone
 from typing import Any
@@ -699,3 +700,66 @@ def revoke_session(rid: str, request: Request, user: dict = Depends(sessions_man
           resource=sid, ip=client_ip(request), status="success",
           details=f"Signed out {rec.get('username') or rec['user_id']} (session {sid_row})")
     return JsJSONResponse({"message": "Signed out"})
+
+
+_REVOKE_ALL_MAX = 2000
+
+
+@router.post("/sessions/revoke-all")
+def revoke_all_sessions(request: Request, body: Any = Body(None), user: dict = Depends(sessions_manage)):
+    """Sign out many sessions at once (09-Dec-2026): {"ids": [...]} = the rows the admin sees (the page's
+    All / App / Browser and search filter), or no ids = every live session. The caller's own session is
+    always kept. Each one is written to the audit log as SESSION_REVOKE, like a single sign-out, so the
+    refusal of its access token also survives a restart."""
+    ids = (body or {}).get("ids") if isinstance(body, dict) else None
+    if ids is not None:
+        if not isinstance(ids, list):
+            raise ApiError(400, '"ids" must be a list')
+        ids = sorted({i for i in (_js_int(x) for x in ids) if i is not None})
+        if not ids:
+            return JsJSONResponse({"message": "Nothing to sign out", "ended": 0})
+        if len(ids) > _REVOKE_ALL_MAX:
+            raise ApiError(400, f"At most {_REVOKE_ALL_MAX} sessions at once")
+    where, params = "", {}
+    if ids is not None:
+        where = " AND t.id IN (" + ", ".join(f"@i{n}" for n in range(len(ids))) + ")"
+        params = {f"i{n}": v for n, v in enumerate(ids)}
+    live = db.rows(f"""SELECT t.id, t.token_hash, t.user_id, u.username FROM {T['REFRESH']} t
+                         LEFT JOIN {T['USERS']} u ON u.id = t.user_id
+                        WHERE t.revoked_at IS NULL{where}""", params)
+    me_sid = user.get("sid")
+    todo = []
+    for r in live:
+        sid = sessiontrack.sid_of_hash(r.get("token_hash"))
+        if me_sid and sid == me_sid:
+            continue
+        todo.append((_js_int(r["id"]), sid, r.get("username") or r.get("user_id")))
+    if not todo:
+        return JsJSONResponse({"message": "Nothing to sign out", "ended": 0})
+
+    ip = client_ip(request)
+    for k in range(0, len(todo), 500):              # one UPDATE and one audit INSERT per 500 sessions
+        part = todo[k:k + 500]
+        db.exec_(f"UPDATE {T['REFRESH']} SET revoked_at = CURRENT_TIMESTAMP() "
+                 f"WHERE revoked_at IS NULL AND id IN ({', '.join(f'@i{n}' for n in range(len(part)))})",
+                 {f"i{n}": p[0] for n, p in enumerate(part)})
+        for _, sid, _ in part:
+            if sid:
+                sessiontrack.revoke(sid)
+        logged = [p for p in part if p[1]]
+        if logged:
+            sel = " UNION ALL ".join(
+                f"SELECT @uid, @uname, @action, @r{n}, @ip, 'success', @d{n}" for n in range(len(logged)))
+            ap = {"uid": user.get("id"), "uname": str(user.get("username") or "")[:50] or None,
+                  "action": sessiontrack.REVOKE_ACTION, "ip": str(ip)[:45] if ip else None}
+            for n, (rid, sid, who) in enumerate(logged):
+                ap[f"r{n}"] = sid
+                ap[f"d{n}"] = f"Signed out {who} (session {rid}) - sign out all"
+            try:
+                db.exec_(f"INSERT INTO {T['AUDIT']} (user_id, username, action, resource, ip_address, status, details) "
+                         f"{sel}", ap)
+            except Exception as e:  # noqa: BLE001 - the sessions are already ended; the log must not undo that
+                logging.getLogger(__name__).error("[sessions] audit of sign-out-all failed: %s", e)
+    users = len({p[2] for p in todo})
+    return JsJSONResponse({"message": f"Signed out {len(todo)} session{'s' if len(todo) != 1 else ''}",
+                           "ended": len(todo), "users": users})

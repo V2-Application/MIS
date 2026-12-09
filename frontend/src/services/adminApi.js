@@ -19,6 +19,7 @@ export const getUserPerms    = (id)      => api.get(`/admin/users/${id}/permissi
 // ── Sessions (who is signed in, where) ──────────────────────────────────────
 export const getSessions     = ()        => api.get('/admin/sessions');
 export const revokeSession   = (id)      => api.post(`/admin/sessions/${id}/revoke`);
+export const revokeAllSessions = (ids)   => api.post('/admin/sessions/revoke-all', { ids });
 
 // ── Roles ───────────────────────────────────────────────────────────────────
 export const getRoles        = ()        => api.get('/admin/roles');

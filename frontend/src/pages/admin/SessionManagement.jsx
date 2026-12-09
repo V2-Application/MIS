@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AppWindow, Globe, Loader2, MonitorSmartphone, RefreshCw, Search, Users as UsersIcon } from 'lucide-react';
+import { AppWindow, Globe, Loader2, LogOut, MonitorSmartphone, RefreshCw, Search, Users as UsersIcon } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { getSessions, revokeSession } from '../../services/adminApi';
+import { getSessions, revokeAllSessions, revokeSession } from '../../services/adminApi';
 import { useAuth } from '../../contexts/useAuth';
 
 /* ── Admin > Sessions (03-Dec-2026) ────────────────────────────────────────────────────────
@@ -104,6 +104,28 @@ export default function SessionManagement() {
     }
   };
 
+  /* Sign out all (09-Dec-2026): every session in the list as filtered now (All / App / Browser and
+     the search box), except your own. One request; each session goes to the audit log. */
+  const others = rows.filter((s) => !s.current);
+  const signOutAll = async () => {
+    const n = others.length;
+    const users = new Set(others.map((s) => s.user_id)).size;
+    const filtered = mode !== 'all' || q.trim();
+    // eslint-disable-next-line no-alert -- the app's own confirm idiom on admin pages
+    if (!window.confirm(`Sign out ${n} session${n === 1 ? '' : 's'} of ${users} user${users === 1 ? '' : 's'}`
+      + `${filtered ? ' (the ones shown by this filter)' : ''}? Your own session stays signed in. They will need to sign in again.`)) return;
+    setBusy('all');
+    try {
+      const r = await revokeAllSessions(others.map((s) => s.id));
+      toast.success(r.data?.message || 'Signed out');
+    } catch (e) {
+      toast.error(e?.response?.data?.error || 'Could not sign out those sessions');
+    } finally {
+      setBusy(null);
+      load();
+    }
+  };
+
   const st = data?.stats;
   const seg = (k, l) => (
     <button key={k} type="button" onClick={() => setMode(k)} aria-pressed={mode === k}
@@ -143,10 +165,20 @@ export default function SessionManagement() {
               <b>App</b> = V2 Ask installed as an app (its own window) · <b>Browser</b> = a normal browser tab
             </div>
           </div>
-          <button type="button" onClick={load} disabled={loading}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-content hover:bg-raised disabled:opacity-50">
-            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Refresh
-          </button>
+          <div className="flex items-center gap-2">
+            {canManage && (
+              <button type="button" onClick={signOutAll} disabled={!others.length || busy !== null || loading}
+                      title={others.length ? 'Sign out every session in this list except yours' : 'No other session in this list'}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-danger/40 px-3 py-1.5 text-xs font-medium text-danger hover:bg-danger/10 disabled:opacity-50">
+                {busy === 'all' ? <Loader2 size={13} className="animate-spin" /> : <LogOut size={13} />}
+                Sign out all{others.length ? ` (${others.length})` : ''}
+              </button>
+            )}
+            <button type="button" onClick={load} disabled={loading}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-content hover:bg-raised disabled:opacity-50">
+              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Refresh
+            </button>
+          </div>
         </div>
 
         <div className="shrink-0 flex flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
