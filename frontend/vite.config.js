@@ -77,6 +77,12 @@ const productionHeaders = () => ({
     server.middlewares.use((req, res, next) => {
       for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
       const path = (req.url || '').split('?')[0];
+      // V2Pulse module (09-Dec-2026): ONLY the V2Pulse explorer page (/v2pulse-mis/index.html, opened by
+      // /v2pulse/mis/*) may be framed, and only by this same site. Every other page keeps DENY / 'none'.
+      if (path === '/v2pulse-mis/index.html') {
+        res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+        res.setHeader('Content-Security-Policy', CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
+      }
       if (!path.startsWith('/api') && !path.startsWith('/health')) {
         res.setHeader('Cache-Control', path.startsWith('/assets/')
           ? 'public, max-age=31536000, immutable'
