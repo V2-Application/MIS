@@ -529,6 +529,59 @@ class BrowserVoice(Socket):
         self.assertEqual(BrokeStt.made, 0)   # Sarvam not even tried
         self.assertTrue(any(isinstance(m, dict) and m.get("type") == "speak" for m in got))
 
+    def _gemini_voice(self):
+        os.environ["VOICE_TTS_PROVIDER"] = "gemini"
+        os.environ.setdefault("GEMINI_API_KEY", "unit-test-only")
+        self.addCleanup(os.environ.__setitem__, "VOICE_TTS_PROVIDER", "sarvam")
+
+    def test_gemini_voice_stays_on_server_when_sarvam_out(self):
+        """09-Dec-2026: the voice is Gemini's, so only the ears move to the phone; answers still come as audio."""
+        self._gemini_voice()
+        credit.mark_out("test")
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            got = self.start(ws)
+            fb = got[0]["fallback"]
+            self.assertTrue(fb["ears"])
+            self.assertFalse(fb["mouth"])
+            self.assertIn("listens", fb["message"])
+            self.assertEqual([v["id"] for v in got[0]["voices"]][:2], ["kore", "aoede"])
+            got = self.ask(ws)
+            got += self.collect(ws, lambda m: m.get("type") == "state" and m.get("state") == "listening")
+        self.assertEqual(FakeLlm.questions, ["kal ki sale kitni thi"])
+        self.assertTrue(any(isinstance(m, bytes) for m in got))   # the server's voice
+        self.assertFalse(any(isinstance(m, dict) and m.get("type") == "speak" for m in got))
+
+    def test_gemini_mid_call_switch_keeps_voice(self):
+        self._gemini_voice()
+        BrokeStt.made = 0
+        gateway.make_stt = lambda: BrokeStt()
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self.start(ws)
+            ws.send_bytes(b"\1\0" * 640)
+            fb = self.collect(ws, lambda m: m.get("type") == "fallback")[-1]
+            self.assertTrue(fb["ears"])
+            self.assertFalse(fb["mouth"])
+            got = self.ask(ws)
+        self.assertFalse(any(isinstance(m, dict) and m.get("type") == "speak" for m in got))
+
+    def test_gemini_voice_lost_moves_voice_to_phone(self):
+        """Gemini fails while the phone listens: the phone reads the answers too, Sarvam's flag is not touched."""
+        self._gemini_voice()
+
+        class BrokenTts(FakeTts):
+            async def open(self, lang):
+                raise TtsError("Gemini voice is busy (rate limit) - try again in a moment.")
+        gateway.make_tts = lambda: BrokenTts()
+        credit.mark_out("test")
+        with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
+            self.start(ws)
+            got = self.ask(ws)
+            got += self.collect(ws, lambda m: m.get("type") == "state" and m.get("state") == "listening")
+        texts = [m for m in got if isinstance(m, dict)]
+        fb = [m for m in texts if m.get("type") == "fallback"]
+        self.assertTrue(fb and fb[-1]["mouth"])
+        self.assertIn("20 crore", " ".join(m["text"] for m in texts if m.get("type") == "speak"))
+
     def test_heard_ignored_with_sarvam_working(self):
         with self.client.websocket_connect(self.url(), headers=ORIGIN) as ws:
             self.start(ws)

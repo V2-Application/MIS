@@ -417,6 +417,12 @@ def validate_kind(body, mis_book_plan):
             return {"ok": False, "error": "Store must be a short store code like HA10"}
         return done({"dateRule": date_rule, "stores": stores})
 
+    if view_kind == "report_snapshot":
+        # Report Snapshots daily batch: every active report of one schedule group (default DAILY).
+        grp = trim(js_str(g("group") or "DAILY")).upper() or "DAILY"
+        if not re.match(r"^[A-Z_][A-Z0-9_]{0,39}\Z", grp):
+            return {"ok": False, "error": "Group must be a short name like DAILY"}
+        return done({"group": grp})
     if view_kind == "mis_cc_rebuild":
         return done({"waitMinutes": _clamp_int(g("waitMinutes"), 180, 0, 600), "force": truthy(g("force"))})
     if view_kind == "mis_month_stock_load":
@@ -637,7 +643,32 @@ def validate_kind(body, mis_book_plan):
     return {"ok": False, "error": f'Schedule kind "{view_kind}" is not run by the MIS app'}
 
 
+# NEXT_RUN / PREV_RUN cost ~10 slow cron steps per schedule, and the list holds 100+ schedules, so
+# GET /schedules and /day-status each spent ~3 s here on every page load. Both values only change
+# when the next fire passes, so a result is reused until then (capped at 5 min, for crons with no
+# next fire). The key is everything the two values depend on.
+_NEXT_CACHE: dict = {}
+
+
 def with_next_run(row):
+    key = (str(row.get("CRON_EXPR")), str(row.get("TIMEZONE") or DEFAULT_TZ), str(row.get("START_AT")),
+           str(row.get("END_AT")), truthy(row.get("RUN_ONCE")))
+    now = engine.now_ms()
+    hit = _NEXT_CACHE.get(key)
+    if hit and hit[0] > now:
+        return {**row, "NEXT_RUN": hit[1], "PREV_RUN": hit[2]}
+    res = _next_and_prev(row)
+    nxt_ms = engine.js_date_ms(res["NEXT_RUN"]) if res["NEXT_RUN"] else None
+    until = now + 300000
+    if nxt_ms is not None and nxt_ms == nxt_ms:  # not NaN
+        until = min(until, nxt_ms)
+    if len(_NEXT_CACHE) > 2000:
+        _NEXT_CACHE.clear()
+    _NEXT_CACHE[key] = (until, res["NEXT_RUN"], res["PREV_RUN"])
+    return res
+
+
+def _next_and_prev(row):
     nxt = None
     try:
         runs = engine.next_runs(row.get("CRON_EXPR"), row.get("TIMEZONE") or DEFAULT_TZ, 1,

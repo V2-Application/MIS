@@ -71,15 +71,22 @@ def tts_provider() -> str:
 
 
 # The voices a caller may pick on the call screen (Sarvam bulbul:v3 speakers; 37 exist, checked 08-Dec-2026).
+# With VOICE_TTS_PROVIDER=gemini the list is VOICE_GEMINI_VOICES (tts_gemini.DEFAULT_VOICES), default VOICE_GEMINI_SPEAKER.
 # VOICE_TTS_VOICES = "id:m|f:Name,...". The page sends an id; only ids on this list are used.
 _DEFAULT_VOICES = "shubh:m:Shubh,aditya:m:Aditya,rahul:m:Rahul,priya:f:Priya,ritu:f:Ritu,neha:f:Neha"
 
 
 def voices() -> list[dict]:
-    if tts_provider() != "sarvam":
+    p = tts_provider()
+    if p == "sarvam":
+        spec = os.getenv("VOICE_TTS_VOICES") or _DEFAULT_VOICES
+    elif p == "gemini":
+        from .tts_gemini import DEFAULT_VOICES
+        spec = os.getenv("VOICE_GEMINI_VOICES") or DEFAULT_VOICES
+    else:
         return []   # ElevenLabs: the one ELEVENLABS_VOICE_ID, no choice
     out, seen = [], set()
-    for item in (os.getenv("VOICE_TTS_VOICES") or _DEFAULT_VOICES).split(","):
+    for item in spec.split(","):
         parts = [p.strip() for p in item.split(":")]
         vid = parts[0].lower()
         if not vid.isalpha() or not 2 <= len(vid) <= 20 or vid in seen:
@@ -99,7 +106,8 @@ def pick_voice(wanted) -> dict | None:
     by_id = {v["id"]: v for v in vs}
     if isinstance(wanted, str) and wanted.lower() in by_id:
         return by_id[wanted.lower()]
-    return by_id.get((os.getenv("VOICE_TTS_SPEAKER") or "shubh").strip().lower(), vs[0])
+    default = os.getenv("VOICE_GEMINI_SPEAKER") if tts_provider() == "gemini" else os.getenv("VOICE_TTS_SPEAKER")
+    return by_id.get((default or "shubh").strip().lower(), vs[0])
 
 
 def tts_configured() -> bool:
@@ -108,7 +116,18 @@ def tts_configured() -> bool:
         return bool(os.getenv("SARVAM_API_KEY"))
     if p == "elevenlabs":
         return bool(os.getenv("ELEVENLABS_API_KEY") and os.getenv("ELEVENLABS_VOICE_ID"))
+    if p == "gemini":
+        return bool(gemini_key())
     return False
+
+
+def gemini_key() -> str:
+    return (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+
+
+def voice_on_sarvam() -> bool:
+    """The call's voice uses the Sarvam account (so Sarvam running out of credit silences it too)."""
+    return tts_provider() == "sarvam"
 
 
 def llm_configured() -> bool:

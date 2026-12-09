@@ -564,6 +564,25 @@ def day_status(request: Request, user: dict = Depends(require_auth)):
     return _guard(_day_status)(user, request.query_params.get("days"), request.query_params.get("owner"))
 
 
+# "Does this cron fire on this calendar day" never changes, and each check is a slow cron step, so
+# 100+ schedules x 7 days were re-worked on every page load. Cached by (cron, timezone, day).
+_DUE_CACHE: dict = {}
+
+
+def _due_on(cron_expr, tz, lo, hi):
+    key = (str(cron_expr), str(tz), lo, hi)
+    if key not in _DUE_CACHE:
+        try:
+            it = engine.parse_expression(cron_expr, tz, lo - 1000, None)
+            due = engine.js_date_ms(it.next()) < hi
+        except Exception:  # noqa: BLE001
+            due = False
+        if len(_DUE_CACHE) > 20000:
+            _DUE_CACHE.clear()
+        _DUE_CACHE[key] = due
+    return _DUE_CACHE[key]
+
+
 def _day_status(user, days_q, owner_q):
     from datetime import timedelta
     from zoneinfo import ZoneInfo
@@ -605,11 +624,7 @@ def _day_status(user, days_q, owner_q):
             lo, hi = bounds[d]
             due = False
             if r.get("ENABLED") and not truthy(r.get("RUN_ONCE")) and (made is None or made <= d):
-                try:
-                    it = engine.parse_expression(r.get("CRON_EXPR"), r.get("TIMEZONE") or DEFAULT_TZ, lo - 1000, None)
-                    due = engine.js_date_ms(it.next()) < hi
-                except Exception:  # noqa: BLE001
-                    due = False
+                due = _due_on(r.get("CRON_EXPR"), r.get("TIMEZONE") or DEFAULT_TZ, lo, hi)
             run = last.get((sid, d))
             if due or run:
                 per[d.isoformat()] = {"due": due, **(run or {})}

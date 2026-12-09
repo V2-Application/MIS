@@ -1,0 +1,163 @@
+# Report Snapshots
+
+Sidebar: **Report Snapshots** (`/report-snapshots`), just under Dump Scheduler. Admin only to start
+(`report_snap:*`, granted to ADMIN and SUPER_ADMIN on 09-Dec-2026); widen it in Admin → Role Management.
+
+| Term | What it is | Where |
+|---|---|---|
+| Dynamic report | what already exists: a Report Builder view or a master | `V2RETAIL.SILVER.VW_MIS_* / VW_INV_* / VW_DT_* / VW_VAR_PO_* / VW_PO_PEND_* / VW_ALC_*`, `AKS_SILVER.SLV_MIS_STORE_MASTER`, `SILVER.VW_PRODUCT_MASTER` |
+| Static report | a **table** holding a daily frozen copy of it | `V2RETAIL.REPORTING.T_<NAME>` |
+
+The page copies what the Report Builders and masters already keep. It never writes or changes their SQL:
+each builder creates, updates and drops its own views (09-Dec-2026, owner).
+
+## How to add reports
+
+1. Open **Report Snapshots → Add reports**. The list is read live from Snowflake, grouped as in the sidebar:
+   MIS Reports, Inventory, Day Wise Trend, PO Variant, PO Pending, Allocation, and Masters (Store Master,
+   Product Master). A report saved in a builder appears here straight away.
+   * Reports already added are greyed out.
+   * **heavy** marks sources that re-read the day-wise sale / stock facts (or every article): each daily copy
+     of one of these costs warehouse time (AKS_RM credits).
+   * TNA reports are not listed: they have no Snowflake view (each run is calculated live).
+2. Tick one or more reports, or **all** for a group.
+3. Choose the **Load mode** for them:
+   * **Daily snapshot**: one copy per day, kept **Keep days** days (0 = keep all). Running again the same day
+     replaces that day's copy.
+   * **Full refresh**: the table holds only the latest copy.
+4. Leave **switch on now** clear to add them paused, or tick it so they run in the daily batch.
+5. Click **Add**. Each gets the table `REPORTING.T_<NAME>`, created by its first run from the source's columns
+   plus `SNAPSHOT_DATE` and `LOAD_TS`. Use **Run** (▶) on a row, and **Preview** (👁) to compare live and copy.
+
+In **Edit** you can change the load mode, retention, **Schedule group**, **Run order** and **Depends on**:
+the daily batch runs every active report of group `DAILY`, lowest run order first, up to 2 at a time, and a
+report whose parent failed is **skipped**. **Incremental** (replace the rows of given key columns) is
+available there too.
+
+**When a builder report changes or goes away**
+* Its columns changed (someone edited the report in its builder): that day's copy stops at VALIDATE with the
+  differences listed, and the table is not touched. If the change is wanted, click **Start a new table** in
+  Edit (twice, to confirm): the table is renamed to `T_<NAME>_OLD_<yyyymmdd_hhmmss>`, keeping every snapshot,
+  and the next run creates a fresh table. Nothing is dropped.
+* It was deleted in its builder: the copy fails with "The source ... no longer exists". Switch the report off,
+  or point it at the new view in Edit.
+
+**Custom SQL (advanced).** For a report no builder has, **Add reports → Custom SQL** opens the old form: paste
+one `SELECT` (or `CREATE VIEW ... AS SELECT ...`), click **Validate SQL** (compiled with `LIMIT 0`, no rows
+read), and save. The page keeps that view as `REPORTING.V_<NAME>`, recreates it every run, and keeps every
+version of the SQL (compare and roll back in Edit).
+
+## The daily run
+
+The batch is a Dump Scheduler kind. Create it once in **Dump Scheduler → New**:
+
+* Report: **Report Snapshots - daily batch (no files)** (card "Loaders & checks")
+* Cron: `0 6 * * *`, timezone `Asia/Kolkata`. Optionally set a config `group` (default `DAILY`).
+
+The Dump Scheduler takes care of the following:
+
+* Cron firing on the server only (`DUMP_SCHEDULER_ENABLED=1`).
+* Server pinning (`RUN_HOST`).
+* Run now and Stop.
+* Run history.
+* The failure mail. If any report fails or is skipped, the run is marked FAILED and the mail carries the batch
+  summary: which report, which step, and why.
+
+**Per report, in run order:**
+
+1. **VIEW_RECREATE** (managed only): `CREATE OR REPLACE VIEW ... COPY GRANTS`. This is atomic, so the view is
+   never missing.
+2. **VALIDATE**: checks the view's columns against the table.
+   * If the table is missing, it is created.
+   * If the columns differ (**schema drift**), the report **fails** and the table is **not** changed. Alter or
+     re-create the table deliberately, then run again.
+3. **LOAD**: `BEGIN`, delete what this run replaces, `INSERT INTO t (explicit columns) SELECT ...`, `COMMIT`.
+   Any error rolls the load back.
+4. **PURGE**: deletes snapshots older than the retention days.
+
+Every step writes a row to the run log, with its Snowflake query id. One failure does not stop the others.
+Only one batch runs at a time across all servers: a lock row with a heartbeat, taken over after 20 minutes of
+silence.
+
+## Objects (all in existing schemas)
+
+* **Tables, in `V2RETAIL.APP_OPS`**:
+  * `REPORT_SNAPSHOT_CONFIG`
+  * `REPORT_VIEW_DDL_HISTORY`
+  * `REPORT_SNAPSHOT_RUN_LOG`
+  * `REPORT_SNAPSHOT_BATCH`
+  * `REPORT_SNAPSHOT_LOCK`
+  * `REPORT_SNAPSHOT_AUDIT`
+  * DDL: `deploy/snowflake/report_snapshots.sql`. It is idempotent, and the app also runs it on first use.
+* **Managed views and static tables**: `V2RETAIL.REPORTING` only. The page refuses to write anywhere else.
+* **Warehouse**: `AKS_WH_L`, the app's compute warehouse. Override it with `REPORT_SNAP_WAREHOUSE`.
+
+| `ml-engine\.env` (optional) | Default | Meaning |
+|---|---|---|
+| `REPORT_SNAP_WAREHOUSE` | AKS_WH_L | warehouse for recreate and load |
+| `REPORT_SNAP_CONCURRENCY` | 2 | reports run at the same time (1-8) |
+| `REPORT_SNAP_STMT_TIMEOUT_S` | 3600 | statement limit per load |
+| `REPORT_SNAP_STALE_MIN` | 20 | minutes before a silent batch's lock is taken over |
+| `REPORT_SNAP_WRITE_SCHEMAS` | V2RETAIL.REPORTING | where views and tables may be created |
+| `REPORT_SNAP_DATABASES` | V2RETAIL | databases a view may be read from |
+
+## Security
+
+* **Server-side permission checks** on every endpoint:
+  * `view`: the page and history
+  * `export`: Excel
+  * `manage`: new report, Validate
+  * `edit`: edit, activate, roll back
+  * `delete`: remove
+  * `run`: Run Now, Stop
+* **View SQL must be one `SELECT`/`WITH` query.** These are refused outside strings and comments: `DROP`,
+  `DELETE`, `UPDATE`, `INSERT`, `MERGE`, `TRUNCATE`, `GRANT`, `REVOKE`, `ALTER`, `CREATE`, `CALL`, `EXECUTE`,
+  `UNDROP`, `COMMIT`, `ROLLBACK`, `PUT`, `REMOVE` and `SYSTEM$`. The check runs on save and again on every run,
+  and the server compiles the SQL before storing it.
+* **Object names** are checked against a strict pattern (no quotes, dots or spaces). All values are bind
+  parameters.
+* **Audit**: every create, edit, activate, delete, rollback, run and stop is written to
+  `REPORT_SNAPSHOT_AUDIT`, with old and new values.
+* **Remaining risk**: the app logs in to Snowflake as ACCOUNTADMIN, so a permitted SELECT can read any table in
+  the account. Keep `report_snap:manage` and `report_snap:edit` with trusted roles.
+
+## Deploy (Windows PowerShell)
+
+```powershell
+# 1. Tables. Optional: the app creates them on first use. Already applied on 09-Dec-2026.
+#    Run deploy\snowflake\report_snapshots.sql in Snowsight with the app's role.
+
+# 2. Permissions. Already applied on 09-Dec-2026. Idempotent; a dry run without --apply.
+cd E:\AKASH\MIS_APPLICATION\ml-engine
+.\venv\Scripts\python -m scripts.rbac_page_actions --apply
+
+# 3. Example reports. Already applied on 09-Dec-2026. Idempotent.
+.\venv\Scripts\python -m scripts.report_snapshot_seed --apply
+
+# 4. Tests
+.\venv\Scripts\python -m unittest tests.test_report_snapshot -v
+
+# 5. Production: push main (the runner deploys and restarts). Then create the 06:00 schedule in Dump Scheduler.
+```
+
+## Test checklist
+
+| # | Case | Expected | 09-Dec-2026 |
+|---|---|---|---|
+| 1 | Run a report the first time | table created; LOAD inserted N rows with a query id | pass (632 rows) |
+| 2 | Run it again the same day | LOAD deleted N and inserted N; the row count is unchanged | pass |
+| 3 | SQL that does not compile | Save refused; a stored bad SQL fails at VIEW_RECREATE with Snowflake's message | pass |
+| 4 | Schema drift (view gains a column) | FAILED at VALIDATE: "column C is in the view but not in the table"; table unchanged | pass |
+| 5 | Report depending on a failed report | SKIPPED: "depends on 'X', which failed"; others continue; batch PARTIAL | pass |
+| 6 | Second batch while one runs | refused with 409 (this server, or another via the lock row) | pass |
+| 7 | Non-admin calls list / run / validate | 403 "Insufficient permissions" with the permission name; no token gives 401 | pass |
+| 8 | DROP / DELETE / UPDATE / SYSTEM$ in the SQL, or a second statement | refused with 400 | pass |
+| 9 | Target outside REPORTING | refused with 400 | pass |
+| 10 | INCREMENTAL / FULL_REFRESH / PURGE | keys replaced / whole table replaced / old snapshots deleted | pass |
+| 11 | Daily batch through the Dump Scheduler job | a failure fails the job with the summary, which sends the failure mail | pass (job level) |
+| 12 | Preview, history filters, Excel export, versions | top 100 dynamic vs static; .xlsx downloads | pass (API) |
+| 13 | Add reports picker | all 99 builder reports and both masters listed; each maps to a view that exists | pass |
+| 14 | Add a source that another report already copies | refused: "... is already copied by report X" | pass |
+| 15 | A table as the source (Store Master) | copied as is, 632 rows; no extra view created | pass |
+| 16 | Source columns changed, then Start a new table | run fails with the difference; old table renamed `_OLD_<ts>`; next run succeeds | pass |
+| 17 | Source deleted | FAILED: "The source ... no longer exists" | pass |

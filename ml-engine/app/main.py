@@ -215,6 +215,9 @@ app.include_router(_api_admin.router, prefix="/api/admin", tags=["api"])
 # Dump Scheduler (stage 5). Its crons start only when this process is the front door (below).
 from .api import dump_scheduler as _api_dump_sched  # noqa: E402
 app.include_router(_api_dump_sched.router, prefix="/api/dump-scheduler", tags=["api"])
+# Report Snapshots (09-Dec-2026): registered views copied daily into static tables (docs/REPORT_SNAPSHOTS.md).
+from .api import report_snapshots as _api_report_snaps  # noqa: E402
+app.include_router(_api_report_snaps.router, prefix="/api/report-snapshots", tags=["api"])
 # MIS Store Master (/sf-mis-store-master): the 'mis-store-master' slug of routes/akash/masterData.js
 # plus the shared /last-load. The other /api/aks-upload slugs are AKASH pages and stay in Node.
 from .api import store_master as _api_store_master  # noqa: E402

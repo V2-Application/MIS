@@ -51,6 +51,7 @@ MIS_VIEW_KINDS = (
     "mis_day_load", "mis_health_check", "mis_var_po_load", "mis_month_stock_load", "mis_cc_rebuild",
     "bin_wise", "day_trend", "tna", "var_po_pend", "var_po_report", "scm_report",
     "alloc_gap", "stmj_gap", "alloc_gen_clr",
+    "report_snapshot",
 )
 _MIS_SET = set(MIS_VIEW_KINDS)
 
@@ -938,8 +939,10 @@ def next_runs(cron_expr, tz=None, n: int = 5, start_at=None, end_at=None) -> lis
 
 def prev_run(cron_expr, tz=None, start_at=None, max_steps: int = 2000):
     """The most recent fire time at or before now (ISO, UTC), or None - the slot a schedule should
-    already have run for. The cron iterator only walks forward, so walk from a week back and keep
-    the last fire <= now; a very frequent cron (that would take > max_steps) retries from 2 h back.
+    already have run for. The cron iterator only walks forward, so walk from a little way back and
+    keep the last fire <= now. Each it.next() is slow (pure-Python cron), so the window starts small
+    and only widens when it holds no fire: 2 h (frequent crons), 26 h (daily: ~2 steps instead of
+    ~9 from a week back), 8 days (weekly). The latest fire in a window is the latest fire overall.
     Fires before start_at are not slots."""
     tz = DEFAULT_TZ if tz is None else tz
     now = now_ms()
@@ -948,19 +951,19 @@ def prev_run(cron_expr, tz=None, start_at=None, max_steps: int = 2000):
         s = js_date_ms(start_at)
         if not _isnan(s):
             floor = s
-    for back in (8 * 86400000, 2 * 3600000):
+    for back in (2 * 3600000, 26 * 3600000, 8 * 86400000):
         it = parse_expression(cron_expr, tz, now - back, None)
         last = None
         for _ in range(max_steps):
             try:
                 t = it.next()
             except Exception:  # noqa: BLE001
-                return last
+                break
             if js_date_ms(t) > now:
-                if last is not None and floor is not None and js_date_ms(last) < floor:
-                    return None
-                return last
+                break
             last = t
+        if last is not None:
+            return None if floor is not None and js_date_ms(last) < floor else last
     return None
 
 # ══ node-cron 3.0.3: validate() and the firing matcher ════════════════════════════════════════
@@ -1554,6 +1557,8 @@ def _dispatch(view_kind, config):
         return dm.start_month_stock_load(_defined({"monthsBack": _cfg(config, "monthsBack")}))
     if view_kind == "mis_cc_rebuild":
         return dm.start_cc_rebuild(_defined({"waitMinutes": _cfg(config, "waitMinutes"), "force": _cfg(config, "force")}))
+    if view_kind == "report_snapshot":
+        return dm.start_report_snapshot(_defined({"group": _cfg(config, "group")}))
     if view_kind == "mis_var_po_load":
         return dm.start_var_po_load(_defined({"months": nn(_cfg(config, "monthsBack"), _cfg(config, "months"))}))
     if view_kind in ("mis_report", "inv_report"):

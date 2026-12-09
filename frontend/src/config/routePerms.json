@@ -7,13 +7,16 @@
     "signed-in user can reach it by typing the URL even when the menu hides it.",
     "inlineGated: permissions a page checks in its own code instead."
   ],
-  "generatedAt": "2026-12-03",
+  "generatedAt": "2026-12-09",
   "routes": {
     "/": [
       "home:view"
     ],
     "/sf-dump-scheduler": [
       "dump_sched:view"
+    ],
+    "/report-snapshots": [
+      "report_snap:view"
     ],
     "/sf-mis-variant-article": [
       "sfwg_mis_var_kpi:view"

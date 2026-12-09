@@ -32,6 +32,8 @@ Python 3.12 (ml-engine), Node 22 (frontend build only).
   Allocation, Masters & Admin (MIS Store Master, Product Master, Dependencies, Monitor).
 * **Dump Scheduler** — only the MIS kinds (see below).
 * **Admin** — User / Role Management.
+* **Report Snapshots** — registered views copied once a day into static tables in `V2RETAIL.REPORTING`,
+  view SQL versioned, every run logged (`docs/REPORT_SNAPSHOTS.md`). Daily run = Dump Scheduler kind `report_snapshot`.
 
 ## Shared with Sale Plan
 

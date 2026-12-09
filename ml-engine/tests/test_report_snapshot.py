@@ -1,0 +1,146 @@
+"""Report Snapshots: the SQL guard, identifier whitelist, drift check and run order (no Snowflake needed).
+
+The end-to-end scenarios (success, re-run same day, failed SQL, schema drift, dependency skip, overlap,
+permission denied) run against Snowflake; see docs/REPORT_SNAPSHOTS.md "Test checklist".
+"""
+import unittest
+
+from app.report_snapshot import SnapError
+from app.report_snapshot import engine as E
+from app.report_snapshot import sqlguard as G
+
+
+class ViewBodyGuard(unittest.TestCase):
+    def ok(self, sql):
+        return G.view_body(sql)
+
+    def bad(self, sql, needle):
+        with self.assertRaises(SnapError) as cm:
+            G.view_body(sql)
+        self.assertEqual(cm.exception.status, 400)
+        self.assertIn(needle.lower(), cm.exception.message.lower())
+
+    def test_plain_select_and_with(self):
+        self.assertEqual(self.ok("SELECT 1 AS A"), "SELECT 1 AS A")
+        self.assertTrue(self.ok("WITH x AS (SELECT 1 a) SELECT * FROM x").startswith("WITH"))
+
+    def test_pasted_create_view_is_reduced_to_its_query(self):
+        body = self.ok("-- header\nCREATE OR REPLACE SECURE VIEW DB.S.V (A) COMMENT='x' AS\nSELECT 1 AS A;\n")
+        self.assertEqual(body, "SELECT 1 AS A")
+
+    def test_trailing_semicolons_and_comments(self):
+        self.assertEqual(self.ok("SELECT 1 ;; -- done"), "SELECT 1")
+
+    def test_words_inside_strings_identifiers_and_comments_are_fine(self):
+        self.ok("SELECT 'drop table x; delete' AS note, \"UPDATE\" FROM t /* delete */ -- grant\n")
+
+    def test_column_names_containing_keywords_are_fine(self):
+        self.ok("SELECT UPDATED_AT, DELETED_FLAG, CREATED_BY FROM t")
+
+    def test_second_statement_refused(self):
+        self.bad("SELECT 1; DROP TABLE x", "only one statement")
+        self.bad("SELECT 'a'';' ; DELETE FROM x", "only one statement")
+
+    def test_dml_ddl_grant_refused(self):
+        for kw, sql in [("DELETE", "DELETE FROM x"), ("UPDATE", "WITH a AS (SELECT 1) UPDATE x SET y = 1"),
+                        ("DROP", "SELECT * FROM (SELECT 1) WHERE 1 = 1 AND DROP"),
+                        ("GRANT", "SELECT 1 UNION ALL SELECT 2 GRANT"), ("ALTER", "SELECT ALTER")]:
+            with self.assertRaises(SnapError):
+                G.view_body(sql)
+
+    def test_create_inside_body_refused(self):
+        self.bad("CREATE VIEW v AS SELECT 1 UNION SELECT (CREATE)", "create")
+
+    def test_system_functions_refused(self):
+        self.bad("SELECT SYSTEM$WHITELIST()", "system$")
+
+    def test_empty_refused(self):
+        self.bad("   ", "empty")
+
+    def test_hash_ignores_whitespace(self):
+        self.assertEqual(G.ddl_hash("SELECT  1\n FROM t"), G.ddl_hash("SELECT 1 FROM t"))
+        self.assertNotEqual(G.ddl_hash("SELECT 1"), G.ddl_hash("SELECT 2"))
+
+
+class Identifiers(unittest.TestCase):
+    def test_valid(self):
+        self.assertEqual(G.ident("t_daily_sale"), "T_DAILY_SALE")
+        self.assertEqual(G.fqn("v2retail", "reporting", "t_x"), "V2RETAIL.REPORTING.T_X")
+
+    def test_injection_refused(self):
+        for v in ["T; DROP TABLE X", "T X", "1ABC", "T\"X", "T.X", "", "T--"]:
+            with self.assertRaises(SnapError):
+                G.ident(v)
+
+    def test_database_whitelist(self):
+        self.assertEqual(G.database("v2retail"), "V2RETAIL")
+        with self.assertRaises(SnapError):
+            G.database("SNOWFLAKE")
+
+    def test_writes_only_in_reporting(self):
+        G.writable("V2RETAIL", "REPORTING", "x")
+        with self.assertRaises(SnapError):
+            G.writable("V2RETAIL", "SILVER", "x")
+
+    def test_column_quoting(self):
+        self.assertEqual(G.col('A"B'), '"A""B"')
+
+    def test_key_list(self):
+        self.assertEqual(G.key_list("st_cd, maj_cat"), ["ST_CD", "MAJ_CAT"])
+
+
+class Drift(unittest.TestCase):
+    V = [{"name": "A", "family": "NUMBER"}, {"name": "B", "family": "TEXT"}]
+    AUDIT = [{"name": "SNAPSHOT_DATE", "family": "DATE"}, {"name": "LOAD_TS", "family": "TIMESTAMP"}]
+
+    def test_same(self):
+        self.assertEqual(E.drift(self.V, self.V + self.AUDIT, "SNAPSHOT_DATE"), [])
+
+    def test_new_view_column(self):
+        d = E.drift(self.V + [{"name": "C", "family": "DATE"}], self.V + self.AUDIT, "SNAPSHOT_DATE")
+        self.assertEqual(d, ["column C is in the view but not in the table"])
+
+    def test_dropped_view_column(self):
+        d = E.drift(self.V[:1], self.V + self.AUDIT, "SNAPSHOT_DATE")
+        self.assertEqual(d, ["column B is in the table but no longer in the view"])
+
+    def test_type_family_change(self):
+        d = E.drift([{"name": "A", "family": "TEXT"}, self.V[1]], self.V + self.AUDIT, "SNAPSHOT_DATE")
+        self.assertEqual(d, ["column A is TEXT in the view but NUMBER in the table"])
+
+
+class Order(unittest.TestCase):
+    def test_run_order_then_id(self):
+        reps = [{"REPORT_ID": 3, "RUN_ORDER": 10}, {"REPORT_ID": 1, "RUN_ORDER": 20}, {"REPORT_ID": 2, "RUN_ORDER": 10}]
+        self.assertEqual([r["REPORT_ID"] for r in E.plan_order(reps)], [2, 3, 1])
+
+    def test_create_expr_widens(self):
+        self.assertEqual(E._create_expr({"name": "V", "family": "TEXT", "type": "TEXT"}), 'CAST("V" AS VARCHAR) AS "V"')
+        self.assertEqual(E._create_expr({"name": "N", "family": "NUMBER", "type": "FIXED", "scale": 2}),
+                         'CAST("N" AS NUMBER(38, 2)) AS "N"')
+        self.assertEqual(E._create_expr({"name": "D", "family": "DATE", "type": "DATE"}), '"D"')
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class SourceNames(unittest.TestCase):
+    """The picker names each builder's view itself; it must match the builder's own view_name()."""
+
+    def test_builder_view_names_match(self):
+        from app.report_snapshot import sources as SRC
+        from app.routes import (sf_mis_report, sf_inv_report, sf_day_trend, sf_var_po_report,
+                                sf_var_po_pend_report, sf_alloc_report)
+        own = {"mis": sf_mis_report._view_name, "inv": sf_inv_report._view_name, "dt": sf_day_trend.view_name,
+               "var_po": sf_var_po_report.view_name, "po_pend": sf_var_po_pend_report.view_name,
+               "alloc": sf_alloc_report.view_name}
+        for key, _label, tbl, prefix, ident, _heavy in SRC.BUILDERS:
+            self.assertTrue(tbl.startswith("V2RETAIL.BRONZE."), tbl)
+            for slug in ("dc-mj", "Day-Wise RXL summary", "st_gen_clr-alc", "po--pending.artcle"):
+                self.assertEqual(f"V2RETAIL.SILVER.{prefix}{ident(slug)}", own[key](slug), (key, slug))
+
+    def test_target_for(self):
+        from app.report_snapshot.sources import target_for
+        self.assertEqual(target_for("DC-MJ"), "T_DC_MJ")
+        self.assertEqual(target_for("day wise / rxl"), "T_DAY_WISE_RXL")

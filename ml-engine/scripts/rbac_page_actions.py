@@ -165,6 +165,14 @@ SPEC: list[tuple[str, str, str, list | str | None]] = [
     ("dump_sched", "manage", "Dump Scheduler: New, Save, Duplicate, Enable/Disable, Move to folder, Share.", None),
     ("dump_sched", "delete", "Dump Scheduler: Delete a schedule.", None),
 
+    # ── Report Snapshots (09-Dec-2026) - admin only to start; Role Management can widen it ──
+    ("report_snap", "view",   "Open Report Snapshots: registered reports, dashboard, preview, versions, run history.", [["admin:manage"]]),
+    ("report_snap", "export", "Report Snapshots: run history to Excel.", [["admin:manage"]]),
+    ("report_snap", "manage", "Report Snapshots: register a new report, Validate SQL.", [["admin:manage"]]),
+    ("report_snap", "edit",   "Report Snapshots: edit a report and its view SQL, activate / deactivate, roll back a version.", [["admin:manage"]]),
+    ("report_snap", "delete", "Report Snapshots: remove a report from the registry (view and table are kept).", [["admin:manage"]]),
+    ("report_snap", "run",    "Report Snapshots: Run Now (one, selected or all) and Stop.", [["admin:manage"]]),
+
     # ── Admin ───────────────────────────────────────────────────────────────
     ("admin", "view",   "Admin section. admin:manage is also the global override (any schedule owner, Home events fallback).", None),
     ("admin", "manage", "Global admin override: reassign any schedule, act on any owner's rows.", None),

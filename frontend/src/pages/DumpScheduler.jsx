@@ -114,6 +114,8 @@ const VIEW_LABELS = {
   aks_auto_sale_daily: 'Auto Sale -> Auto PR Daily (no files)',
   aks_ajay_pipeline: 'Auto Sale Plan (Ajay) Pipeline (no files)',
   mis_cc_rebuild: 'MIS Command Center Rebuild (no files)',
+  // Report Snapshots: every active report of a group (default DAILY) - view -> static table (/report-snapshots).
+  report_snapshot: 'Report Snapshots - daily batch (no files)',
   // The Bin Wise snapshot. NO period axis at all - not weeks, not months, not even a date rule:
   // it always writes the LATEST snapshot, resolved when the schedule fires.
   bin_wise: 'MIS Bin Wise',
@@ -201,7 +203,7 @@ const AUTO_SALE_DAILY_VIEW = 'aks_auto_sale_daily';
 // They have no format list and no period axis, so the Dumps column gives them their own summary
 // rather than the general one's "— · WK —" (two em-dashes that read as unset settings instead of
 // settings this kind does not have).
-const NO_FILE_VIEWS = new Set([KPI_LOAD_VIEW, ART_KPI_LOAD_VIEW, MIS_LOAD_VIEW, MIS_HEALTH_VIEW, VAR_PO_LOAD_VIEW, MONTH_STK_LOAD_VIEW, DAY_VAR_REF_LOAD_VIEW, CC_REBUILD_VIEW, OPEN_STOCK_LOAD_VIEW, DAY_REF_LOAD_VIEW, AUTO_SALE_DAILY_VIEW, AJAY_PIPE_VIEW, 'vert_inv_build']);
+const NO_FILE_VIEWS = new Set(['report_snapshot', KPI_LOAD_VIEW, ART_KPI_LOAD_VIEW, MIS_LOAD_VIEW, MIS_HEALTH_VIEW, VAR_PO_LOAD_VIEW, MONTH_STK_LOAD_VIEW, DAY_VAR_REF_LOAD_VIEW, CC_REBUILD_VIEW, OPEN_STOCK_LOAD_VIEW, DAY_REF_LOAD_VIEW, AUTO_SALE_DAILY_VIEW, AJAY_PIPE_VIEW, 'vert_inv_build']);
 // The View cell in a narrow column: the "(no files)" half of four of these labels is a whole extra
 // line of wrapping in a table that already says NO FILES in the Dumps column next to it. The full
 // label stays in the modal's kind picker, where it is the only place that fact is stated.
@@ -218,7 +220,7 @@ const PICKER_GROUPS = [
   { title: 'MIS reports', views: ['mis_report', 'inv_report', 'bin_wise', 'day_trend', 'tna', 'var_po_pend', 'var_po_report', 'scm_report', 'alloc_gap', 'stmj_gap', 'alloc_gen_clr'] },
   { title: 'Morning chain · no files', views: ['aks_open_stock_load', 'aks_day_ref_load', 'aks_auto_sale_daily'] },
   { title: 'Loaders & checks · no files', views: ['month_kpi_load', 'month_art_kpi_load', 'mis_day_load',
-    'mis_month_stock_load', 'aks_day_var_ref_load', 'aks_ajay_pipeline', 'mis_cc_rebuild', 'mis_health_check', 'vert_inv_build'] },
+    'mis_month_stock_load', 'aks_day_var_ref_load', 'aks_ajay_pipeline', 'mis_cc_rebuild', 'mis_health_check', 'vert_inv_build', 'report_snapshot'] },
 ];
 // Numbered section header for the schedule modal: the form is long, and without these the eye has
 // nothing to tell "what it is" from "what it dumps" from "where and when".
@@ -269,6 +271,7 @@ const TYPE_FAMILY = {
   aks_auto_sale_daily: 'Morning chain (no files)',
   aks_ajay_pipeline: 'Loaders & checks (no files)',
   mis_cc_rebuild: 'Loaders & checks (no files)',
+  report_snapshot: 'Loaders & checks (no files)',
 };
 const GROUP_MODES = [
   { value: 'type',   label: 'Report type' },

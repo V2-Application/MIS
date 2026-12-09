@@ -33,7 +33,7 @@ import {
   GitCompareArrows, Boxes, Play, Table2, LayoutGrid, LineChart, Activity, Share2,
   SlidersHorizontal, ListOrdered, Map as MapIcon,
   ClipboardList, PackageSearch, GraduationCap, Scale, ShoppingCart, PackageOpen, Workflow,
-  MonitorSmartphone,
+  MonitorSmartphone, Camera,
 } from 'lucide-react';
 
 export const GROUPS = [
@@ -168,6 +168,10 @@ export const GROUPS = [
       ],
       { to: '/sf-dump-scheduler',      label: 'Dump Scheduler',      icon: CalendarClock,
         perm: 'dump_sched:view' },
+      // Report Snapshots (09-Dec-2026): registered views (dynamic reports) copied once a day into static
+      // tables, with the view SQL versioned and every run logged. Admin only to start (report_snap:*).
+      { to: '/report-snapshots',       label: 'Report Snapshots',    icon: Camera,
+        perm: 'report_snap:view' },
     ],
   },
   {

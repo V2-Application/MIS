@@ -1,0 +1,249 @@
+"""/api/report-snapshots/* - the Report Snapshots page.
+
+Permission module `report_snap` (scripts/rbac_page_actions.py):
+    view    the page: list, dashboard, preview, versions, run history, live batch status
+    export  run history to Excel
+    manage  register reports (picked from the Report Builders / masters, or custom SQL), Validate SQL
+    edit    change a report (incl. its view SQL), activate / deactivate, roll back, start a new table
+    delete  remove a report from the registry (soft; nothing is dropped in Snowflake)
+    run     Run Now (one, selected or all) and Stop
+
+Every check is made here on the server; the page only hides what the user cannot use. The logic lives in
+app/report_snapshot/ (store = registry, engine = the batch); these handlers only translate HTTP.
+"""
+from __future__ import annotations
+
+import functools
+import io
+from datetime import datetime
+
+from fastapi import APIRouter, Body, Depends, Request
+from fastapi.responses import StreamingResponse
+
+from ..report_snapshot import SnapError
+from ..report_snapshot import engine as E
+from ..report_snapshot import sources as SRC
+from ..report_snapshot import store as S
+from .http import ApiError, client_ip
+from .security import require_permission
+
+router = APIRouter()
+can_view = require_permission("report_snap:view")
+can_export = require_permission("report_snap:export")
+can_manage = require_permission("report_snap:manage")
+can_edit = require_permission("report_snap:edit")
+can_delete = require_permission("report_snap:delete")
+can_run = require_permission("report_snap:run")
+
+
+def _who(user: dict) -> str:
+    return str(user.get("username") or user.get("email") or user.get("id") or "unknown")[:100]
+
+
+def _api(fn):
+    """SnapError -> {"error": ...} with its status; anything else -> 500 with the first line."""
+    @functools.wraps(fn)
+    def wrap(*a, **kw):
+        try:
+            return fn(*a, **kw)
+        except SnapError as e:
+            raise ApiError(e.status, e.message) from None
+        except ApiError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            S.log.exception("[report-snap] %s failed", fn.__name__)
+            raise ApiError(500, f"Report Snapshots: {str(e).splitlines()[0][:300] if str(e) else type(e).__name__}") from None
+    return wrap
+
+
+def _int(v, what="id") -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        raise ApiError(400, f"Invalid {what}") from None
+
+
+# ── read ─────────────────────────────────────────────────────────────────────────────────────────
+@router.get("/reports")
+@_api
+def list_reports(user: dict = Depends(can_view)):
+    return {"reports": S.list_reports(), "live": E.live(), "concurrency": E.CONCURRENCY, "warehouse": E.WAREHOUSE}
+
+
+@router.get("/reports/{rid}")
+@_api
+def get_report(rid: str, user: dict = Depends(can_view)):
+    return {"report": S.get_report(_int(rid)), "versions": S.versions(_int(rid))}
+
+
+@router.get("/reports/{rid}/versions/{ver}")
+@_api
+def get_version(rid: str, ver: str, user: dict = Depends(can_view)):
+    return {"version": S.version(_int(rid), _int(ver, "version"))}
+
+
+@router.get("/reports/{rid}/audit")
+@_api
+def get_audit(rid: str, user: dict = Depends(can_view)):
+    return {"audit": S.audit_trail(_int(rid))}
+
+
+@router.get("/reports/{rid}/preview")
+@_api
+def preview(rid: str, user: dict = Depends(can_view)):
+    return E.preview(S.get_report(_int(rid)), 100)
+
+
+@router.get("/sources")
+@_api
+def sources(user: dict = Depends(can_manage)):
+    """The Report Builder views and masters that can be copied, each marked if a report already copies it."""
+    return SRC.catalogue(S.list_reports(), warehouse=S._WH)
+
+
+@router.get("/dashboard")
+@_api
+def dashboard(user: dict = Depends(can_view)):
+    return {**S.dashboard(), "live": E.live()}
+
+
+@router.get("/history")
+@_api
+def history(request: Request, user: dict = Depends(can_view)):
+    q = request.query_params
+    return {"rows": S.history(date_from=q.get("from"), date_to=q.get("to"), report_id=q.get("reportId") or None,
+                              status=q.get("status") or None, step=q.get("step") or None,
+                              batch_id=q.get("batchId") or None, limit=_int(q.get("limit") or 500, "limit"))}
+
+
+@router.get("/history/export")
+@_api
+def history_export(request: Request, user: dict = Depends(can_export)):
+    import xlsxwriter
+    q = request.query_params
+    rows = S.history(date_from=q.get("from"), date_to=q.get("to"), report_id=q.get("reportId") or None,
+                     status=q.get("status") or None, step=q.get("step") or None, limit=5000)
+    cols = ["BATCH_ID", "RUN_ID", "REPORT_ID", "REPORT_NAME", "RUN_TYPE", "TRIGGERED_BY", "STEP", "STATUS",
+            "SNAPSHOT_DATE", "DDL_VERSION", "START_TIME", "END_TIME", "DURATION_SEC", "ROWS_INSERTED",
+            "ROWS_DELETED", "SNOWFLAKE_QUERY_ID", "ERROR_MESSAGE"]
+    buf = io.BytesIO()
+    wb = xlsxwriter.Workbook(buf, {"in_memory": True})
+    ws = wb.add_worksheet("Run history")
+    head = wb.add_format({"bold": True, "bg_color": "#DDEBF7", "border": 1, "font_name": "Calibri", "font_size": 8})
+    cell = wb.add_format({"font_name": "Calibri", "font_size": 8})
+    for c, name in enumerate(cols):
+        ws.write(0, c, name, head)
+    for r, row in enumerate(rows, start=1):
+        for c, name in enumerate(cols):
+            ws.write(r, c, row.get(name), cell)
+    ws.freeze_panes(1, 0)
+    ws.autofilter(0, 0, max(len(rows), 1), len(cols) - 1)
+    ws.set_column(0, len(cols) - 1, 14)
+    ws.set_column(cols.index("ERROR_MESSAGE"), cols.index("ERROR_MESSAGE"), 80)
+    wb.close()
+    buf.seek(0)
+    name = f"report_snapshot_runs_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+    return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.get("/batches")
+@_api
+def batches(user: dict = Depends(can_view)):
+    return {"batches": S.batches(20), "live": E.live(), "lock": E.current_lock()}
+
+
+@router.get("/batches/{bid}")
+@_api
+def batch(bid: str, user: dict = Depends(can_view)):
+    b = _int(bid, "batch")
+    return {"batch": S.batch(b), "live": E.live(b), "steps": S.history(batch_id=b, limit=2000)}
+
+
+# ── write ────────────────────────────────────────────────────────────────────────────────────────
+@router.post("/validate")
+@_api
+def validate(body: dict = Body(...), user: dict = Depends(can_manage)):
+    return E.validate_sql(body.get("sql"))
+
+
+def _compiles(body: dict, existing: dict | None = None) -> None:
+    """A managed view's SQL must compile (LIMIT 0, no rows read) before it is stored - the page asks for
+    Validate first, and the server does not take the page's word for it."""
+    mode = str(body.get("VIEW_MODE") or (existing or {}).get("VIEW_MODE") or "MANAGED").upper()
+    if mode != "MANAGED" or (existing is not None and "VIEW_DDL" not in body):
+        return
+    v = E.validate_sql(body.get("VIEW_DDL"))
+    if not v["ok"]:
+        raise SnapError(400, " ".join(v["warnings"]) or "The view SQL does not compile.")
+
+
+@router.post("/reports")
+@_api
+def create(request: Request, body: dict = Body(...), user: dict = Depends(can_manage)):
+    _compiles(body)
+    return {"report": S.create_report(body, _who(user), client_ip(request))}
+
+
+@router.post("/reports/register")
+@_api
+def register(request: Request, body: dict = Body(...), user: dict = Depends(can_manage)):
+    """{items: [{name, schema, object, category?, description?, target?}], defaults: {LOAD_MODE, ...}}"""
+    return S.register_sources(body.get("items"), body.get("defaults") or {}, _who(user), client_ip(request))
+
+
+@router.post("/reports/{rid}/new-table")
+@_api
+def new_table(rid: str, request: Request, user: dict = Depends(can_edit)):
+    return S.new_table(_int(rid), _who(user), client_ip(request))
+
+
+@router.put("/reports/{rid}")
+@_api
+def update(rid: str, request: Request, body: dict = Body(...), user: dict = Depends(can_edit)):
+    _compiles(body, S.get_report(_int(rid), with_ddl=False))
+    return {"report": S.update_report(_int(rid), body, _who(user), client_ip(request))}
+
+
+@router.post("/reports/{rid}/active")
+@_api
+def set_active(rid: str, request: Request, body: dict = Body(...), user: dict = Depends(can_edit)):
+    return {"report": S.set_active(_int(rid), bool(body.get("active")), _who(user), client_ip(request))}
+
+
+@router.post("/reports/{rid}/rollback")
+@_api
+def rollback(rid: str, request: Request, body: dict = Body(...), user: dict = Depends(can_edit)):
+    return {"report": S.rollback(_int(rid), _int(body.get("version"), "version"), _who(user), client_ip(request))}
+
+
+@router.delete("/reports/{rid}")
+@_api
+def delete(rid: str, request: Request, user: dict = Depends(can_delete)):
+    S.delete_report(_int(rid), _who(user), client_ip(request))
+    return {"ok": True}
+
+
+@router.post("/run")
+@_api
+def run_now(request: Request, body: dict = Body(default={}), user: dict = Depends(can_run)):
+    """{reportIds: [..]} runs those (even inactive ones); no ids = every active report."""
+    ids = body.get("reportIds") or None
+    if ids is not None:
+        if not isinstance(ids, list) or len(ids) > 500:
+            raise ApiError(400, "reportIds must be a list of report ids")
+        ids = [_int(i) for i in ids]
+    who = _who(user)
+    batch_id = E.start_batch(ids, "MANUAL", who)
+    S.audit(None, "RUN", who, client_ip(request), None, {"batchId": batch_id, "reportIds": ids or "ALL ACTIVE"})
+    return {"batchId": batch_id, "live": E.live(batch_id)}
+
+
+@router.post("/batches/{bid}/stop")
+@_api
+def stop(bid: str, request: Request, user: dict = Depends(can_run)):
+    ok = E.cancel(_int(bid, "batch"))
+    if not ok:
+        raise ApiError(409, "That batch is not running on this server.")
+    S.audit(None, "STOP", _who(user), client_ip(request), None, {"batchId": _int(bid, "batch")})
+    return {"ok": True}

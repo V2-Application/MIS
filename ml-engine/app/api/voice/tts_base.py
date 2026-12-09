@@ -1,4 +1,4 @@
-"""ITtsProvider - streaming text-to-speech behind one interface (VOICE_TTS_PROVIDER = sarvam | elevenlabs).
+"""ITtsProvider - streaming text-to-speech behind one interface (VOICE_TTS_PROVIDER = sarvam | gemini | elevenlabs).
 
 One TtsStream speaks one reply:
     s = await provider.open(lang)      # connect + configure (done ahead of time: see TtsPool)
@@ -135,4 +135,7 @@ def make_tts() -> ITtsProvider:
     if p == "elevenlabs":
         from .tts_elevenlabs import ElevenLabsTts
         return ElevenLabsTts()
-    raise TtsError(f"Unknown VOICE_TTS_PROVIDER '{p}' (use sarvam or elevenlabs).")
+    if p == "gemini":
+        from .tts_gemini import GeminiTts
+        return GeminiTts()
+    raise TtsError(f"Unknown VOICE_TTS_PROVIDER '{p}' (use sarvam, gemini or elevenlabs).")
