@@ -229,6 +229,14 @@ _frontdoor.install(app)
 # Once listening as the front door (MIS_FRONT_DOOR=1): make sure the
 # PST service login exists (insert-only). Best-effort: a failure is logged, never fatal.
 @app.on_event("startup")
+async def _sf_keep_warm_startup():
+    # Logs in once at startup and keeps that connection alive, so sign-in and
+    # /api/auth/refresh never wait on a fresh Snowflake login (see sfdb.start_keep_warm).
+    from . import sfdb as _sfdb
+    _sfdb.start_keep_warm()
+
+
+@app.on_event("startup")
 async def _front_door_startup():
     if not _frontdoor.ENABLED:
         return

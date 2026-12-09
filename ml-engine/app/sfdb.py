@@ -531,6 +531,36 @@ def pool_stats() -> dict:
                 "idle": {f"{s}@{w}": len(v) for (s, w), v in _pool.items()}}
 
 
+# ── Keep one READ_WH connection warm ─────────────────────────────────────────
+# Sign-in and /api/auth/refresh read APP_AUTH through this pool. After a quiet
+# spell longer than _POOL_IDLE_S every idle connection is dropped, and the next
+# request pays a FRESH login: measured 5-30 s on DataCenter (09-Dec-2026), once
+# 60 s+ (SnowflakeConnectTimeout). The browser gave up on /refresh first, so a
+# page reload landed on /login, and a reload a few minutes later (the login had
+# meanwhile finished and been pooled) signed straight back in. A "SELECT 1"
+# every AKS_SF_POOL_WARM_S keeps one connection under the idle limit. It needs
+# no warehouse, so it costs no credits. AKS_SF_POOL_WARM_S=0 turns it off.
+_POOL_WARM_S = float(os.getenv("AKS_SF_POOL_WARM_S", "240"))
+_warm_started = False
+
+
+def start_keep_warm() -> None:
+    global _warm_started
+    if _warm_started or not _POOL_ENABLED or _POOL_WARM_S <= 0:
+        return
+    _warm_started = True
+
+    def _loop():
+        while True:
+            try:
+                query("SELECT 1", warehouse=READ_WH)
+            except Exception as e:  # noqa: BLE001 — try again next round
+                logger.warning("[sfdb] keep-warm failed: %s", str(e).splitlines()[0][:160])
+            time.sleep(_POOL_WARM_S)
+
+    threading.Thread(target=_loop, name="sfdb-keep-warm", daemon=True).start()
+
+
 @atexit.register
 def _drain_pool() -> None:
     with _pool_lock:
