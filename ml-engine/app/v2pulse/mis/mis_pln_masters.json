@@ -1,0 +1,735 @@
+[
+ {
+  "key": "st-floor",
+  "table": "SLV_SP_STORE_FLOOR",
+  "title": "STORE FLOOR MASTER (SPACE PLAN)",
+  "folders": [
+   "PLANNING MASTER",
+   "LAYOUT"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_ST_FLOOR",
+  "text": [
+   "ST_CD",
+   "FL",
+   "UPDATE_DT",
+   "ZONE",
+   "REG"
+  ],
+  "num": [
+   "INSTALLED_FIX",
+   "FL_AREA",
+   "ST_TTL_FIX",
+   "APF",
+   "C_ART",
+   "BS"
+  ],
+  "avg": [],
+  "asof": null
+ },
+ {
+  "key": "sp-floor-div",
+  "table": "SLV_SP_FLOOR_DIV",
+  "title": "STORE FLOOR x DIVISION MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "LAYOUT"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_SP_FLOOR_DIV",
+  "text": [
+   "ST_CD",
+   "FL",
+   "DIV",
+   "UPDATE_DT",
+   "ZONE",
+   "REG"
+  ],
+  "num": [],
+  "avg": [],
+  "asof": null
+ },
+ {
+  "key": "sp-min-max",
+  "table": "SLV_SP_MIN_MAX",
+  "title": "MAJ-CAT FIXTURE MIN-MAX MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "LAYOUT"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_SP_MIN_MAX",
+  "text": [
+   "DIV",
+   "SUB_DIV",
+   "MAJ_CAT",
+   "SSN",
+   "REMARKS",
+   "UPDATE_DT",
+   "GM_LISTING",
+   "NAT_MODEL",
+   "DIMAPUR_MODEL",
+   "NAT_NEW_MODEL",
+   "PERIOD",
+   "MAJ_STAT",
+   "SEG"
+  ],
+  "num": [
+   "MIN_FIX",
+   "MAX_FIX",
+   "GM_MIN",
+   "GM_MAX",
+   "GM_MIN_DIMAPUR",
+   "GM_MAX_DIMAPUR",
+   "REV_MIN_FIX_1",
+   "REV_MAX_FIX_1",
+   "REV_MIN_FIX_2",
+   "REV_MAX_FIX_2",
+   "NAT_MODEL_VAL"
+  ],
+  "avg": [
+   "MIN_FIX",
+   "MAX_FIX",
+   "GM_MIN",
+   "GM_MAX",
+   "GM_MIN_DIMAPUR",
+   "GM_MAX_DIMAPUR",
+   "REV_MIN_FIX_1",
+   "REV_MAX_FIX_1",
+   "REV_MIN_FIX_2",
+   "REV_MAX_FIX_2"
+  ],
+  "asof": null
+ },
+ {
+  "key": "sp-gm-min-max",
+  "table": "SLV_SP_GM_MIN_MAX",
+  "title": "GM FIXTURE MIN-MAX MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "LAYOUT"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_SP_GM_MIN_MAX",
+  "text": [
+   "MAJ_CAT",
+   "MONTH_DT",
+   "SEG",
+   "DIV",
+   "SUB_DIV",
+   "SSN"
+  ],
+  "num": [
+   "CAL_YEAR",
+   "CAL_MONTH",
+   "MIN_FIX",
+   "MAX_FIX",
+   "MIN_FIX_DIMAPUR",
+   "MAX_FIX_DIMAPUR"
+  ],
+  "avg": [
+   "MIN_FIX",
+   "MAX_FIX",
+   "MIN_FIX_DIMAPUR",
+   "MAX_FIX_DIMAPUR"
+  ],
+  "asof": null
+ },
+ {
+  "key": "sp-model-cons",
+  "table": "SLV_SP_MODEL_CONS",
+  "title": "SPACE PLAN MODEL CONS MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "LAYOUT"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_SP_MODEL_CONS",
+  "text": [
+   "ST_CD",
+   "SSN",
+   "UPDATE_DT",
+   "ZONE",
+   "REG"
+  ],
+  "num": [
+   "MODEL_CONS_PCT"
+  ],
+  "avg": [
+   "MODEL_CONS_PCT"
+  ],
+  "asof": null
+ },
+ {
+  "key": "sp-nat-model",
+  "table": "SLV_SP_NAT_MODEL",
+  "title": "NATIONAL MODEL MASTER (SPACE PLAN)",
+  "folders": [
+   "PLANNING MASTER",
+   "LAYOUT"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_SP_NAT_MODEL",
+  "text": [
+   "COMB",
+   "PERIOD",
+   "DIM_TYPE",
+   "DIM_KEY",
+   "DIV",
+   "SUB_DIV",
+   "MAJ_CAT",
+   "SSN",
+   "SEG"
+  ],
+  "num": [
+   "MIN_FIX",
+   "MAX_FIX",
+   "NAT_MODEL"
+  ],
+  "avg": [
+   "MIN_FIX",
+   "MAX_FIX"
+  ],
+  "asof": "CREATED_AT"
+ },
+ {
+  "key": "sp-dimapur",
+  "table": "SLV_SP_DIMAPUR_MODEL",
+  "title": "DIMAPUR MODEL MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "LAYOUT"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_SP_DIMAPUR",
+  "text": [
+   "MAJ_CAT",
+   "SSN",
+   "FY",
+   "FY_MONTH",
+   "LOAD_ID",
+   "SRC_FILE",
+   "SEG",
+   "DIV",
+   "SUB_DIV"
+  ],
+  "num": [
+   "DIMAPUR_MODEL"
+  ],
+  "avg": [],
+  "asof": "LOADED_AT"
+ },
+ {
+  "key": "sp-st-model",
+  "table": "SLV_SP_ST_MODEL_STATUS",
+  "title": "STORE MODEL STATUS (STORE CAT) MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "ST_CL_TYPE"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_SP_ST_MODEL",
+  "text": [
+   "ST_CD",
+   "MODEL_STATUS",
+   "PERIOD",
+   "ZONE",
+   "REG"
+  ],
+  "num": [],
+  "avg": [],
+  "asof": null
+ },
+ {
+  "key": "st-month-disp",
+  "table": "SLV_STORE_MONTH_DISP",
+  "title": "STORE MONTH DISPLAY MASTER (BGT DISPLAY)",
+  "folders": [
+   "PLANNING MASTER",
+   "STK PLAN"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_ST_MONTH_DISP",
+  "text": [
+   "ST_CD",
+   "MAJCAT",
+   "MONTH_YEAR",
+   "MONTH_DATE",
+   "ZONE",
+   "REG"
+  ],
+  "num": [
+   "DISP_VALUE",
+   "BGT_DISP_FIX",
+   "BGT_DISP_QTY",
+   "BGT_DISP_AREA",
+   "DISP_QTY"
+  ],
+  "avg": [],
+  "asof": "CREATED_AT"
+ },
+ {
+  "key": "mtf-calendar",
+  "table": "SLV_MTF_MONTH_CALENDAR",
+  "title": "TRF / PP MONTH CALENDAR",
+  "folders": [
+   "PLANNING MASTER",
+   "PLANNING CALENDER"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_MTF_CALENDAR",
+  "text": [
+   "MONTH_NM",
+   "MN_ST_DT",
+   "MN_END_DT"
+  ],
+  "num": [
+   "MONTH_ID",
+   "CAL_YEAR",
+   "CAL_MONTH",
+   "MONTH_SEQ"
+  ],
+  "avg": [],
+  "asof": null
+ },
+ {
+  "key": "mtf-grt-cont",
+  "table": "SLV_MTF_GRT_CONTRIBUTION_LONG",
+  "title": "GRT CONTRIBUTION MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "PURCHASE PLAN"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_MTF_GRT_CONT",
+  "text": [
+   "SSN",
+   "MONTH_YEAR",
+   "MONTH_DATE"
+  ],
+  "num": [
+   "GRT_PCT"
+  ],
+  "avg": [
+   "GRT_PCT"
+  ],
+  "asof": "CREATED_AT"
+ },
+ {
+  "key": "mtf-cover-days",
+  "table": "SLV_MTF_STORE_COVER_DAYS_LONG",
+  "title": "STORE COVER DAYS MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "TRANSFER IN."
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_MTF_COVER_DAYS",
+  "text": [
+   "ST_CD",
+   "ST_NM",
+   "MONTH_YEAR",
+   "MONTH_DATE",
+   "ZONE",
+   "REG"
+  ],
+  "num": [
+   "COVER_DAYS"
+  ],
+  "avg": [
+   "COVER_DAYS"
+  ],
+  "asof": "CREATED_AT"
+ },
+ {
+  "key": "mtf-density",
+  "table": "SLV_MTF_DENSITY",
+  "title": "MAJ-CAT DENSITY MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "TRANSFER IN."
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_MTF_DENSITY",
+  "text": [
+   "MAJ_CAT",
+   "SEG",
+   "DIV",
+   "SUB_DIV"
+  ],
+  "num": [
+   "AVG_DENSITY",
+   "ACC_DENSITY"
+  ],
+  "avg": [
+   "AVG_DENSITY",
+   "ACC_DENSITY"
+  ],
+  "asof": null
+ },
+ {
+  "key": "mtf-bin-cap",
+  "table": "SLV_MTF_BIN_CAPACITY",
+  "title": "DC BIN CAPACITY MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "PURCHASE PLAN"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_MTF_BIN_CAP",
+  "text": [
+   "MAJ_CAT",
+   "SEG",
+   "DIV",
+   "SUB_DIV"
+  ],
+  "num": [
+   "BIN_CAP_DC_TEAM",
+   "BIN_CAP"
+  ],
+  "avg": [],
+  "asof": null
+ },
+ {
+  "key": "mtf-del-pend",
+  "table": "SLV_MTF_DEL_PEND_LONG",
+  "title": "DELIVERY PENDING INPUT (TRF / PP)",
+  "folders": [
+   "PLANNING MASTER",
+   "PURCHASE PLAN"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_MTF_DEL_PEND",
+  "text": [
+   "RDC_CD",
+   "MAJ_CAT",
+   "MONTH_YEAR",
+   "MONTH_DATE",
+   "SNAP_DATE",
+   "SEG",
+   "DIV",
+   "SUB_DIV"
+  ],
+  "num": [
+   "DEL_PEND_Q"
+  ],
+  "avg": [],
+  "asof": "CREATED_AT"
+ },
+ {
+  "key": "mtf-dc-stock",
+  "table": "SLV_MTF_DC_STOCK",
+  "title": "DC STOCK INPUT (TRF / PP)",
+  "folders": [
+   "PLANNING MASTER",
+   "PURCHASE PLAN"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_MTF_DC_STOCK",
+  "text": [
+   "RDC_CD",
+   "MAJ_CAT",
+   "SNAP_DATE",
+   "SEG",
+   "DIV",
+   "SUB_DIV"
+  ],
+  "num": [
+   "DC_STK_Q",
+   "GRT_STK_Q"
+  ],
+  "avg": [],
+  "asof": null
+ },
+ {
+  "key": "festival-impact",
+  "table": "SLV_FESTIVAL_IMPACT",
+  "title": "FESTIVAL IMPACT MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "FESTIVAL PLAN"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_FESTIVAL_IMPACT",
+  "text": [
+   "ST_CD",
+   "ST_NM",
+   "STATE",
+   "FESTIVAL",
+   "FY",
+   "CY_FEST_DT",
+   "CY_ST_DT",
+   "CY_END_DT",
+   "LY_FEST_DT",
+   "LY_ST_DT",
+   "LY_END_DT",
+   "SRC_MTH",
+   "SRC_YEAR",
+   "LABEL_OK",
+   "LOAD_ID",
+   "SRC_FILE",
+   "ZONE",
+   "REG"
+  ],
+  "num": [
+   "FY_YEAR",
+   "CY_FY_WEEK",
+   "LY_FY_YEAR",
+   "LY_FY_WEEK",
+   "IMPACT_DAYS"
+  ],
+  "avg": [
+   "IMPACT_DAYS"
+  ],
+  "asof": "LOADED_AT"
+ },
+ {
+  "key": "season-group",
+  "table": "SLV_SEASON_GROUP",
+  "title": "SEASON GROUP MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "SSN PLAN"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_SEASON_GROUP",
+  "text": [
+   "SSN",
+   "SSN_DESC",
+   "IS_SEASONAL",
+   "IS_DISP_CAPPED"
+  ],
+  "num": [],
+  "avg": [],
+  "asof": "UPDATED_AT"
+ },
+ {
+  "key": "ssn-period",
+  "table": "SLV_STATE_SSN_PERIOD_DEF",
+  "title": "STATE-SEASON PERIOD MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "SSN PLAN"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_SSN_PERIOD",
+  "text": [
+   "PERIOD",
+   "FY_YEAR",
+   "PERIOD_LABEL",
+   "FY_MONTHS",
+   "IS_ACTIVE"
+  ],
+  "num": [
+   "NAT_DIV_MODEL"
+  ],
+  "avg": [],
+  "asof": "CREATED_AT"
+ },
+ {
+  "key": "temperature",
+  "table": "TEMPERATURE_MASTER",
+  "title": "TEMPERATURE MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "SSN PLAN"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_TEMPERATURE",
+  "text": [
+   "STCD",
+   "MONTH",
+   "TEMP_MIN",
+   "GRP_NM"
+  ],
+  "num": [
+   "GRP_NO"
+  ],
+  "avg": [],
+  "asof": null
+ },
+ {
+  "key": "month-ref-config",
+  "table": "SLV_MONTH_PLAN_REF_CONFIG",
+  "title": "MONTH PLAN REFERENCE CONFIG",
+  "folders": [
+   "PLANNING MASTER",
+   "ALGO MASTER"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_MONTH_REF_CONFIG",
+  "text": [
+   "FY",
+   "BASE1",
+   "BASE2",
+   "BASE3",
+   "BASE4",
+   "MIN_RXL_GR",
+   "MIN_LYSP",
+   "LW",
+   "B1_GR",
+   "B2_GR",
+   "B3_GR",
+   "B4_GR"
+  ],
+  "num": [
+   "FY_MONTH"
+  ],
+  "avg": [],
+  "asof": "UPDATED_AT"
+ },
+ {
+  "key": "week-ref-config",
+  "table": "SLV_WEEK_PLAN_REF_CONFIG",
+  "title": "WEEK PLAN REFERENCE CONFIG",
+  "folders": [
+   "PLANNING MASTER",
+   "ALGO MASTER"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_WEEK_REF_CONFIG",
+  "text": [
+   "FY",
+   "BASE1",
+   "BASE2",
+   "BASE3",
+   "BASE4",
+   "RXL_GR",
+   "LYSP",
+   "LW"
+  ],
+  "num": [
+   "FY_WEEK"
+  ],
+  "avg": [],
+  "asof": "UPDATED_AT"
+ },
+ {
+  "key": "sale-algo-params",
+  "table": "SLV_SALE_PLAN_ALGO_PARAMS",
+  "title": "SALE PLAN ALGO PARAMETERS",
+  "folders": [
+   "ALGO MASTER"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_SALE_ALGO_PARAMS",
+  "text": [
+   "PARAMS_JSON"
+  ],
+  "num": [],
+  "avg": [],
+  "asof": "UPDATED_AT"
+ },
+ {
+  "key": "opt-grt-cons",
+  "table": "SLV_OPT_PR_GRT_CONSIDERATION",
+  "title": "OPT PR GRT CONSIDERATION MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "PURCHASE PLAN"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_OPT_GRT_CONS",
+  "text": [
+   "RDC_CD",
+   "SEG",
+   "DIV",
+   "SUB_DIV",
+   "MAJ_CAT",
+   "SSN",
+   "COMB",
+   "MONTH_YEAR",
+   "MONTH_DATE",
+   "RNG_SEG"
+  ],
+  "num": [
+   "GRT_CONS_Q"
+  ],
+  "avg": [],
+  "asof": "CREATED_AT"
+ },
+ {
+  "key": "high-roi",
+  "table": "SLV_HIGH_ROI_CAT",
+  "title": "HIGH-ROI CATEGORY MASTER",
+  "folders": [
+   "PLANNING MASTER"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_HIGH_ROI",
+  "text": [
+   "MAJ_CAT",
+   "HIGH_ROI_CAT",
+   "SEG",
+   "DIV",
+   "SUB_DIV"
+  ],
+  "num": [],
+  "avg": [],
+  "asof": null
+ },
+ {
+  "key": "cont-store-grp",
+  "table": "SLV_CONT_STORE_GRP",
+  "title": "CONTRIBUTION STORE GROUP MASTER",
+  "folders": [
+   "PLANNING MASTER",
+   "ST_CLUSTERING"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_CONT_STORE_GRP",
+  "text": [
+   "ST_CD",
+   "ST_GRP",
+   "REMARKS",
+   "SRC_FILE",
+   "ZONE",
+   "REG"
+  ],
+  "num": [],
+  "avg": [],
+  "asof": "UPDATED_AT"
+ },
+ {
+  "key": "cont-min",
+  "table": "SLV_CONT_MIN_MASTER",
+  "title": "CONTRIBUTION MIN MASTER",
+  "folders": [
+   "PLANNING MASTER"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_CONT_MIN",
+  "text": [
+   "DIM_COL",
+   "DIV",
+   "SUB_DIV",
+   "MAJ_CAT",
+   "SUB_VALUE",
+   "SIZE_GRP",
+   "ACT_INACT",
+   "SRC_FILE",
+   "SEG"
+  ],
+  "num": [
+   "MIN_BIG",
+   "MIN_SMALL"
+  ],
+  "avg": [
+   "MIN_BIG",
+   "MIN_SMALL"
+  ],
+  "asof": "UPDATED_AT"
+ },
+ {
+  "key": "state-alias",
+  "table": "SLV_STATE_ALIAS",
+  "title": "STATE ALIAS MASTER",
+  "folders": [
+   "PLANNING MASTER"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_STATE_ALIAS",
+  "text": [
+   "STATE_RAW",
+   "STATE_CANON",
+   "SOURCE",
+   "NOTE",
+   "IS_ACTIVE"
+  ],
+  "num": [],
+  "avg": [],
+  "asof": "CREATED_AT"
+ },
+ {
+  "key": "majcat-alias",
+  "table": "SLV_MAJ_CAT_ALIAS",
+  "title": "MAJ-CAT ALIAS MASTER",
+  "folders": [
+   "PLANNING MASTER"
+  ],
+  "view": "V2RETAIL.PULSE.V_PLN_M_MAJCAT_ALIAS",
+  "text": [
+   "SRC_MAJ_CAT",
+   "MAJ_CAT",
+   "NOTE",
+   "SEG",
+   "DIV",
+   "SUB_DIV"
+  ],
+  "num": [],
+  "avg": [],
+  "asof": "CREATED_AT"
+ }
+]
