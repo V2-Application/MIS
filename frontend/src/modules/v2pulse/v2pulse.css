@@ -1,0 +1,9 @@
+/* V2Pulse module styles - everything scoped under .v2pulse-root so nothing reaches the host pages.
+   Colours come from the classes already on the elements (the app's Tailwind + HUD skin); this only
+   adds what Tailwind utilities cannot: frozen-column edge shadow and grid scrollbar sizing. */
+.v2pulse-root .v2p-frozen { box-shadow: inset -1px 0 0 rgba(148, 163, 184, 0.45); }
+.v2pulse-root .v2p-grid { scrollbar-width: thin; }
+.v2pulse-root .v2p-grid::-webkit-scrollbar { width: 8px; height: 8px; }
+.v2pulse-root .v2p-grid::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.5); border-radius: 4px; }
+.v2pulse-root .v2p-total td { font-variant-numeric: tabular-nums; }
+.v2pulse-root .v2p-tile { min-height: 0; }
