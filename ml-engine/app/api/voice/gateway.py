@@ -40,6 +40,7 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from . import config, metrics, tickets
 from .chunker import SentenceChunker, speakable
+from . import stt_base
 from .stt_base import SttError, SttEvent, make_stt
 from . import credit, prefs
 from .tts_base import TtsError, TtsPool, make_tts
@@ -242,7 +243,7 @@ class VoiceCall:
             await self._await_start()
             self.stt = make_stt()
             self.m = metrics.CallMetrics(self.id, self.who, self.stt.name)
-            if credit.is_out() or self._stay_browser:
+            if (credit.is_out() and self.stt.name != "gemini") or self._stay_browser:
                 # Sarvam is known to be out of credit: the phone's own voice from the start, or no call.
                 if not self._browser_ok:
                     await self._refuse_credit()
@@ -514,6 +515,10 @@ class VoiceCall:
                 # The call carries on with the phone's own voice when the page can; otherwise it ends and says why.
                 credit.mark_out(ev.text)
                 metrics.event("stt_out_of_credit", call=self.id, browser=self._browser_ok)
+                if self.stt.name != "gemini" and stt_base._sarvam_out_gemini_on():
+                    # Gemini ears take over (they keep the call's own microphone and the server's voice).
+                    asyncio.create_task(self._recover_stt())
+                    return
                 if self._browser_ok:
                     asyncio.create_task(self._go_browser())   # not from here: this runs on the stream's reader
                     return

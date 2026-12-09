@@ -351,3 +351,17 @@ already in this mode, `browser: true`. The server sends `fallback {why, ears, mo
   question to flash-lite is ~320 audio tokens.
 - Tests: `venv\Scripts\python -m unittest tests.test_gemini_voice` (mocked service) and the Gemini cases in
   `tests.test_voice_gateway`.
+
+### Gemini ears for the call (09-Dec-2026, after the first iPhone test)
+
+First iPhone call with Sarvam out of credit: the phone's own recogniser heard the question, the server sent the
+Gemini voice, but Safari played nothing - while its recogniser listens, iOS holds the audio session and the call's
+Web Audio output stays silent. Now the call listens through Gemini instead (`stt_gemini.py`): the page keeps its
+normal microphone capture, the server finds the end of each turn (loudness against the room's noise floor, then
+`VOICE_ENDPOINT_MS` of quiet) and sends the turn to the same Gemini transcription the Ask mic uses.
+
+- `VOICE_STT_PROVIDER=gemini` - always. With `sarvam` (default) Gemini ears take over when Sarvam is out of credit,
+  at the start or mid-call, if `GEMINI_API_KEY` is set. `VOICE_GEMINI_EARS=0` goes back to the phone's recogniser.
+- No live captions of the caller's words: they appear once the turn is transcribed (about 3 s after they stop).
+- Live test (real Claude + Snowflake + Gemini ears and voice, spoken audio in): all 3 questions heard correctly in
+  3.2-3.8 s, no fallback to the phone.

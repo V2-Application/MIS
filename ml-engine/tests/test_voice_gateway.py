@@ -19,6 +19,7 @@ os.environ["VOICE_TTS_PROVIDER"] = "sarvam"
 os.environ.setdefault("CC_ANTHROPIC_API_KEY", "unit-test-only")
 os.environ["CC_SDK_PRELOAD"] = "0"   # no background SDK import in unit tests
 os.environ["VOICE_LOG_DIR"] = __import__("tempfile").mkdtemp(prefix="voice-test-")   # keep fake calls out of logs/voice.log
+os.environ["VOICE_GEMINI_EARS"] = "0"   # these tests cover the phone fallback; Gemini ears: test_gemini_ears.py
 
 from fastapi import FastAPI  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402

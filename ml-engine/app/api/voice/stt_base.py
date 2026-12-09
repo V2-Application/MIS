@@ -11,6 +11,7 @@ silence) decided it. `error` with fatal=True means the stream is gone.
 from __future__ import annotations
 
 import abc
+import os
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
@@ -62,10 +63,21 @@ class ISttProvider(abc.ABC):
 def make_stt() -> ISttProvider:
     from . import config
     p = config.stt_provider()
+    if p == "gemini" or (p == "sarvam" and _sarvam_out_gemini_on()):
+        # Gemini ears: always when chosen; with Sarvam out of credit they beat the phone's own recogniser,
+        # which on an iPhone silences the server's voice (09-Dec-2026).
+        from .stt_gemini import GeminiStt
+        return GeminiStt()
     if p == "sarvam":
         from .stt_sarvam import SarvamStt
         return SarvamStt()
     if p == "deepgram":
         from .stt_deepgram import DeepgramStt
         return DeepgramStt()
-    raise SttError(f"Unknown VOICE_STT_PROVIDER '{p}' (use sarvam or deepgram).")
+    raise SttError(f"Unknown VOICE_STT_PROVIDER '{p}' (use sarvam, gemini or deepgram).")
+
+
+def _sarvam_out_gemini_on() -> bool:
+    from . import credit, gemini_stt
+    off = (os.getenv("VOICE_GEMINI_EARS") or "1").strip().lower() in ("0", "false", "no", "off")
+    return not off and credit.is_out() and gemini_stt.configured()

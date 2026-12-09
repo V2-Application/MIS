@@ -63,6 +63,8 @@ def stt_configured() -> bool:
         return bool(os.getenv("SARVAM_API_KEY"))
     if p == "deepgram":
         return bool(os.getenv("DEEPGRAM_API_KEY"))
+    if p == "gemini":
+        return bool(gemini_key())
     return False
 
 
