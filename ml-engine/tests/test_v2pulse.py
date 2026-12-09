@@ -130,16 +130,23 @@ class RouteGates(unittest.TestCase):
         self.assertEqual(c.get("/api/v2pulse/admin/summary").status_code, 403)
         self.assertEqual(c.post("/api/v2pulse/admin/cache/clear").status_code, 403)
 
-    def test_flag_default_off(self):
+    def test_flag_default_on_jobs_off(self):
+        # 09-Dec-2026: the module is ON unless FEATURE_V2PULSE=false; its daily job stays off by default
         import os
         from app import v2pulse
         old = os.environ.pop("FEATURE_V2PULSE", None)
+        old_jobs = os.environ.pop("V2PULSE_JOBS_ENABLED", None)
         try:
-            self.assertFalse(v2pulse.enabled())
+            self.assertTrue(v2pulse.enabled())
             self.assertFalse(v2pulse.jobs_enabled())
+            os.environ["FEATURE_V2PULSE"] = "false"
+            self.assertFalse(v2pulse.enabled())
         finally:
+            os.environ.pop("FEATURE_V2PULSE", None)
             if old is not None:
                 os.environ["FEATURE_V2PULSE"] = old
+            if old_jobs is not None:
+                os.environ["V2PULSE_JOBS_ENABLED"] = old_jobs
 
 
 if __name__ == "__main__":

@@ -173,8 +173,8 @@ export const GROUPS = [
       // tables, with the view SQL versioned and every run logged. Admin only to start (report_snap:*).
       { to: '/report-snapshots',       label: 'Report Snapshots',    icon: Camera,
         perm: 'report_snap:view' },
-      // V2Pulse workspace (Report Library, Masters Library, Catalogue Admin) - only when the build has
-      // VITE_FEATURE_V2PULSE=true; otherwise this list is exactly as before. See modules/v2pulse/nav.js.
+      // V2Pulse workspace (Report Library, Masters Library, Catalogue Admin) - on unless the build has
+      // VITE_FEATURE_V2PULSE=false (then this list is exactly as before). See modules/v2pulse/nav.js.
       ...(V2PULSE_ON ? [V2PULSE_NAV] : []),
     ],
   },

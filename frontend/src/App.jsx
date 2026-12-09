@@ -20,7 +20,7 @@ import { armShellSound } from './components/shell/shellSound';
 // three.js is ~150 kB of decoration. Loading it lazily keeps it out of the
 // initial bundle entirely; it is only ever mounted in dark mode.
 const ThreeBackground = lazy(() => import('./components/ThreeBackground'));
-// V2Pulse module: one lazy chunk, registered only when VITE_FEATURE_V2PULSE=true (modules/v2pulse/nav.js).
+// V2Pulse module: one lazy chunk, registered unless VITE_FEATURE_V2PULSE=false (modules/v2pulse/nav.js).
 import { V2PULSE_ON } from './modules/v2pulse/nav';
 const V2PulseModule = lazy(() => import('./modules/v2pulse'));
 import Login from './pages/Login';
