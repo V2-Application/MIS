@@ -37,6 +37,7 @@ from fastapi import Depends, Request
 from fastapi.responses import FileResponse, Response
 
 from . import jscompat as js
+from . import ask_v2pulse
 from . import mis_ask_sql as mis_sql
 from .jscompat import UNDEF, get, js_str, or_, truthy
 from .jsjson import JsRouter
@@ -547,6 +548,38 @@ DATA_TOOLS = [
            "count - aggregate in SQL (SUM / GROUP BY / ORDER BY ... LIMIT) rather than fetching detail. 120 s limit.",
            {"sql": {"type": "string", "description": "The SELECT statement"},
             "purpose": {"type": "string", "description": "One line, business language: what this query answers (shown to the user with the data)"}}),
+    # ── V2Pulse library (09-Dec-2026): read live from its catalogue, queried through its own engines (ask_v2pulse.py)
+    strict("v2pulse_find", "Search the V2Pulse library (sidebar V2Pulse > Report Library / Masters Library): hundreds of reports, "
+           "datasets and masters beyond the MIS tables - allocation / ARS gap reports, admin and maintenance trackers (DG, AC, "
+           "PMS), HR, finance, audit, store operations, vendor and other masters, and more added often. Returns matching "
+           "entries with the dataset / master / report id to read next. Use when the user names a V2Pulse report or asks "
+           "about something the MIS tools and list_datasets do not cover.",
+           {"text": {"type": "string", "description": "Key words, e.g. 'allvar gap', 'dg service', 'vendor master'"},
+            "kind": {"type": ["string", "null"], "enum": ["report", "dashboard", "dataset", "master", None],
+                     "description": "Optional: only this kind; null = all"}}),
+    strict("v2pulse_describe", "The fields of one V2Pulse dataset (dimension and measure keys with labels; with report_id also the "
+           "report's own visuals - use those measures to match what the report shows) or the columns of one master. "
+           "Give exactly one of dataset, report_id, master.",
+           {"dataset": {"type": ["string", "null"]}, "report_id": {"type": ["string", "null"]}, "master": {"type": ["string", "null"]}}),
+    strict("v2pulse_query", "Read a V2Pulse dataset the way its reports do: group by dimension keys, aggregate measure keys, "
+           "filter. Snapshot datasets default to their latest date. Returns up to 200 rows - group and sort rather than list detail.",
+           {"dataset": {"type": "string"},
+            "dims": {"type": "array", "items": {"type": "string"}, "description": "Dimension keys to group by ([] = one total row)"},
+            "measures": {"type": "array", "items": {"type": "string"}, "description": "Measure keys"},
+            "filters": {"type": "array", "items": {"type": "object", "properties": {
+                "dim": {"type": "string"}, "op": {"type": "string", "enum": ["in", "not_in", "between", "gte", "lte", "last_days"]},
+                "values": {"type": "array", "items": {}}}, "required": ["dim", "op", "values"], "additionalProperties": False}},
+            "sort_by": {"type": ["string", "null"], "description": "A dim or measure key"},
+            "descending": {"type": "boolean"},
+            "limit": {"type": "integer", "description": "1-200"}}),
+    strict("v2pulse_master", "Look up rows of one V2Pulse master (a curated list such as a vendor, store, employee or asset master): "
+           "free-text search and column filters. Returns the total row count and up to 100 rows.",
+           {"master": {"type": "string"},
+            "search": {"type": ["string", "null"], "description": "Free text across the searchable columns"},
+            "filters": {"type": "array", "items": {"type": "object", "properties": {
+                "col": {"type": "string"}, "op": {"type": "string", "enum": ["eq", "ne", "contains", "starts", "in", "empty", "notempty", "gt", "gte", "lt", "lte"]},
+                "value": {}}, "required": ["col", "op", "value"], "additionalProperties": False}},
+            "limit": {"type": "integer", "description": "50 or 100"}}),
 ]
 
 COLUMN = {
@@ -698,6 +731,14 @@ Two ways to the data - choose per question:
    inventory movement / ageing, allocation runs, plans, masters, load status, a specific day or date range, row-level
    lists), or when the user asks for "live" / "latest" / today's loaded data, or when a stored tool returns an error.
    If the user asks to cross-check, run both and show both figures with their dates.
+3. V2PULSE - the V2Pulse library (sidebar V2Pulse > Report Library / Masters Library): hundreds of reports and
+   masters beyond the MIS tables (allocation / ARS gap reports, admin and maintenance trackers, HR, finance, audit,
+   store operations, vendor and other masters), with new ones added often. When the user names a V2Pulse report or
+   master, or the question is outside the MIS data: v2pulse_find -> v2pulse_describe -> v2pulse_query (datasets and
+   reports) or v2pulse_master (masters). Prefer the report's own measures (report_visuals) so the figure matches the
+   report, never add up several dates of a snapshot dataset, and name the report and its as-of date in the answer
+   (e.g. "V2Pulse - ALL-VAR gap report, latest ARS run"). An entry that opens in V2Pulse itself cannot be read here:
+   say so and tell the user where to find it.
 
 Writing SQL (run_sql):
 - ONE SELECT / WITH statement, Snowflake dialect. Every table fully qualified exactly as list_datasets shows it
@@ -1137,6 +1178,8 @@ async def run_data_tool(name, inp, ctx):
         return await mis_sql.describe_table(inp)
     if name == "run_sql":
         return await mis_sql.run_sql_tool(inp)
+    if name in ask_v2pulse.NAMES:
+        return await ask_v2pulse.run(name, inp if isinstance(inp, dict) else {}, ctx)
     raise JsError(f"Unknown tool {js_str(name)}")
 
 # ── spoken store codes (03-Dec-2026) ─────────────────────────────────────────────────────────
