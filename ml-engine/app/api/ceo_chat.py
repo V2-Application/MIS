@@ -105,9 +105,12 @@ def MODEL():
 # of Opus 5.5 per token; both take the same request (effort, fallbacks). CC_CHAT_MODELS narrows the list
 # (comma-separated ids); an id not listed here is never used, whatever the page sends.
 _ASK_MODELS = [
-    {"id": "claude-sonnet-5-5", "name": "Standard", "note": "Daily numbers and quick checks. About half the cost."},
-    {"id": "claude-opus-5-5", "name": "Advanced", "note": "Best for why-questions, comparisons and reports. Slower."},
+    {"id": "claude-sonnet-5-5", "name": "Standard", "note": "Short, quick answers. About half the cost."},
+    {"id": "claude-opus-5-5", "name": "Advanced", "note": "Full, detailed answers with dashboard and downloads. Slower."},
 ]
+
+
+STANDARD_MODEL = _ASK_MODELS[0]["id"]   # short answers; every other model gets the full, detailed answer
 
 
 def ask_models() -> list[dict]:
@@ -1541,8 +1544,11 @@ async def handle(request_body, user, question, content_blocks, with_template=Fal
            "cohort": ctx_in.get("cohort", UNDEF), "filters": or_(ctx_in.get("filters"), {}),
            "page": js.slice_(ctx_in["page"], 0, 120) if isinstance(ctx_in.get("page"), str) else None,
            "pagePath": js.slice_(ctx_in["pagePath"], 0, 200) if isinstance(ctx_in.get("pagePath"), str) else None}
-    # Quick = text only and fast; a workbook fill always runs in full.
-    if get(request_body, "mode") == "quick" and not with_template and not attach and not truthy(conv.get("workbook")):
+    # Answer length follows the AI model the user picked in Settings (owner, 09-Dec-2026): Standard = quick
+    # (short text answer, few data calls), Advanced = full (detailed answer + dashboard). The page's old
+    # Quick / Detailed switch no longer decides it. A workbook fill always runs in full.
+    model = await user_model(who)
+    if model == STANDARD_MODEL and not with_template and not attach and not truthy(conv.get("workbook")):
         ctx["mode"] = "quick"
     if get(request_body, "via") == "voice":
         ctx["via"] = "voice"
@@ -1552,7 +1558,6 @@ async def handle(request_body, user, question, content_blocks, with_template=Fal
         conv["workbook"] = attach
     conv["updated"] = now_ms()
     before = list(conv["messages"])
-    model = await user_model(who)
     try:
         out = await converse(conv, [*content_blocks, {"type": "text", "text": context_note(ctx)}], ctx,
                              with_template or truthy(conv.get("workbook")), model=model)

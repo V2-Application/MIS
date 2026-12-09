@@ -112,6 +112,14 @@ export function DataUsed({ queries }) {
 
 const SpeechRec = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
 
+/* Which mic the Ask screens use (owner, 09-Dec-2026):
+   - Android and desktop (Windows / Linux): the device's own recogniser - words appear at once, no server wait.
+   - Apple (iPhone, iPad, Mac): the server - Sarvam, then Gemini; the device's own recogniser only if both fail.
+   A browser with no recogniser of its own (e.g. Firefox) uses the server too. */
+const IS_APPLE = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod|Macintosh|Mac OS X/.test(navigator.userAgent || '')
+  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+export const DEVICE_MIC_FIRST = !!SpeechRec && !IS_APPLE;
+
 // Chrome's speech recognition sends the audio to Google's speech service and reports failures
 // only through onerror codes. Every code becomes a sentence here - a mic that just goes quiet
 // (what this did before 30-Oct-2026) gives the user nothing to act on.

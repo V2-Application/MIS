@@ -8,7 +8,7 @@ import { pageCan } from '../services/permGate';
 import { useTheme } from '../contexts/useTheme';
 import { useMotionPrefs } from '../lib/motionPrefs';
 import V2Mark from '../components/brand/V2Mark';
-import { Markdown, STT_CREDIT_MSG, useAskVoice, useSarvamVoice } from '../components/commandCenter/askShared';
+import { DEVICE_MIC_FIRST, Markdown, STT_CREDIT_MSG, useAskVoice, useSarvamVoice } from '../components/commandCenter/askShared';
 import { VoiceCallButton } from '../components/voice/VoiceCallOverlay';
 import AskPrefs from '../components/commandCenter/AskPrefs';
 import { useCallTranscript } from '../components/voice/callTranscript';
@@ -230,6 +230,7 @@ export default function MobileAsk() {
   const [sttReady, setSttReady] = useState(false);
   const [sttDown, setSttDown] = useState(null);   // why Sarvam was dropped for this visit
   useEffect(() => {
+    if (DEVICE_MIC_FIRST) return;   // Android / desktop: the device's own recogniser, no server status needed
     getAskSttStatus().then((r) => {
       setSttReady(!!r?.configured);
       if (r?.down === 'credit') setSttDown('credit');   // Sarvam out of credit: the phone's recogniser, and say so
@@ -239,7 +240,7 @@ export default function MobileAsk() {
   const sarvamVoice = useSarvamVoice({
     text, setText, onDone, onSpeech, onFail: onSttFail, transcribe: transcribeAsk, lang: browserVoice.lang, setLang: browserVoice.setLang,
   });
-  const sarvamOn = sttReady && !sttDown && sarvamVoice.voiceOk;
+  const sarvamOn = !DEVICE_MIC_FIRST && sttReady && !sttDown && sarvamVoice.voiceOk;
   const mic = sarvamOn ? sarvamVoice : browserVoice;
   const creditNote = useRef(false);
   useEffect(() => {
@@ -790,7 +791,7 @@ export default function MobileAsk() {
             </div>
             {/* Which recogniser is in use, and what the last recording held - for a voice problem report. */}
             <div className="mt-1.5 text-[11.5px] leading-snug text-content-muted">
-              Voice: {sarvamOn ? 'Sarvam' : `phone's own${sttDown ? ` (Sarvam off: ${sttDown})` : ''}`}
+              Voice: {sarvamOn ? 'server (Sarvam, then Gemini)' : `phone's own${sttDown ? ` (Sarvam off: ${sttDown})` : ''}`}
               {sarvamOn && sarvamVoice.lastDiag && (
                 <span className="block">Last {sarvamVoice.lastDiag.at}: {sarvamVoice.lastDiag.sec} s · {sarvamVoice.lastDiag.kb} KB · {sarvamVoice.lastDiag.mime || '?'} · level {sarvamVoice.lastDiag.peak} · “{sarvamVoice.lastDiag.heard}”</span>
               )}

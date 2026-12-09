@@ -67,7 +67,7 @@ export default function AskPrefs({ compact = false }) {
               );
             })}
           </div>
-          <div className={hint}>For typed questions. Voice calls always use Standard, so they answer quickly.</div>
+          <div className={hint}>For typed questions: Standard gives a short answer, Advanced a full, detailed one with dashboard. Voice calls always use Standard, so they answer quickly.</div>
         </div>
       )}
 

@@ -8,7 +8,7 @@ import { useCallTranscript } from '../voice/callTranscript';
 import {
   getCcChatStatus, askCc, askCcWithWorkbook, downloadCcChatFile, resetCcChat, getAskSttStatus, transcribeAsk,
 } from '../../services/commandCenterApi';
-import { DataUsed, Markdown, SheetChips, STT_CREDIT_MSG, SUGGESTED, useAskVoice, useSarvamVoice } from './askShared';
+import { DataUsed, DEVICE_MIC_FIRST, Markdown, SheetChips, STT_CREDIT_MSG, SUGGESTED, useAskVoice, useSarvamVoice } from './askShared';
 import CcAnswerDashboard from './CcAnswerDashboard';
 import NeonButton from '../hud/NeonButton';
 import { useMotionPrefs } from '../../lib/motionPrefs';
@@ -26,10 +26,8 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
   const [open, setOpen] = useState(false);
   const { motionOK } = useMotionPrefs();
   const [full, setFull] = useState(false);   // full-screen chat: centred reading column, wide tables
-  const [prefsOpen, setPrefsOpen] = useState(false);   // settings popover: answer mode + voice (AskPrefs)
-  // Answer mode: 'quick' = short text answer, few data calls, no dashboard (fast); 'full' = answer + dashboard.
-  const [mode, setModeState] = useState(() => { try { return localStorage.getItem('cc-ask-mode') || 'quick'; } catch { return 'quick'; } });
-  const setMode = (m) => { setModeState(m); try { localStorage.setItem('cc-ask-mode', m); } catch { /* per-viewer nicety */ } };
+  const [prefsOpen, setPrefsOpen] = useState(false);   // settings popover: AI model (answer length) + voice (AskPrefs)
+  // Answer length follows Settings -> AI model (09-Dec-2026): Standard = short, Advanced = detailed + dashboard.
   const [status, setStatus] = useState(null);
   const [convId, setConvId] = useState(null);
   const [msgs, setMsgs] = useState([]);
@@ -44,7 +42,7 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
   const [sttReady, setSttReady] = useState(false);
   const [sttDown, setSttDown] = useState(null);
   useEffect(() => {
-    if (open && !sttReady && !sttDown) {
+    if (open && !DEVICE_MIC_FIRST && !sttReady && !sttDown) {
       getAskSttStatus().then((r) => {
         setSttReady(!!r?.configured);
         if (r?.down === 'credit') setSttDown('credit');   // Sarvam out of credit: the browser's recogniser
@@ -55,7 +53,7 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
   const sarvamVoice = useSarvamVoice({
     text, setText, onFail: onSttFail, transcribe: transcribeAsk, lang: browserVoice.lang, setLang: browserVoice.setLang, autoStopMs: 2000,
   });
-  const sarvamOn = sttReady && !sttDown && sarvamVoice.voiceOk;
+  const sarvamOn = !DEVICE_MIC_FIRST && sttReady && !sttDown && sarvamVoice.voiceOk;
   const creditNote = useRef(false);
   useEffect(() => {
     if (sttDown !== 'credit' || creditNote.current) return;
@@ -90,7 +88,7 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
     stopVoice();
     setText(''); setFile(null); setBusy(true);
     try {
-      const r = f ? await askCcWithWorkbook(f, message, convId, context) : await askCc({ conv_id: convId, message, context, mode });
+      const r = f ? await askCcWithWorkbook(f, message, convId, context) : await askCc({ conv_id: convId, message, context });
       setConvId(r.conv_id);
       // The server could not find the earlier conversation (expired after 3 h) - say so, rather
       // than let a follow-up look answered in context when it was not.
@@ -151,7 +149,7 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
             <VoiceCallButton className={iconBtn} size={16} maxMinutes={status?.voiceMaxMinutes} title={title} lang={lang} convId={convId}
                              disabled={!pageCan('run', CC)} onOpen={() => { releaseMic(); setVoiceMsg(null); }} onCallEvent={onCallEvent} />
           )}
-          <button type="button" onClick={() => setPrefsOpen((o) => !o)} title="Settings - answer mode, voice" aria-label="Settings"
+          <button type="button" onClick={() => setPrefsOpen((o) => !o)} title="Settings - AI model, voice" aria-label="Settings"
                   aria-expanded={prefsOpen} className={iconBtn}><Settings2 size={16} /></button>
           <button type="button" onClick={reset} disabled={!pageCan('run', CC)} title="New conversation" className={iconBtn}><RotateCcw size={16} /></button>
           {prefsOpen && (
@@ -273,18 +271,6 @@ function CcAskPanel({ context, onApplyView, title = 'Ask Command Center', subtit
               <button type="button" onClick={() => setFile(null)} aria-label="Remove file" className="text-content-muted hover:text-danger"><X size={12} /></button>
             </div>
           )}
-          <div className="mb-2 flex flex-wrap items-center gap-2 text-[11.5px]">
-            <span className="hud-label !text-[10.5px]">Answer</span>
-            <div className="inline-flex rounded-full border border-line bg-card p-0.5 dark:border-line-strong/60" role="radiogroup" aria-label="Answer type">
-              {[['quick', 'Quick · text only'], ['full', 'Detailed · with dashboard']].map(([k, l]) => (
-                <button key={k} type="button" role="radio" aria-checked={mode === k} onClick={() => setMode(k)} disabled={busy}
-                        className={`rounded-full px-3 py-1 font-hud text-[12px] font-medium tracking-[0.06em] ${mode === k ? 'text-white shadow-glow-1 bg-[#E31E25]' : 'text-content-secondary hover:text-content'}`}>
-                  {l}
-                </button>
-              ))}
-            </div>
-            <span className="text-content-muted">{mode === 'quick' ? 'faster, short answer' : 'full analysis, charts, PNG / PDF / Excel - takes longer'}</span>
-          </div>
           <div className="flex items-end gap-1.5">
             <input ref={fileRef} type="file" accept=".xlsx" className="hidden"
                    onChange={(e) => { setFile(e.target.files?.[0] || null); e.target.value = ''; }} />
