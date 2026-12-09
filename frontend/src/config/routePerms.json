@@ -7,7 +7,7 @@
     "signed-in user can reach it by typing the URL even when the menu hides it.",
     "inlineGated: permissions a page checks in its own code instead."
   ],
-  "generatedAt": "2026-12-03",
+  "generatedAt": "2026-12-09",
   "routes": {
     "/": [
       "home:view"
@@ -143,6 +143,9 @@
     ],
     "/mis/fest-split": [
       "sfwg_mis_fest_split:view"
+    ],
+    "/v2pulse/*": [
+      "v2pulse:view"
     ],
     "/design-system": [],
     "/m": [

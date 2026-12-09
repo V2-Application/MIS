@@ -35,6 +35,7 @@ import {
   ClipboardList, PackageSearch, GraduationCap, Scale, ShoppingCart, PackageOpen, Workflow,
   MonitorSmartphone,
 } from 'lucide-react';
+import { V2PULSE_ON, V2PULSE_NAV } from '../modules/v2pulse/nav';
 
 export const GROUPS = [
   {
@@ -168,6 +169,9 @@ export const GROUPS = [
       ],
       { to: '/sf-dump-scheduler',      label: 'Dump Scheduler',      icon: CalendarClock,
         perm: 'dump_sched:view' },
+      // V2Pulse workspace (Report Library, Masters Library, Catalogue Admin) - only when the build has
+      // VITE_FEATURE_V2PULSE=true; otherwise this list is exactly as before. See modules/v2pulse/nav.js.
+      ...(V2PULSE_ON ? [V2PULSE_NAV] : []),
     ],
   },
   {
