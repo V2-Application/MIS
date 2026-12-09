@@ -219,6 +219,13 @@ app.include_router(_api_dump_sched.router, prefix="/api/dump-scheduler", tags=["
 # plus the shared /last-load. The other /api/aks-upload slugs are AKASH pages and stay in Node.
 from .api import store_master as _api_store_master  # noqa: E402
 app.include_router(_api_store_master.router, prefix="/api/aks-upload", tags=["api"])
+# V2Pulse module (09-Dec-2026): the V2 workspace of V2Pulse under /api/v2pulse/*. Mounted ONLY when
+# FEATURE_V2PULSE=true - off, no route exists and the app is exactly as before. See app/v2pulse/.
+from . import v2pulse as _v2pulse  # noqa: E402
+if _v2pulse.enabled():
+    from .v2pulse import routes as _v2pulse_routes, jobs as _v2pulse_jobs  # noqa: E402
+    app.include_router(_v2pulse_routes.router, prefix="/api/v2pulse", tags=["v2pulse"])
+    app.add_event_handler("startup", _v2pulse_jobs.start)   # no-op unless V2PULSE_JOBS_ENABLED=true
 
 
 # Security headers, CORS, rate limits, /health - LAST, so it is the outermost layer. A no-op
