@@ -986,7 +986,9 @@ function ResultGrid({ res, busy, scaled, onSort, sortCol, sortDir, conds, onCond
                     : isAhvCol(c) && c.endsWith('C_ART_STATUS')
                       ? 'C-ART STATUS  —  DISPER of the latest ZDISC_ARTL row for this store x variant, as SAP '
                       + 'stores it: 0.3 / 0.5 / 0.7 = 30 / 50 / 70% off, 10..1900 = Rs off MRP, B1G1. Blank = no '
-                      + 'markdown row. Fills only when grouped by ST_CD and ARTICLE_NUMBER.'
+                      + 'markdown row. Grouped by ST_CD + ARTICLE_NUMBER it is that variant’s own status; on a '
+                      + 'coarser row (MAJ_CAT x GEN_ART x colour, with or without ST_CD) it is ONE value — '
+                      + 'the most recently updated store x variant status in the row.'
                     : isAhvCol(c)
                       ? 'ARTICLE H/V  —  the GENERIC article’s GP-PSF against its category’s over TD, last 7 days '
                       + 'and last 4 weeks (area = (sale qty + 0001/0006 stock qty) × store sq ft per fixture ÷ '

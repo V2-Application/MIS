@@ -247,6 +247,18 @@ async def _sf_keep_warm_startup():
     from . import sfdb as _sfdb
     _sfdb.start_keep_warm()
 
+    # Read the Report Builder's month lists once now (the Disp vs Sale one takes 6-23 s), so the
+    # first Reports page open after a restart does not wait for them. Daemon thread, best-effort.
+    import threading
+
+    def _warm_axes():
+        try:
+            from .routes.sf_mis_report import warm_mv_axes
+            warm_mv_axes()
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger(__name__).warning("month-axis warm-up failed: %s", e)
+    threading.Thread(target=_warm_axes, daemon=True, name="mv-axis-warm").start()
+
 
 @app.on_event("startup")
 async def _front_door_startup():

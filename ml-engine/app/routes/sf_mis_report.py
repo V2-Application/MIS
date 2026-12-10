@@ -1113,14 +1113,56 @@ for _lvl in ASA_LEVELS:
 _MV_CACHE = {}
 
 
+_MV_REFRESHING = set()                          # keys with a background re-read in flight
+_MV_LOCK = threading.Lock()
+
+
 def _mv_axis(key, fresh=False):
     """(months, rdcs, state) - what a month-view source holds now. Cached like the month
-    catalogue; the Sync hook passes fresh=True so a republish never builds against an old list."""
+    catalogue; the Sync hook passes fresh=True so a republish never builds against an old list.
+
+    STALE-WHILE-REVALIDATE (10-Dec-2026). Past its TTL a cached list is still returned at once and
+    re-read on a background thread. SELECT DISTINCT MONTH_ID over VW_MIS_DISP_VS_SALE takes 6-23 s
+    (the view builds its whole join to answer it), and every TTL expiry used to make the next
+    Reports page open - or report run - wait for it. A month list changes a few times a month, so
+    one that is a few minutes old is right; only the very first read after a restart blocks, and
+    warm_mv_axes() takes that one at startup."""
     key = _MV_SPECS[key].get("axis") or key      # specs reading one shared month list
+    c = _MV_CACHE.get(key)
+    # An EMPTY list read successfully is cached too (a failed read is never stored - see
+    # _mv_axis_read): four of the grids hold no month yet, and re-reading them on every call put
+    # four Snowflake round trips - each a fresh login while the pool was busy - on every open.
+    if not fresh and c is not None:
+        if time.time() - c["at"] >= _MONTH_CACHE_TTL:
+            with _MV_LOCK:
+                start = key not in _MV_REFRESHING
+                _MV_REFRESHING.add(key)
+            if start:
+                threading.Thread(target=_mv_refresh_bg, args=(key,), daemon=True,
+                                 name=f"mv-axis-{key}").start()
+        return c["months"], c["rdcs"], c["state"]
+    return _mv_axis_read(key)
+
+
+def _mv_refresh_bg(key):
+    try:
+        _mv_axis_read(key)
+    finally:
+        with _MV_LOCK:
+            _MV_REFRESHING.discard(key)
+
+
+def warm_mv_axes():
+    """Read every month list once, off the request path (startup). Best-effort: a failure is
+    logged by _mv_axis_read and the first request reads it instead."""
+    for k in {s.get("axis") or k for k, s in _MV_SPECS.items()}:
+        _mv_axis_read(k)
+
+
+def _mv_axis_read(key):
+    """Read one month list from Snowflake and store it. On failure: the last good list, if any."""
     spec, now = _MV_SPECS[key], time.time()
     c = _MV_CACHE.get(key)
-    if not fresh and c and c["months"] and now - c["at"] < _MONTH_CACHE_TTL:
-        return c["months"], c["rdcs"], c["state"]
     try:
         conn = base._conn()
         try:
@@ -1773,8 +1815,9 @@ AHV_NOTE = ("ARTICLE H/V labels the GENERIC article by its GP-PSF against its ca
             "C-ART STATUS is DISPER of the latest ZDISC_ARTL row for the store x variant, as stored "
             "(0.5 = 50%, 250 = Rs 250 off MRP, B1G1); grouped by ST_CD + ARTICLE_NUMBER it is the "
             "variant's own status, grouped by ST_CD and coarser product keys (MAJ_CAT, DIV ...) it "
-            "takes the value of the most recently updated variant row in that group; "
-            "blank without ST_CD. Both fill the rows other measures produce, so pick at least one "
+            "takes the value of the most recently updated variant row in that group; without "
+            "ST_CD it is ONE value per MAJ_CAT x GEN_ART x colour (vendor, MRP ... do not split it) - the most recently "
+            "updated store x variant status in the row's group, across the report's stores. Both fill the rows other measures produce, so pick at least one "
             "other measure.")
 
 
@@ -1787,7 +1830,17 @@ def _ahv_fills(dims):
     if "GEN_ART_NUMBER" not in dims and "ARTICLE_NUMBER" not in dims:
         return False
     store_dims = {"ST_CD", base.PLANT_COL, base.FLR_COL} | set(base.STORE_ATTRS)
-    return all(c in PV_ART_DIMS or (c in store_dims and "ST_CD" in dims) for c in dims)
+    return all(c in PV_ART_DIMS or (c in store_dims and "ST_CD" in dims)
+               or (c == ALC_TYPE_COL and _alc_type_follows(dims)) for c in dims)
+
+
+def _alc_type_follows(dims):
+    """ART_TYPE_FINAL is per store x gen article x colour (see ALC_TYPE_COL), so with ST_CD and a
+    gen / variant key in the grouping it adds no rows of its own - the row is still one store and
+    one article, and H/V and C-ART still fill (10-Dec-2026: ST-MJ-GEN-CLR's C-ART went blank the
+    day ART_TYPE_FINAL joined its grouping). Without those keys it splits rows by type, and a
+    store-level label cannot be split the same way, so they stay blank."""
+    return "ST_CD" in dims and ("GEN_ART_NUMBER" in dims or "ARTICLE_NUMBER" in dims)
 
 
 def _cart_fills(dims):
@@ -1796,20 +1849,27 @@ def _cart_fills(dims):
 
 
 def _cart_roll(dims):
-    """True when rows are ONE store but MANY variants (store x MAJ_CAT, store x DIV ...).
+    """True when a row holds MANY (store, variant) statuses: one store x many variants (store x
+    MAJ_CAT, store x DIV ...) or - since 10-Dec-2026 - no store at all (DC-MJ-GEN-CLR: MAJ_CAT x
+    GEN_ART x colour over every store, which used to blank because it has no ST_CD).
 
     C-ART STATUS is then rolled UP bottom-up: every (store, variant) status from cart_sql is mapped
-    to the row's product keys through the product master, and the row takes ONE value - the
-    status of the most recently updated variant row in the group (UDATE, ERDAT, VERSION). Never
+    to the row's keys through the product / store masters, and the row takes ONE value - the status
+    of the most recently updated row in the group (UDATE, ERDAT, VERSION), whichever store it is
+    in. The report's store filters (RDC_CD, ST_STAT ...) narrow the stores it is picked from. Never
     summed - 0.5 is 50%, 150 is Rs 150 off MRP, B1G1 a scheme. One row per key, so no fan-out.
     """
-    if "ST_CD" not in dims or "ARTICLE_NUMBER" in dims:
+    if _cart_fills(dims) or not any(c in PV_ART_DIMS for c in dims):
         return False
     store_dims = {"ST_CD", base.PLANT_COL, base.FLR_COL} | set(base.STORE_ATTRS)
-    return all(c in PV_ART_DIMS or c in store_dims or c == "DT" for c in dims)
+    return all(c in PV_ART_DIMS or c in store_dims or c == "DT"
+               or (c == ALC_TYPE_COL and _alc_type_follows(dims)) for c in dims)
 
 
 CART_COL = f"E_{AHV_PERIOD}__{AHV_CART}"
+# The product keys a C-ART roll-up picks its ONE value on (see the C-ART block in the builder).
+_CART_ID_DIMS = {"MAJ_CAT", "GEN_ART_NUMBER", "ARTICLE_NUMBER", "NEW_COLOR_CODE", "COLOR_CODE",
+                 "COLOR", "SIZE_1"}
 
 
 def _cart_conds(defn):
@@ -5052,8 +5112,16 @@ def _build_sql_core(defn, from_date, to_date, anchor_sql=None, saved_conds=None)
     # Coarser than store x variant: roll up bottom-up (see _cart_roll) - variant statuses mapped to
     # the row's keys through the product master, latest-updated one kept. One row per key.
     if cart_on and cart_roll:
-        ck = [c for c in dims if c != "DT"]
+        # ART_TYPE_FINAL is not a key here: it follows the row's store + article (see
+        # _alc_type_follows) and cart_sql's rows cannot resolve it.
+        ck = [c for c in dims if c not in ("DT", ALC_TYPE_COL)]
         c_store = {"ST_CD", base.PLANT_COL, base.FLR_COL} | set(base.STORE_ATTRS)
+        # ARTICLE-KEYED rows pick on the article's IDENTITY only - the store columns grouped plus
+        # MAJ_CAT / GEN_ART / variant / colour / size - never on descriptive attributes (vendor,
+        # MRP, fabric, description ...). Asked 10-Dec-2026 on DC-MJ-GEN-CLR: one MAJ_CAT x GEN_ART x
+        # colour = ONE C-ART value, even when a vendor or MRP split puts it on several rows.
+        if "GEN_ART_NUMBER" in ck or "ARTICLE_NUMBER" in ck:
+            ck = [c for c in ck if c in c_store or c in _CART_ID_DIMS]
         c_ok = PV_ART_DIMS | c_store
         c_defn = {**defn, "group_by": ck, "stock_tags": [],
                   "filters": {k: v for k, v in defn["filters"].items() if k in c_ok},

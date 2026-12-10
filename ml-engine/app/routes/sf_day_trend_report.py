@@ -168,6 +168,14 @@ def _clean_def(d):
         return out
     out_space = ({"avg_fixture": trend.avg_fixture(d.get("avg_fixture"))}
                  if any(m in trend.SPACE_KEYS for m in meas) else {})
+    # SALE_OFFER (user 2026-12-10): the sale measures THIS report's editor lists - the rest are
+    # hidden from its Sale list only, every other report keeps the full list. Always holds the
+    # picked ones, so nothing picked can be hidden. Absent = the full list.
+    if d.get("sale_offer"):
+        offer = {str(m).upper() for m in d.get("sale_offer") or []}
+        out_space["sale_offer"] = [m for m in trend.SALE_MEASURES
+                                   if (m in offer or m in meas) and m not in trend.SPACE_KEYS
+                                   and m not in (trend.SPACE_MEAS, trend.SPACE_DAY_MEAS)]
     return {**out_space,
             "group_by": gb, "stock_tags": tags, "measures": meas, "filters": flt,
             "dim_filters": conds(d.get("dim_filters"), lambda c: c in trend.ALL_DIMS, "a dimension"),

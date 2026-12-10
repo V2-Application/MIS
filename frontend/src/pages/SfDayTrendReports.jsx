@@ -120,6 +120,10 @@ export function SfDayTrendReportManager() {
   // The SPACE columns are their own section, one pick each - not in the day-wise Sale list.
   const saleMeas = defMeas.filter(m => !isSpace(m));
   const spaceMeas = defMeas.filter(isSpace);
+  // SALE_OFFER - this report's own Sale list (the unselected ones hidden for this report only).
+  const saleOffer = Array.isArray(d?.sale_offer) && d.sale_offer.length ? d.sale_offer : null;
+  const saleOptions = (isMonth ? monthMeas : (meta?.measures || []))
+    .filter(m => !isSpace(m) && (!saleOffer || saleOffer.includes(m) || saleMeas.includes(m)));
   const setSpaceMeas = (v) => setDef('measures', [...allMeas.filter(m => !isSpace(m)), ...SP_ALL.filter(k => v.includes(k))]);
 
   const openEditor = (r) => {
@@ -279,7 +283,20 @@ export function SfDayTrendReportManager() {
       hint: isMonth
         ? "The month's own sale, summed over its days. The PSF / STR / AVG measures are day-window KPIs - Day reports only."
         : "The day's own sale, never a window. SALE-PSF / GP-PSF / STK-PSF and STR go in each day's block and get TD / L7D / L30D / MTD columns; AVG-* are those four windows only.",
-      body: <PickList title="Sale measures" groups={{ '': (isMonth ? monthMeas : (meta?.measures || [])).filter(m => !isSpace(m)) }} value={saleMeas}
+      body: <PickList title="Sale measures" groups={{ '': saleOptions }} value={saleMeas}
+              footer={(
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {saleOffer ? (<>
+                    <span className="text-gray-500">This report lists only its {saleOptions.length} measure(s) - the other reports keep the full list.</span>
+                    <button type="button" onClick={() => setDef('sale_offer', null)}
+                      className="px-2 py-1 rounded-lg border border-gray-300 dark:border-gray-600 font-semibold text-cyan-700 dark:text-cyan-300 hover:bg-gray-50 dark:hover:bg-gray-700">Show all measures</button>
+                  </>) : (
+                    <button type="button" disabled={!saleMeas.length} onClick={() => setDef('sale_offer', saleMeas)}
+                      className="px-2 py-1 rounded-lg border border-gray-300 dark:border-gray-600 font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-40">
+                      Hide unselected (this report only)</button>
+                  )}
+                  <span className="text-gray-400">Saved with the report.</span>
+                </div>)}
               labelOf={measLabel}
               onChange={v => setDef('measures', [...(isMonth ? allMeas.filter(x => !monthMeas.includes(x) && !isSpace(x)) : []), ...v, ...allMeas.filter(isSpace)])}
               height="max-h-[30rem]" cols={WIDE} /> },
