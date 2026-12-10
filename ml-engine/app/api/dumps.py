@@ -384,6 +384,10 @@ class EngineResponse:
             except TimeoutError:
                 fut.cancel()
                 raise self._timeout() from None
+            # Once bytes flow, the budget is an IDLE limit: a big export that keeps streaming for
+            # longer than the budget (10-Dec ST-MJ-GEN-CLR-MKT: cut at 30 min while still writing)
+            # must not be killed; only a stream that goes silent for the whole budget is.
+            self._deadline = time.monotonic() + self._budget
             for it in items:
                 if it is None:
                     self._done = True

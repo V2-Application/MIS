@@ -48,6 +48,9 @@ KEEP_H = int(os.getenv("MIS_SNAP_KEEP_H", "36"))
 # The build's own statement limit. One build replaces what used to be hundreds of exports, so it
 # gets the warehouse's full allowance rather than the export's 30 minutes.
 BUILD_TIMEOUT_S = int(os.getenv("MIS_SNAP_TIMEOUT_S", "7200"))
+# SCHEMA.TABLE names refreshed during the day that must not force a rebuild (see _fingerprint).
+FP_IGNORE = {n.strip().upper() for n in
+             (os.getenv("MIS_SNAP_FP_IGNORE") or "GOLD.HUB_INTRANSIT_HU_ART").split(",") if n.strip()}
 ENABLED = not re.match(r"^(0|false|no|off)$", (os.getenv("MIS_DUMP_SNAPSHOT") or "1").strip(), re.I)
 
 _IST = timezone(timedelta(hours=5, minutes=30))
@@ -65,9 +68,16 @@ def _lock(name):
 
 
 def _fingerprint(cur, sql):
-    """Newest LAST_ALTERED among the BASE TABLES the query names (DML moves it), or '' if unknown."""
+    """Newest LAST_ALTERED among the BASE TABLES the query names (DML moves it), or '' if unknown.
+
+    Tables refreshed all day long (FP_IGNORE) are left out: a snapshot is the day's ONE build, made
+    after the morning load (the V2Pulse way, 03-Dec owner). Counting them rebuilt the whole report for
+    every later dump - 10-Dec ST-MJ-GEN-CLR (16M rows) was built at 06:30 and again at 07:38 for
+    ST-MJ-GEN-CLR-MKT only because GOLD.HUB_INTRANSIT_HU_ART had been refreshed in between.
+    MAX_AGE_MIN still bounds how old a reused build can be.
+    """
     names = sorted({f"{s.upper()}.{t.upper()}" for s, t in _TBL_RE.findall(sql)
-                    if not t.upper().startswith(SNAP_PREFIX)})
+                    if not t.upper().startswith(SNAP_PREFIX)} - FP_IGNORE)
     if not names:
         return ""
     lits = ", ".join("'" + n.replace("'", "''") + "'" for n in names)
