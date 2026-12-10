@@ -1870,14 +1870,29 @@ def register(schedule):
 
 
 # ── Boot: reap this host's orphans, sweep staging, load + register ───────────────────────────
+# Scheduled runs a restart cut off are started once more when the service is back. Every push to main
+# restarts the production server: on 09-Dec five pushes killed ten scheduled dumps (10:45, 11:09,
+# 12:52, 14:04, 15:44), and nothing ran them again until the next day. Only SCHEDULED runs that
+# started within RESTART_RETRY_MAX_AGE_MIN, and never a run that was itself such a retry, so two
+# restarts in a row cannot loop. RESTART_RETRY=0 turns it off.
+RESTART_RETRY = not re.match(r"^(0|false|no|off)$", trim(os.getenv("DUMP_RESTART_RETRY") or "1"), re.I)
+RESTART_RETRY_MAX_AGE_MIN = int(os.getenv("DUMP_RESTART_RETRY_MAX_AGE_MIN") or "360")
+RESTART_RETRY_DELAY_S = int(os.getenv("DUMP_RESTART_RETRY_DELAY_S") or "90")
+RESTART_RETRY_BY = "auto: re-run after service restart"
+_reaped: list = []
+
+
 def reap_orphan_runs():
     try:
         def tx_fn(tx):
-            ids = [int(r["ID"]) for r in tx.query(f"""SELECT ID FROM {D.T['RUN']}
+            rows = tx.query(f"""SELECT ID, SCHEDULE_ID, TRIGGER_TYPE, TRIGGERED_BY,
+                   DATEDIFF(MINUTE, STARTED_AT, CURRENT_TIMESTAMP()) AS AGE_MIN FROM {D.T['RUN']}
          WHERE STATUS IN ('RUNNING','QUEUED') AND (HOST_NAME = @host OR HOST_NAME IS NULL)
-           AND SCHEDULE_ID IN (SELECT ID FROM {D.T['SCHEDULE']} WHERE {owned_kind_sql()})""", {"host": INSTANCE})]
+           AND SCHEDULE_ID IN (SELECT ID FROM {D.T['SCHEDULE']} WHERE {owned_kind_sql()})""", {"host": INSTANCE})
+            ids = [int(r["ID"]) for r in rows]
             if not ids:
                 return 0
+            _reaped[:] = [dict(r) for r in rows]
             lst = ", ".join(str(i) for i in ids)
             tx.exec(f"""UPDATE {D.T['RUN']}
           SET STATUS='FAILED', COMPLETED_AT=CURRENT_TIMESTAMP(),
@@ -1998,6 +2013,51 @@ def _sweep_root(base):
         log.warning("[dump-sched] sweep staging (%s): %s", base, e)
 
 
+def interrupted_to_retry(reaped, schedules) -> list:
+    """The schedules whose reaped run should start again: SCHEDULED, recent, not a retry, still
+    enabled and running on this host. One entry per schedule."""
+    by_id = {js_str(s.get("ID")): s for s in schedules}
+    out, seen = [], set()
+    for r in reaped:
+        sid = js_str(r.get("SCHEDULE_ID"))
+        s = by_id.get(sid)
+        if (not s or sid in seen or js_str(r.get("TRIGGER_TYPE")).upper() != "SCHEDULED"
+                or js_str(r.get("TRIGGERED_BY") or "") == RESTART_RETRY_BY
+                or (to_number(r.get("AGE_MIN")) or 0) > RESTART_RETRY_MAX_AGE_MIN
+                or not truthy(s.get("ENABLED")) or not runs_here(s) or not owns_view_kind(s.get("VIEW_KIND"))):
+            continue
+        seen.add(sid)
+        out.append(s)
+    return out
+
+
+def retry_interrupted(schedules):
+    """Start once more, after RESTART_RETRY_DELAY_S, the scheduled runs this boot reaped."""
+    if not RESTART_RETRY or not _reaped:
+        return
+    todo = interrupted_to_retry(_reaped, schedules)
+    _reaped.clear()
+    if not todo:
+        return
+
+    def go():
+        for s in todo:
+            config = None
+            try:
+                config = json.loads(s["CONFIG_JSON"]) if s.get("CONFIG_JSON") else None
+            except ValueError:
+                pass
+            log.info("[dump-sched] %s: re-running the scheduled dump a restart interrupted", s.get("NAME"))
+            _bg(run_schedule, s["ID"], {"trigger": "SCHEDULED", "viewKind": s.get("VIEW_KIND"), "config": config,
+                                        "timeoutMin": s.get("TIMEOUT_MIN") or None, "name": s.get("NAME"),
+                                        "user": RESTART_RETRY_BY})
+    t = threading.Timer(RESTART_RETRY_DELAY_S, go)
+    t.daemon = True
+    t.start()
+    log.info("[dump-sched] %s interrupted scheduled run(s) will re-run in %ss: %s", len(todo),
+             RESTART_RETRY_DELAY_S, ", ".join(js_str(s.get("NAME")) for s in todo))
+
+
 def init_dump_scheduler():
     """initDumpScheduler. Crons off (DUMP_SCHEDULER_ENABLED=0, dev): another instance (production) owns
     these schedules, so its runs and staging are left alone - reaping here could kill a dump it is writing now."""
@@ -2009,6 +2069,8 @@ def init_dump_scheduler():
      FROM {D.T['SCHEDULE']} WHERE ENABLED = TRUE""")
     for s in rows:
         register(s)
+    if SCHEDULER_ENABLED:
+        retry_interrupted(rows)
     log.info("[dump-sched] %s app: %s of %s enabled schedule(s) registered as host \"%s\"%s", APP_MODULE,
              len(tasks), len(rows), INSTANCE,
              "" if SCHEDULER_ENABLED else " (DUMP_SCHEDULER_ENABLED=0 - crons off, Run now still works)")
