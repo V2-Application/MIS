@@ -138,12 +138,45 @@ SPACE_COLS = [("AVG-FIXTURE", "AVG_FIXTURE"), ("AVG-DENSITY", "AVG_DENSITY"),
               ("PER-PC-AREA", "PER_PC_AREA")]
 CO_DENSITY_TBL = "V2RETAIL.BRONZE.BUDGET_AVG_DENST_CO_DENST"
 DEFAULT_AVG_FIXTURE = 22
+# SPACE DAY COLUMNS (user 2026-12-10) - five more columns at the END of every day's block, on the
+# SPACE band's PER-PC-AREA (so picking them turns the SPACE band on). Day mode only. TOTAL STOCK =
+# the picked stock tags added up (0001 + 0006 on DC-MJ-CLR-TR). Every "isnull(..., 0)" reads 0:
+#   SALE_AREA   = (SALE-Q + TOTAL STOCK Q) x PER-PC-AREA
+#   SALE_PSF    = SALE-V / SALE_AREA          GP_PSF = GM-V / SALE_AREA
+#   TTL_STK_PSF = TOTAL STOCK V / SALE_AREA
+#   STR_K       = 'K' when TOTAL STOCK V > 0 and SALE-V <= 0, else TOTAL STOCK V / (SALE-V - GM-V)
+#                 (text, because of the K; the Excel export writes the numbers as numbers)
+# Underscored names so they never collide with the store-space-plan SALE-PSF / GP-PSF / STR.
+SPACE_DAY_MEAS = "SPACE_DAY"
+SPACE_DAY_COLS = ["SALE_AREA", "SALE_PSF", "GP_PSF", "TTL_STK_PSF", "STR_K"]
+STR_K_COL = "STR_K"
+# EACH SPACE COLUMN IS ITS OWN PICK (user 2026-12-10: "separate radio button"). SP_ keys, because
+# SALE_PSF / GP_PSF are already the store-space-plan measures' keys. SPACE_MST / SPACE_DAY above are
+# the earlier group picks and still mean "all three" / "all five" (expand_space).
+SPACE_ROW = [("SP_AVG_FIXTURE", "AVG-FIXTURE", "AVG_FIXTURE"),
+             ("SP_AVG_DENSITY", "AVG-DENSITY", "AVG_DENSITY"),
+             ("SP_PER_PC_AREA", "PER-PC-AREA", "PER_PC_AREA")]
+SPACE_ROW_KEYS = [k for k, _l, _v in SPACE_ROW]
+SPACE_DAY = {f"SP_{c}": c for c in SPACE_DAY_COLS}
+SPACE_DAY_KEYS = list(SPACE_DAY)
+SPACE_KEYS = SPACE_ROW_KEYS + SPACE_DAY_KEYS
+
+
+def expand_space(keys):
+    """The group picks SPACE_MST / SPACE_DAY as their columns' own keys, order kept."""
+    out = []
+    for k in keys:
+        for x in (SPACE_ROW_KEYS if k == SPACE_MEAS else SPACE_DAY_KEYS if k == SPACE_DAY_MEAS else [k]):
+            if x not in out:
+                out.append(x)
+    return out
 MEAS_LABEL = {**RAW_LABEL,
               **{m: m.replace("_", "-") for m in [*PSF_MEAS, STR_MEAS, *AVG_MEAS]},
               "GND_ACTUAL_NEW": "GND-ACTUAL_NEW", "GND_BIG_SIZE_GND": "GND-BIG_SIZE_GND",
               "FLR_INSTALLED_FIX": "FLR-INSTALLED_FIX", "FLR_FL_AREA": "FLR-FL_AREA",
               FINAL_MEAS: "FINAL-AREA",
-              SPACE_MEAS: "AVG-FIXTURE / AVG-DENSITY / PER-PC-AREA"}
+              **{k: v.replace("_", " ") for k, _l, v in SPACE_ROW},
+              **{k: c for k, c in SPACE_DAY.items()}}
 
 
 def avg_fixture(v):
@@ -157,9 +190,10 @@ def avg_fixture(v):
     return int(f) if f == int(f) else round(f, 4)
 
 
-def space_cols():
-    """The SPACE band's column names on the page / export ('AVG-FIXTURE MST' ...)."""
-    return [f"{lab} {SPACE_BAND}" for lab, _v in SPACE_COLS]
+def space_cols(meas):
+    """The SPACE band's picked columns: [(key, page / export name 'AVG-FIXTURE MST', view name)]."""
+    have = set(meas)
+    return [(k, f"{lab} {SPACE_BAND}", v) for k, lab, v in SPACE_ROW if k in have]
 # THE WINDOWS every averaged KPI gets, the proc's own (TD / MTD / L7D / 30D) and anchored the same
 # way - on the LAST day, which here is the picked To date. A window always reads its whole span,
 # even when From is later: L30D means thirty days whatever the sheet shows, so the query reaches
@@ -285,8 +319,11 @@ def _tags(requested):
 def _measures(requested):
     if not requested:
         return list(DEFAULT_MEASURES)
-    want = {str(m).strip().upper() for m in requested}
+    want = set(expand_space([str(m).strip().upper() for m in requested]))
     picked = [m for m in SALE_MEASURES if m in want]
+    # SPACE is its own section: picked alone, the sheet keeps the default sale measures.
+    if picked and set(picked) <= set(SPACE_KEYS):
+        picked = list(DEFAULT_MEASURES) + picked
     if not picked:
         raise HTTPException(400, f"unknown sale measure(s); expected some of {SALE_MEASURES}")
     return picked
@@ -321,8 +358,10 @@ def day_cols(tags, meas, stock_total="add"):
         stk = []
     if stock_total in ("add", "only") and len(tags) > 1:
         stk += [f"{STK_TOTAL}-STK-Q", f"{STK_TOTAL}-STK-V"]
-    return stk + [MEAS_LABEL[m] for m in meas
-                  if m not in AVG_MEAS and m not in GND_MEAS and m not in (FINAL_MEAS, SPACE_MEAS)]
+    return (stk + [MEAS_LABEL[m] for m in meas
+                   if m not in AVG_MEAS and m not in GND_MEAS
+                   and m not in (FINAL_MEAS, SPACE_MEAS, SPACE_DAY_MEAS) and m not in SPACE_KEYS]
+            + [c for k, c in SPACE_DAY.items() if k in meas])
 
 
 def window_days(to_date):
@@ -346,8 +385,9 @@ def summary_bands(meas, to_date):
     picked = [m for m in WIN_MEAS if m in set(meas)]
     out = []
     # SPACE first, right after the grain: row constants, not a window.
-    if SPACE_MEAS in set(meas):
-        out.append(("SPACE", space_cols(), "master"))
+    row = [n for _k, n, _v in space_cols(meas)]
+    if row:
+        out.append(("SPACE", row, "master"))
     if picked:
         wd = window_days(to_date)
         for w in WINDOWS:
@@ -726,7 +766,7 @@ def _build(req, view=False, stage1=None):
     if month:
         # A month block carries the plain sale measures; the day-window KPIs are dropped (see
         # _is_month). A pick of nothing else falls back to the default sale measures.
-        meas = ([m for m in meas if m in RAW_LABEL] or list(DEFAULT_MEASURES))             + [m for m in meas if m in GND_MEAS or m == SPACE_MEAS]
+        meas = ([m for m in meas if m in RAW_LABEL] or list(DEFAULT_MEASURES))             + [m for m in meas if m in GND_MEAS or m in SPACE_ROW_KEYS]
     # FINAL AREA is built on AVG-AREA L30D, so picking it puts its input on the sheet too.
     final = FINAL_MEAS in meas
     if final and "AVG_AREA" not in meas:
@@ -737,6 +777,7 @@ def _build(req, view=False, stage1=None):
     wins = [m for m in WIN_MEAS if m in meas]           # band order, as summary_bands lists them
     want_str = STR_MEAS in meas
     need_area = bool(psf) or "AVG_AREA" in avgs
+    space_day = any(k in meas for k in SPACE_DAY_KEYS) and not month
     store_only = bool(getattr(req, "store_only", False))
     dc_only = bool(getattr(req, "dc_only", False))
     v2r = getattr(req, "v2r_plants", None)
@@ -872,6 +913,7 @@ def _build(req, view=False, stage1=None):
     # SHOWN range, as before - the facts may now be read further back for the windows.
     shown = f'g."__DT" BETWEEN {dq(days[-1])} AND {dq(b)}'
     s_cols = list(dict.fromkeys([*raw, *(c for c, _al in mc_sale),
+                                 *(["SALE_Q", "SALE_V", "GM_V"] if space_day else []),
                                  *(AVG_MEAS[m][0] for m in avgs if AVG_MEAS[m][1] == "sale")]))
     s1 = [f'SUM(f.{c}) AS "__S_{c}"' for c in s_cols]
     s1 += [f'SUM(CASE WHEN sp.HAS_AREA = 1 THEN f.{PSF_MEAS[m][0]} END) AS "__H_{m}"'
@@ -885,6 +927,10 @@ def _build(req, view=False, stage1=None):
                 f'AS "{day_col(lab(d), MEAS_LABEL[m])}"'
                 for d in days for m in raw]
     sale_sel += [f'SUM(CASE WHEN {shown} THEN g."__S_{c}" END) AS "{al}"' for c, al in mc_sale]
+    if space_day:
+        # The SPACE day columns' inputs, per shown day: sale qty, sale value, GM.
+        sale_sel += [f'SUM(CASE WHEN {on_day(d)} THEN g."__S_{c}" END) AS "__X{k}_{key[d]}"'
+                     for d in days for c, k in (("SALE_Q", "SQ"), ("SALE_V", "SV"), ("GM_V", "GM"))]
     # Hidden, per shown-or-window day: the PSF numerators (only where the row has area) and the cost
     # of sale STR divides; per window: the AVG_* sale totals.
     sale_sel += [f'SUM(CASE WHEN {on_day(d)} THEN g."__H_{m}" END) AS "__PSF_{m}_{key[d]}"'
@@ -957,6 +1003,11 @@ def _build(req, view=False, stage1=None):
             if mode in ("add", "only") and len(tags) > 1:
                 stk_sel.append(f'{total_day(m, d)} AS "{day_col(lab(d), f"{STK_TOTAL}-STK-{m}")}"')
     # The measure conditions' hidden stock columns: the tag (or the total) on the LAST day.
+    if space_day:
+        # ... and the picked tags' TOTAL stock qty / value, per shown day.
+        for d in days:
+            stk_sel.append(f'{total_day("Q", d)} AS "__XTQ_{key[d]}"')
+            stk_sel.append(f'{total_day("V", d)} AS "__XTV_{key[d]}"')
     for cid, al in mc_stk:
         kind, t = cid.split(":", 1)
         idx = range(len(tags)) if t == STK_TOTAL else [tags.index(t)]
@@ -991,14 +1042,14 @@ def _build(req, view=False, stage1=None):
     expr_of = {}
     # SPACE first (summary_bands' order): the fixture number, the CO density master by MAJ_CAT,
     # and IFERROR(fixture / density, 0).
-    space = SPACE_MEAS in meas
+    space = any(k in meas for k in SPACE_KEYS)
     if space:
         fix = avg_fixture(getattr(req, "avg_fixture", None))
         den = ('cd.DEN' if "MAJ_CAT" in dims else "NULL::NUMBER(18,4)")
-        f_col, d_col, p_col = space_cols()
-        expr_of[f_col] = f"{fix}::NUMBER(18,4)"
-        expr_of[d_col] = den
-        expr_of[p_col] = f"IFF(NVL({den},0) = 0, 0, ROUND({fix} / {den}, 6))"
+        row_expr = {"SP_AVG_FIXTURE": f"{fix}::NUMBER(18,4)", "SP_AVG_DENSITY": den,
+                    "SP_PER_PC_AREA": f"IFF(NVL({den},0) = 0, 0, ROUND({fix} / {den}, 6))"}
+        for k, n, _v in space_cols(meas):
+            expr_of[n] = row_expr[k]
     expr_of.update({win_col(m, w): avg_expr[f"{m}@{w}"]
                     for w in (WINDOWS if wins else ()) for m in wins})
     # FINAL AREA, then GND, after the windows and before the day blocks - summary_bands' order.
@@ -1013,10 +1064,28 @@ def _build(req, view=False, stage1=None):
     blocks = day_cols(tags, meas, mode)
     sale_set = {MEAS_LABEL[m] for m in raw}
     kpi_of = {MEAS_LABEL[m]: m for m in [*psf, *([STR_MEAS] if want_str else [])]}
+    if space_day:
+        ppc = f"NVL(DIV0({fix}, {den}), 0)"          # PER-PC-AREA, unrounded
+
+    def space_day_expr(c, d):
+        k = key[d]
+        sq, sv, gm = (f'NVL(sa."__X{x}_{k}",0)' for x in ("SQ", "SV", "GM"))
+        tq, tv = (f'NVL(st."__X{x}_{k}",0)' for x in ("TQ", "TV"))
+        area = f"(({sq} + {tq}) * {ppc})"
+        if c == "SALE_AREA":
+            return f"ROUND({area}, 4)"
+        if c == STR_K_COL:
+            return (f"IFF({tv} > 0 AND {sv} <= 0, 'K', "
+                    f"TO_VARCHAR(ROUND(DIV0({tv}, {sv} - {gm}), 4)))")
+        num = {"SALE_PSF": sv, "GP_PSF": gm, "TTL_STK_PSF": tv}[c]
+        return f"IFF({area} > 0, ROUND({num} / {area}, 4), 0)"
+
     for d in days:
         for c in blocks:
             name = day_col(lab(d), c)
-            if c in kpi_of:
+            if space_day and c in SPACE_DAY_COLS:   # the picked ones only (day_cols)
+                expr_of[name] = space_day_expr(c, d)
+            elif c in kpi_of:
                 expr_of[name] = day_kpi(kpi_of[c], d)
             else:
                 expr_of[name] = f'{"sa" if c in sale_set else "st"}."{name}"'
@@ -1024,7 +1093,7 @@ def _build(req, view=False, stage1=None):
     vname = {}
     if view:
         if space:
-            vname.update({c: v for c, (_l, v) in zip(space_cols(), SPACE_COLS)})
+            vname.update({n: v for _k, n, v in space_cols(meas)})
         vname.update({win_col(m, w): f"{w} {MEAS_LABEL[m]}" for w in (WINDOWS if wins else ())
                       for m in wins})
         vname.update({day_col(lab(d), c): f"{'M' if month else 'D'}{off(d)} {c}"
@@ -1471,7 +1540,8 @@ def _trend_params_body():
             "dims": [{"label": g, "cols": cols} for g, cols in DIM_GROUPS],
             "allDims": ALL_DIMS, "defaultDims": DEFAULT_DIMS,
             "articleDims": sorted(ARTICLE_DIMS),
-            "measures": SALE_MEASURES, "measureLabels": MEAS_LABEL,
+            "measures": [m for m in SALE_MEASURES
+                         if m not in (SPACE_MEAS, SPACE_DAY_MEAS) and m not in SPACE_KEYS], "measureLabels": MEAS_LABEL,
             "defaultMeasures": DEFAULT_MEASURES,
             # The SAME stock-tag catalogue the variant grid offers, composites, rule tags and
             # picks included - so TOTAL_STORE_STOCK or MSA can be a column here too.
@@ -1487,9 +1557,12 @@ def _trend_params_body():
             # month how many days of stock were summed - before Apr-2026 that is ONE month-end
             # reading, which the page has to say beside the numbers.
             "maxMonths": MAX_MONTHS, "defaultMonths": DEFAULT_MONTHS,
-            "monthMeasures": list(RAW_LABEL) + list(GND_MEAS) + [SPACE_MEAS],
+            "monthMeasures": list(RAW_LABEL) + list(GND_MEAS),
             "monthCoverage": month_cov,
-            "spaceMeasure": SPACE_MEAS, "defaultAvgFixture": DEFAULT_AVG_FIXTURE}
+            "spaceMeasure": SPACE_MEAS, "spaceDayMeasure": SPACE_DAY_MEAS,
+            "spaceDayCols": SPACE_DAY_COLS, "defaultAvgFixture": DEFAULT_AVG_FIXTURE,
+            # One pick per SPACE column: once per row, and per day.
+            "spaceRowKeys": SPACE_ROW_KEYS, "spaceDayKeys": SPACE_DAY_KEYS}
 
 
 @router.post("/result")
@@ -1803,6 +1876,7 @@ def trend_export(req: TrendReq, fmt: str = "xlsx"):
                 400, f"{total:,} rows is past Excel's own limit of {XLSX_MAX_ROWS:,} - narrow the "
                      f"stores or the categories, or take it as CSV.")
         cur.execute(sql)
+        k_idx = {j for j, h in enumerate(head) if h == STR_K_COL}
         fd, path = tempfile.mkstemp(suffix=".xlsx", prefix="day_trend_")
         os.close(fd)
         wb = xlsxwriter.Workbook(path, {"constant_memory": True, "use_zip64": True})
@@ -1840,7 +1914,7 @@ def trend_export(req: TrendReq, fmt: str = "xlsx"):
             for row in batch:
                 for j, v in enumerate(row):
                     if v is not None:
-                        ws.write(r, j, v)
+                        ws.write(r, j, _k_num(v) if j in k_idx else v)
                 r += 1
         # COLUMN-WISE FILTER DROPDOWNS, on ROW 1 - the measure-name row, not the merged date band
         # above it. It is set AFTER the data because the range needs the last row, and that is safe
@@ -1964,6 +2038,14 @@ def _split_key_py(v):
     return t or "(blank)"
 
 
+def _k_num(v):
+    """An STR_K cell for Excel: 'K' stays text, a number is written as a number."""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return v
+
+
 class _XlsxSheet:
     """One workbook in /export's exact layout: merged date band, measure-name row carrying Excel's
     autofilter, panes frozen under the header and right of the grain. Constant memory - see
@@ -1992,12 +2074,13 @@ class _XlsxSheet:
         ws.set_column(0, len(head) - 1, 12)
         ws.freeze_panes(2, len(dims))
         self.width = len(head)
+        self.k_idx = {j for j, h in enumerate(head) if h == STR_K_COL}
         self.r = 2
 
     def add(self, row):
         for j, v in enumerate(row):
             if v is not None:
-                self.ws.write(self.r, j, v)
+                self.ws.write(self.r, j, _k_num(v) if j in self.k_idx else v)
         self.r += 1
 
     def close(self):

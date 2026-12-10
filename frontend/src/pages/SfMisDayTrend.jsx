@@ -6,6 +6,7 @@ import toast from 'react-hot-toast';
 import { getSfDayTrendParams, getSfDayTrendResult, getSfDayTrendValues,
          exportSfDayTrend } from '../services/api';
 import { PickList, V2rPlantPicker } from './SfMisReports';
+import { expandSpace, SPACE_NOTE, spaceGroups, isSpace, SP_ALL, SP_ROW } from '../lib/daySpace';
 import { pageCan, pageDenyTitle } from '../services/permGate';
 import MisConditions from '../components/MisConditions';
 import { dimCondsOnly, condsToDef, condLabel } from '../lib/misConds';
@@ -274,7 +275,7 @@ export default function SfMisDayTrend({ report = null }) {
           setFrom(f => f || (data.latest ? addDays(data.latest, -n) : ''));   // last N days = To - N, as Excel subtracts (user ask 2026-10-29)
           setDims(rdef.group_by || []);
           setTags(rdef.stock_tags || []);
-          setMeas(rdef.measures || []);
+          setMeas(expandSpace(rdef.measures));
           setV2rPlants(rdef.v2r_plants || []);
           setStoreOnly(!!rdef.store_only);
           setStockTotal(rdef.stock_total || 'add');
@@ -334,8 +335,12 @@ export default function SfMisDayTrend({ report = null }) {
   // A month block carries the plain sale measures only (the PSF / STR / AVG ones are day-window
   // KPIs), so the picker offers those and the request sends only those.
   const monthMeas = useMemo(() => meta?.monthMeasures || ['SALE_Q', 'SALE_V', 'GM_V', 'DISCOUNT_V'], [meta]);
-  const sendMeas = useMemo(() => (isMonth ? meas.filter(m => monthMeas.includes(m)) : meas),
+  // The SPACE columns are their own pick list (one pick each), not sale measures. A month block
+  // keeps only the per-row ones.
+  const sendMeas = useMemo(() => (isMonth ? meas.filter(m => monthMeas.includes(m) || SP_ROW.includes(m)) : meas),
     [isMonth, meas, monthMeas]);
+  const spaceMeas = sendMeas.filter(isSpace);
+  const spaceOn = spaceMeas.length > 0;
   const minMonth = useMemo(() => addMonths(String(meta?.latest || iso(new Date())).slice(0, 7),
     -(meta?.maxMonths || 18)), [meta]);
   const maxMonth = useMemo(() => iso(new Date()).slice(0, 7), []);
@@ -356,11 +361,11 @@ export default function SfMisDayTrend({ report = null }) {
     // box sent as null failed the whole request with 422 "Input should be a valid boolean".
     store_only: !!storeOnly,
     stock_total: stockTotal,
-    avg_fixture: sendMeas.includes(meta?.spaceMeasure || 'SPACE_MST') && avgFix !== '' ? avgFix : null,
+    avg_fixture: spaceOn && avgFix !== '' ? avgFix : null,
     search: search || null,
     dim_conds: dimConds.length ? dimConds : null,
     meas_conds: measConds.length ? measConds : null,
-  }), [rng, isMrst, dims, tags, sendMeas, effFilters, v2rPlants, storeOnly, stockTotal, avgFix, meta, search, dimConds, measConds]);
+  }), [rng, isMrst, dims, tags, sendMeas, effFilters, v2rPlants, storeOnly, stockTotal, avgFix, spaceOn, search, dimConds, measConds]);
 
   const load = useCallback(async () => {
     if (mode === 'tree') return;   // the tree fetches its own levels
@@ -472,7 +477,8 @@ export default function SfMisDayTrend({ report = null }) {
     return i > 0 && daySet.has(c.slice(0, i)) ? c.slice(i + 1) : c;
   };
   const shown = (c) => !hiddenCols.includes(measOf(c));
-  const valFmt = (c, v) => (isValueCol(measOf(c)) ? fmtUnit(v, unit) : nFmt(v));
+  const valFmt = (c, v) => (typeof v === 'string' && v.trim() !== '' && Number.isNaN(Number(v)) ? v
+    : isValueCol(measOf(c)) ? fmtUnit(v, unit) : nFmt(v));
   const shownDayCols = dayCols.filter(c => !hiddenCols.includes(c));
   const toolbarCols = useMemo(() => [...summCols, ...dayCols].map(c => ({ id: c, label: c })), [summCols, dayCols]);
 
@@ -701,20 +707,15 @@ export default function SfMisDayTrend({ report = null }) {
           <PickList title="Stock tags" groups={{ '': meta?.stockTags || [] }} value={tags}
             onChange={setTags} height="max-h-56"
             note="Two columns per tag, Q and V, inside every day's block. The same catalogue the Variant Article grid offers — composites, rule tags and the MSA / GRT picks included." />
-          {!isMrst && <PickList title="Sale measures" groups={{ '': isMonth ? monthMeas : (meta?.measures || []) }}
-            value={isMonth ? sendMeas : meas}
-            onChange={isMonth ? (v => setMeas(m => [...m.filter(x => !monthMeas.includes(x)), ...v])) : setMeas}
+          {!isMrst && <PickList title="Sale measures" groups={{ '': (isMonth ? monthMeas : (meta?.measures || [])).filter(m => !isSpace(m)) }}
+            value={sendMeas.filter(m => !isSpace(m))}
+            onChange={v => setMeas(m => [...(isMonth ? m.filter(x => !monthMeas.includes(x) && !isSpace(x)) : []), ...v, ...m.filter(isSpace)])}
             height="max-h-56"
             labelOf={(o) => meta?.measureLabels?.[o] || o}
-            footer={sendMeas.includes(meta?.spaceMeasure || 'SPACE_MST') ? (
-              <label className="flex items-center gap-2 text-xs">
-                <span className="font-semibold text-gray-600 dark:text-gray-300">AVG FIXTURE</span>
-                <input type="number" min="0" step="any" value={avgFix ?? (meta?.defaultAvgFixture ?? 22)}
-                  onChange={e => setAvgFix(e.target.value === '' ? '' : Number(e.target.value))}
-                  className="w-20 border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 bg-white dark:bg-gray-800" />
-                <span className="text-gray-400">AVG DENSITY = CO density master by MAJ_CAT · PER PC AREA = IFERROR(AVG FIXTURE ÷ AVG DENSITY, 0)</span>
-              </label>) : null}
             note={isMonth ? "The month's own sale, summed over its days (the running month to date). The PSF / STR / AVG measures are day-window KPIs and are offered in Day mode only." : "The day's own sale, never a window — so these columns add up across the sheet. SALE-PSF / GP-PSF / STK-PSF sit in each day's block: sale, GM or stock value per sq ft of area (the picked tags' qty × the space plan's PPA; blank where the store × MAJ_CAT has no plan). STR, per day: stock value ÷ cost of sale (SALE-V − GM-V). Each of these also gets TD / L7D / L30D / MTD columns ending on the To date (the average of its daily values above 0, as the trend procedure does). AVG-* are those four windows only: sale and GM per day of the window, stock and AVG-AREA per day they were above 0. GND-* / FLR-* are current snapshots in one GND band (not per day): the latest gondola entry per store × category, and the fixtures / area of each division's space-plan floors (each store × floor once). FINAL-AREA (L30D) is AVG-AREA capped to the floor: MIN(Σ AVG-AREA of the whole store + FLR, floor area) × row AVG-AREA ÷ that Σ — picking it adds AVG-AREA; it needs one store and one FLR per row."} />}
+          {!isMrst && <PickList title="Space columns" groups={spaceGroups(isMonth)} value={spaceMeas}
+            onChange={v => setMeas(m => [...m.filter(x => !isSpace(x)), ...SP_ALL.filter(k => v.includes(k))])}
+            height="max-h-56" labelOf={(o) => meta?.measureLabels?.[o] || o} note={SPACE_NOTE} />}
         </div>
         )}
 
@@ -761,6 +762,15 @@ export default function SfMisDayTrend({ report = null }) {
               <span className="text-gray-400">(columns only — no rows are dropped)</span>
             </span>
           </label>
+          {/* SPACE - the AVG FIXTURE number, when any SPACE column is picked (list above). */}
+          {!isMrst && spaceOn && (
+            <label className="flex items-center gap-2 text-xs" title={SPACE_NOTE}>
+              <span>AVG FIXTURE</span>
+              <input type="number" min="0" step="any" value={avgFix ?? (meta?.defaultAvgFixture ?? 22)}
+                onChange={e => setAvgFix(e.target.value === '' ? '' : Number(e.target.value))}
+                className="w-16 border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-0.5 bg-white dark:bg-gray-800" />
+            </label>
+          )}
           </>)}
           {!!v2rPlants.length && (
             <span className="text-[11px] text-gray-400">

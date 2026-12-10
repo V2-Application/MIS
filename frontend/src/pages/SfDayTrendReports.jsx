@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { Loader2, Plus, Trash2, Pencil, Copy, Play, Save, Users, Lock, CalendarRange, Filter, Database,
-         Rows3, BarChart3, TrendingUp } from 'lucide-react';
+         Rows3, BarChart3, TrendingUp, Ruler } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { expandSpace, SPACE_NOTE, spaceGroups, isSpace, SP_ALL, SP_ROW } from '../lib/daySpace';
 import { copyText } from '../lib/clipboard';
 import { getSfDayTrendParams, getSfDayTrendResult, getSfDayTrendValues, listSfDayTrendReports,
          saveSfDayTrendReport, deleteSfDayTrendReport } from '../services/api';
@@ -89,9 +90,7 @@ export function SfDayTrendReportManager() {
     return { ...e, definition: { ...e.definition, filters: f } };
   });
   const measLabel = (m) => meta?.measureLabels?.[m] || m;
-  // The SPACE band (AVG-FIXTURE / AVG-DENSITY / PER-PC-AREA) and its fixture number, default 22.
-  const SPACE = meta?.spaceMeasure || 'SPACE_MST';
-  const DEF_FIX = meta?.defaultAvgFixture ?? 22;
+  const DEF_FIX = meta?.defaultAvgFixture ?? 22;   // the SPACE AVG FIXTURE default
   const dimGroups = useMemo(() => {
     const g = {};
     (meta?.dims || []).forEach(x => { g[x.label] = x.cols; });
@@ -116,7 +115,12 @@ export function SfDayTrendReportManager() {
   const isMonth = d?.period === 'month';
   const monthMeas = meta?.monthMeasures || ['SALE_Q', 'SALE_V', 'GM_V', 'DISCOUNT_V'];
   // The measures a definition actually carries: a month report keeps the plain sale ones only.
-  const defMeas = isMonth ? (d?.measures || []).filter(m => monthMeas.includes(m)) : (d?.measures || []);
+  const allMeas = expandSpace(d?.measures);
+  const defMeas = isMonth ? allMeas.filter(m => monthMeas.includes(m) || SP_ROW.includes(m)) : allMeas;
+  // The SPACE columns are their own section, one pick each - not in the day-wise Sale list.
+  const saleMeas = defMeas.filter(m => !isSpace(m));
+  const spaceMeas = defMeas.filter(isSpace);
+  const setSpaceMeas = (v) => setDef('measures', [...allMeas.filter(m => !isSpace(m)), ...SP_ALL.filter(k => v.includes(k))]);
 
   const openEditor = (r) => {
     setPreview(null);
@@ -150,7 +154,7 @@ export function SfDayTrendReportManager() {
         filters: Object.keys(d.filters || {}).length ? d.filters : null,
         v2r_plants: d.v2r_plants?.length ? d.v2r_plants : null,
         store_only: !!d.store_only, stock_total: d.stock_total || 'add', page: 1, limit: 50,
-        avg_fixture: defMeas.includes(SPACE) && d.avg_fixture !== '' ? (d.avg_fixture ?? null) : null,
+        avg_fixture: spaceMeas.length && d.avg_fixture !== '' ? (d.avg_fixture ?? null) : null,
       });
       setPreview(data);
     } catch (e) {
@@ -271,22 +275,31 @@ export function SfDayTrendReportManager() {
             </label>
           </div>
         </div>) },
-    { id: 'sale', label: 'Sale', icon: BarChart3, count: defMeas.length,
+    { id: 'sale', label: 'Sale', icon: BarChart3, count: saleMeas.length,
       hint: isMonth
         ? "The month's own sale, summed over its days. The PSF / STR / AVG measures are day-window KPIs - Day reports only."
         : "The day's own sale, never a window. SALE-PSF / GP-PSF / STK-PSF and STR go in each day's block and get TD / L7D / L30D / MTD columns; AVG-* are those four windows only.",
-      body: <PickList title="Sale measures" groups={{ '': isMonth ? monthMeas : (meta?.measures || []) }} value={defMeas}
+      body: <PickList title="Sale measures" groups={{ '': (isMonth ? monthMeas : (meta?.measures || [])).filter(m => !isSpace(m)) }} value={saleMeas}
               labelOf={measLabel}
-              onChange={v => setDef('measures', isMonth ? [...(d.measures || []).filter(x => !monthMeas.includes(x)), ...v] : v)}
-              height="max-h-[30rem]" cols={WIDE}
-              footer={defMeas.includes(SPACE) ? (
-                <label className="flex items-center gap-2 text-xs">
-                  <span className="font-semibold text-gray-600 dark:text-gray-300">AVG FIXTURE</span>
-                  <input type="number" min="0" step="any" value={d.avg_fixture ?? DEF_FIX}
-                    onChange={e => setDef('avg_fixture', e.target.value === '' ? '' : Number(e.target.value))}
-                    className="w-20 border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 bg-white dark:bg-gray-800" />
-                  <span className="text-gray-400">AVG DENSITY = CO density master by MAJ_CAT · PER PC AREA = IFERROR(AVG FIXTURE ÷ AVG DENSITY, 0)</span>
-                </label>) : null} /> },
+              onChange={v => setDef('measures', [...(isMonth ? allMeas.filter(x => !monthMeas.includes(x) && !isSpace(x)) : []), ...v, ...allMeas.filter(isSpace)])}
+              height="max-h-[30rem]" cols={WIDE} /> },
+    { id: 'space', label: 'Space', icon: Ruler, count: spaceMeas.length,
+      hint: 'Pick each column on its own: AVG FIXTURE / AVG DENSITY / PER PC AREA once per row after the Group by columns, and five day-wise columns at the end of every day block.',
+      body: <PickList title="Space columns" groups={spaceGroups(isMonth)} value={spaceMeas} onChange={setSpaceMeas}
+              labelOf={measLabel} height="max-h-[30rem]" cols={WIDE} note={SPACE_NOTE}
+              footer={(
+                <div className="space-y-2 text-xs">
+                  {spaceMeas.length > 0 && (
+                    <label className="flex items-center gap-2">
+                      <span className="font-semibold text-gray-600 dark:text-gray-300">AVG FIXTURE</span>
+                      <input type="number" min="0" step="any" value={d.avg_fixture ?? DEF_FIX}
+                        onChange={e => setDef('avg_fixture', e.target.value === '' ? '' : Number(e.target.value))}
+                        className="w-20 border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 bg-white dark:bg-gray-800" />
+                      <span className="text-gray-400">default {DEF_FIX}</span>
+                    </label>
+                  )}
+                  <p className="text-gray-500">{SPACE_NOTE}</p>
+                </div>)} /> },
     { id: 'days', label: 'Window', icon: CalendarRange, count: 0,
       hint: 'Day or Month output, and how far back - always ending on the latest loaded day.',
       body: (
@@ -333,8 +346,9 @@ export function SfDayTrendReportManager() {
     { key: 'group_by', sec: 'rows', title: 'Group by', items: d.group_by, remove: drop('group_by') },
     { key: 'stock_tags', sec: 'stock', title: 'Stock tags', items: d.stock_tags, remove: drop('stock_tags') },
     { key: 'v2r_plants', sec: 'stock', title: 'V2R plants', items: d.v2r_plants || [], remove: drop('v2r_plants') },
-    { key: 'measures', sec: 'sale', title: 'Sale', items: defMeas, labelOf: measLabel, remove: drop('measures') },
-    { key: 'days', sec: 'days', title: 'Window', items: [isMonth ? `Month · last ${d.months || 3} months` : `Day · last ${d.days} days`] },
+    { key: 'measures', sec: 'sale', title: 'Sale', items: saleMeas, labelOf: measLabel, remove: drop('measures') },
+    ...(spaceMeas.length ? [{ key: 'space', sec: 'space', title: 'Space', items: spaceMeas, labelOf: measLabel,
+      remove: (o) => setSpaceMeas(spaceMeas.filter(x => x !== o)) }] : []),
   ];
   const closeEditor = () => { setEditing(null); setPreview(null); };
   return (
@@ -417,7 +431,7 @@ export function SfDayTrendReportManager() {
                   <tr key={i} className="odd:bg-white even:bg-gray-50/60 dark:odd:bg-gray-800 dark:even:bg-gray-800/50">
                     {row.map((v, j) => (
                       <td key={j} className={`px-2 py-1 whitespace-nowrap ${j < preview.dims.length ? '' : 'text-right tabular-nums'}`}>
-                        {v === '' || v === null ? (j < preview.dims.length ? '—' : '·') : (j < preview.dims.length ? v : nFmt(v))}
+                        {v === '' || v === null ? (j < preview.dims.length ? '—' : '·') : (j < preview.dims.length || Number.isNaN(Number(v)) ? v : nFmt(v))}
                       </td>
                     ))}
                   </tr>
