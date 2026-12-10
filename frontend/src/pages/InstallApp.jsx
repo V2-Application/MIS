@@ -11,7 +11,13 @@ import { Link } from 'react-router-dom';
 import {
   Check, Chrome, Download, ExternalLink, MoreVertical, PlayCircle, PlusSquare, Share, Smartphone,
 } from 'lucide-react';
-import './mobileAsk.css';   // .ma-root: phone type scale, exempt from the app-wide 8pt rule
+// Phone type, as on /m. The .ma-root class only exempts this page from the app-wide 8pt rule (index.css);
+// the font is set inline because importing mobileAsk.css here split it into a shared chunk named
+// "mobileAsk-*.css", which production did not serve (10-Dec-2026, /m and /install broke).
+const PHONE_TYPE = {
+  fontFamily: "'Inter Variable', Inter, ui-sans-serif, -apple-system, 'Segoe UI', Roboto, sans-serif",
+  fontSize: 15, lineHeight: 1.45, WebkitTextSizeAdjust: '100%', WebkitTapHighlightColor: 'transparent',
+};
 
 const UA = typeof navigator !== 'undefined' ? navigator.userAgent : '';
 const IS_IOS = /iphone|ipad|ipod/i.test(UA) || (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -65,7 +71,7 @@ export default function InstallApp() {
     ? `intent://${window.location.host}/install#Intent;scheme=https;package=com.android.chrome;end` : '#';
 
   return (
-    <div className="ma-root min-h-[100dvh] bg-base text-content">
+    <div className="ma-root min-h-[100dvh] bg-base text-content" style={PHONE_TYPE}>
       <div className="mx-auto flex max-w-[520px] flex-col px-5 pb-10 pt-[max(24px,env(safe-area-inset-top))]">
         <header className="flex items-center gap-3">
           <img src="/pwa/icon-192.png" alt="" className="h-14 w-14 rounded-2xl shadow-md" />
