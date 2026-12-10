@@ -431,7 +431,7 @@ def _lookups(need):
         # ARTICLE_NUMBER is text too, so matching them as numbers is what makes a leading zero or a
         # stray space on either side a non-event. Measured 18-Sep-2026: all 30,940 lines parse.
         sql += (f" LEFT JOIN (SELECT TRY_TO_NUMBER(v.ARTICLE_NUMBER) ARTICLE_NUMBER, {cols} "
-                f"FROM {base.PROD_TBL} v WHERE TRY_TO_NUMBER(v.ARTICLE_NUMBER) IS NOT NULL "
+                f"FROM {base.PROD_NOM_TBL} v WHERE TRY_TO_NUMBER(v.ARTICLE_NUMBER) IS NOT NULL "
                 f"QUALIFY ROW_NUMBER() OVER (PARTITION BY TRY_TO_NUMBER(v.ARTICLE_NUMBER) "
                 f"ORDER BY v.ARTICLE_CREATION_DATE DESC NULLS LAST) = 1) pm "
                 f"ON pm.ARTICLE_NUMBER = TRY_TO_NUMBER(t.ARTICLE_NUMBER)")

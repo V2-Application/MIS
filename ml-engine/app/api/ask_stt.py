@@ -14,11 +14,14 @@ the first one tried (sarvam, the default, or gemini); the other is used when the
 set up or fails on this recording. Only with neither does the page fall back to the phone's recogniser.
 """
 import asyncio
+import io
 import json
 import logging
 import os
 import time
+import wave
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
@@ -67,8 +70,80 @@ def engines() -> list[str]:
     """The engines to try for one recording, in order (Sarvam left out while it is out of credit)."""
     first = (os.getenv("ASK_STT_PROVIDER") or "sarvam").strip().lower()
     order = ["gemini", "sarvam"] if first == "gemini" else ["sarvam", "gemini"]
-    ok = {"sarvam": configured() and not credit.is_out(), "gemini": gemini_stt.configured()}
+    ok = {"sarvam": configured() and not credit.is_out() and not sarvam_key_refused(), "gemini": gemini_stt.configured()}
     return [e for e in order if ok[e]]
+
+
+# ---- Sarvam key check (10-Dec-2026): shown on the Ask screen when it loads -------------------------------------
+# The page asks /status?check=1; one real 1-second request (silence) tells whether the key the server is USING
+# works, is refused, or is out of credit. The result is kept PROBE_TTL_S, so many page loads cost one request.
+# ml-engine reads .env only at start: when the key in the file differs from the running one, the file's key is
+# checked too and "restart" says a restart is needed to use it.
+PROBE_TTL_S = 600
+_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+_probe: dict = {"at": 0.0, "res": None}
+_probe_lock = asyncio.Lock()
+
+
+def _silence_wav() -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * 16000)
+    return buf.getvalue()
+
+
+def _file_key() -> str:
+    try:
+        from dotenv import dotenv_values
+        return (dotenv_values(_ENV_FILE).get("SARVAM_API_KEY") or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _try_key(key: str) -> str:
+    """ok | bad_key | credit | busy | error - one tiny transcription with this key."""
+    from sarvamai import SarvamAI
+    try:
+        SarvamAI(api_subscription_key=key, timeout=15).speech_to_text.transcribe(
+            file=("probe.wav", _silence_wav(), "audio/wav"), model="saaras:v4", mode="translit")
+        return "ok"
+    except Exception as e:  # noqa: BLE001
+        code = getattr(e, "status_code", None)
+        text = f"{e} {getattr(e, 'body', '')}"
+        if code == 402 or credit.looks_out(text):
+            return "credit"
+        if code in (401, 403) or "invalid_api_key" in text:
+            return "bad_key"
+        if code == 429:
+            return "busy"
+        log.warning("sarvam key check failed (%s): %s", code, str(e)[:200])
+        return "error"
+
+
+def sarvam_key_refused() -> bool:
+    r = _probe["res"]
+    return bool(r and r["state"] == "bad_key" and time.monotonic() - _probe["at"] < PROBE_TTL_S)
+
+
+async def sarvam_check(force: bool = False) -> dict:
+    async with _probe_lock:
+        if not force and _probe["res"] and time.monotonic() - _probe["at"] < PROBE_TTL_S:
+            return _probe["res"]
+        running, in_file = (os.getenv("SARVAM_API_KEY") or "").strip(), _file_key()
+        state = await asyncio.to_thread(_try_key, running) if running else "missing"
+        res = {"state": state, "restart": bool(in_file and in_file != running), "checkedAt": int(time.time())}
+        if res["restart"]:   # a new key was saved in .env but this server still uses the old one
+            res["fileState"] = await asyncio.to_thread(_try_key, in_file)
+        if state == "credit":
+            credit.mark_out("key check")
+        elif state == "ok" and credit.is_out():
+            credit.clear()   # recharged: use Sarvam again now, not after the retry window
+        _probe.update(at=time.monotonic(), res=res)
+        log.info("sarvam key check: %s", res)
+        return res
 
 
 def engine_name(e: str) -> str:
@@ -85,12 +160,15 @@ def _err(status: int, msg: str):
 
 
 @router.get("/status")
-async def status(user: dict = Depends(view)):
+async def status(check: bool = False, user: dict = Depends(view)):
     # Sarvam out of credit (voice/credit.py): the screens use the phone's own recogniser until it is back.
+    # check=1 (page load): also say whether the Sarvam key works - see sarvam_check().
+    sarvam = await sarvam_check() if check else None
     es = engines()
     out = not es and configured() and credit.is_out()
     return {"configured": bool(es), "engine": engine_name(es[0]) if es else None,
-            "maxSeconds": 28, **({"down": "credit", "message": credit.MESSAGE} if out else {})}
+            "maxSeconds": 28, **({"down": "credit", "message": credit.MESSAGE} if out else {}),
+            **({"sarvam": sarvam, "gemini": gemini_stt.configured()} if sarvam else {})}
 
 
 @router.post("")

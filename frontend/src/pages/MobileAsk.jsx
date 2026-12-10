@@ -127,6 +127,33 @@ function Thinking({ since, onStop, motionOK }) {
   );
 }
 
+/* Sarvam key check (10-Dec-2026, ask_stt /status?check=1): one short label for the header, the full sentence on hover. */
+const SARVAM_STATE = {
+  ok: 'Sarvam voice working',
+  bad_key: 'Sarvam key refused (invalid API key)',
+  credit: 'Sarvam out of credit',
+  missing: 'Sarvam key not set on the server',
+  busy: 'Sarvam busy right now',
+  error: 'Sarvam not reachable',
+};
+function sarvamBadgeFor(h) {
+  if (!h) return null;
+  const ok = h.state === 'ok' || h.state === 'busy';
+  const using = ok ? 'Sarvam' : h.gemini ? 'Gemini' : 'device voice';
+  let title = `${SARVAM_STATE[h.state] || h.state}. Voice input uses ${using}.`;
+  if (h.restart) {
+    title += h.fileState === 'ok'
+      ? ' A new key in .env works - restart ml-engine to use it.'
+      : ` The new key in .env does not work either (${SARVAM_STATE[h.fileState] || h.fileState}).`;
+  }
+  const label = ok ? (h.restart && h.fileState === 'ok' ? 'Sarvam ✓ (restart for new key)' : 'Sarvam ✓')
+    : h.state === 'bad_key' ? `Sarvam key invalid · using ${using}`
+      : h.state === 'credit' ? `Sarvam no credit · using ${using}`
+        : h.state === 'missing' ? `Sarvam not set · using ${using}`
+          : `Sarvam down · using ${using}`;
+  return { ok, label: h.restart && !ok && h.fileState === 'ok' ? `${label} · restart for new key` : label, title };
+}
+
 export default function MobileAsk() {
   const { user, logout } = useAuth();
   // Voice Call needs Command Center RUN (Role Management), as the server's /voice/ticket does.
@@ -229,13 +256,18 @@ export default function MobileAsk() {
   const browserVoice = useAskVoice({ text, setText, onDone, onSpeech });
   const [sttReady, setSttReady] = useState(false);
   const [sttDown, setSttDown] = useState(null);   // why Sarvam was dropped for this visit
+  const [sarvamHealth, setSarvamHealth] = useState(null);   // 10-Dec-2026: Sarvam key check, shown in the header
   useEffect(() => {
-    if (DEVICE_MIC_FIRST) return;   // Android / desktop: the device's own recogniser, no server status needed
-    getAskSttStatus().then((r) => {
+    // Every device asks (check=1) so the header can say whether the Sarvam key works; the mic choice below
+    // still ignores it on Android / desktop, which use the device's own recogniser.
+    getAskSttStatus(true).then((r) => {
+      setSarvamHealth(r?.sarvam ? { ...r.sarvam, gemini: !!r.gemini } : null);
+      if (DEVICE_MIC_FIRST) return;
       setSttReady(!!r?.configured);
       if (r?.down === 'credit') setSttDown('credit');   // Sarvam out of credit: the phone's recogniser, and say so
     }).catch(() => setSttReady(false));
   }, []);
+  const sarvamBadge = sarvamBadgeFor(sarvamHealth);
   const onSttFail = useCallback((why) => setSttDown(why || 'failed'), []);
   const sarvamVoice = useSarvamVoice({
     text, setText, onDone, onSpeech, onFail: onSttFail, transcribe: transcribeAsk, lang: browserVoice.lang, setLang: browserVoice.setLang,
@@ -544,9 +576,14 @@ export default function MobileAsk() {
           <V2Mark size={28} title="V2 Retail" className="shrink-0" />
           <div className="min-w-0 flex-1 leading-tight">
             <h1 className="font-display text-[16px] font-semibold tracking-[0.02em] text-content">Ask Command Center</h1>
-            <div className="flex items-center gap-1.5 text-[12px] text-content-muted">
+            <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-content-muted">
               <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${!online ? 'bg-warning' : status?.configured === false ? 'bg-danger' : 'bg-success'}`} />
-              {!online ? 'Offline' : asOf ? `Data as of ${fmtDate(asOf)} · D-1` : 'Connecting…'}
+              <span className="truncate">{!online ? 'Offline' : asOf ? `Data as of ${fmtDate(asOf)} · D-1` : 'Connecting…'}</span>
+              {sarvamBadge && (
+                <span title={sarvamBadge.title} className={`shrink-0 truncate ${sarvamBadge.ok ? 'text-success' : 'text-warning'}`}>
+                  · {sarvamBadge.label}
+                </span>
+              )}
             </div>
           </div>
           {/* Voice Call (07-Dec-2026): VOICE_CALL_ENABLED=1 on the server; always on the dev server. */}

@@ -177,6 +177,10 @@ def ensure(cur, template, fact_tbl, a, b, pm_sql=None, prod_tbl=None, label=""):
                     pm_cols = sorted({m[1].upper() for m in _PM_COL_RE.findall(template)
                                       if m[1].upper() != "ARTICLE_NUMBER"})
                     names.discard(pk)
+                    # Every table INSIDE pm_sql too (the NOMINATION portal table, base.NOM_TBL):
+                    # pm_hash re-reads it per article, so a write there re-runs only the changed
+                    # articles' days instead of forcing a full rebuild through LAST_ALTERED.
+                    names -= {f"{s.upper()}.{t.upper()}" for s, t in _TBL_RE.findall(pm_sql)}
             watch = names | {fact_key} | ({_short(prod_tbl)} if pm_cols else set())
             objs = _objects(cur, watch)
             if any(n not in objs or objs[n][0] != "BASE TABLE" for n in names | {fact_key}):

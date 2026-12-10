@@ -62,9 +62,12 @@ TBL = "V2RETAIL.SILVER.VW_PRODUCT_MASTER"
 # YG_SKRT_TOP_ST at 72 vs 162 avg) so it is collapsed to the HIGHEST ID per MJ - the latest entry -
 # or the join would double those categories' articles. Grid and CSV read SRC; /params keeps the
 # bare view since its lists and counts never touch the two density columns.
+# NOMINATION (NOMINATED / NON-NOMINATED, user 10-Dec-2026) is not a view column either: SRC reads
+# the view through base.prod_nom_src, which joins it from the article-creation portal table.
+NOM_SRC = base.prod_nom_src(TBL)
 DENS_TBL = "V2RETAIL.BRONZE.BUDGET_AVG_DENST_CO_DENST"
 SRC = (f"(SELECT pm.*, d.AVG_DENSCITY AS AVG_DENSITY, d.ACC_DENSCITY AS ACC_DENSITY "
-       f"FROM {TBL} pm LEFT JOIN (SELECT UPPER(TRIM(MJ)) MJ, AVG_DENSCITY, ACC_DENSCITY "
+       f"FROM {base.prod_nom_src(TBL)} pm LEFT JOIN (SELECT UPPER(TRIM(MJ)) MJ, AVG_DENSCITY, ACC_DENSCITY "
        f"FROM {DENS_TBL} QUALIFY ROW_NUMBER() OVER (PARTITION BY UPPER(TRIM(MJ)) "
        f"ORDER BY ID DESC) = 1) d ON d.MJ = UPPER(TRIM(pm.MAJOR_CATEGORY_DESCRIPTION))) src")
 
@@ -80,6 +83,8 @@ ARTICLE_COLS = [
     # SSN = BRONZE.ZMC_MASTER.SEASON (db-scripts/520). PAK_SZ = BRONZE.MARM_PAK.UMREZ and
     # REF_ART = BRONZE.MARA.BISMT (db-scripts/535). ATT_TYP = BRONZE.MARA.ATTYP (db-scripts/551).
     "SSN", "PAK_SZ", "REF_ART", "ATT_TYP",
+    # Off BRONZE.ARTICLE_CREATION_EXTRACTION_RESULTS_FLAT at generic grain - see NOM_SRC.
+    base.NOM_COL,
 ]
 HIER_COLS = [
     "SEGMENT", "DIVISION", "SUB_DIVISION",
@@ -137,7 +142,7 @@ DEFAULT_COLS = [
     "ARTICLE_TYPE", "ATT_TYP", "ARTICLE_CREATION_DATE", "F_GRC_DATE", "L_GRC_DATE", "MRP",
     "RANGE_SEGMENT", "SEGMENT", "DIVISION", "SUB_DIVISION", "MAJOR_CATEGORY_DESCRIPTION",
     "SUB_CATEGORY_DESCRIPTION", "AVG_DENSITY", "ACC_DENSITY", "SSN", "COLOR", "NEW_COLOR_DESC", "SIZE1", "NEW_SIZE_DESC",
-    "VENDOR_NAME", "M_MACRO_MVGR", "M_MAIN_MVGR",
+    "VENDOR_NAME", "M_MACRO_MVGR", "M_MAIN_MVGR", base.NOM_COL,
 ]
 
 # THE TICK-LISTS, and the cardinality is the whole selection rule. Measured 17-Sep-2026 over the
@@ -155,7 +160,7 @@ DEFAULT_COLS = [
 FILTER_COLS = [
     "SEGMENT", "DIVISION", "SUB_DIVISION", "MAJOR_CATEGORY_DESCRIPTION", "ARTICLE_TYPE",
     "RANGE_SEGMENT", "MRP", "VENDOR_NAME", "M_MACRO_MVGR", "M_MAIN_MVGR", "M_FIT",
-    "NEW_SIZE_DESC", "SSN", "ATT_TYP",
+    "NEW_SIZE_DESC", "SSN", "ATT_TYP", base.NOM_COL,
 ]
 # The columns the search box matches. Article number is TEXT in this view, so a 13-digit paste
 # matches it directly; the two descriptions are what a word search is for.
@@ -213,7 +218,7 @@ def prod_params(refresh: int = 0):
         # fill twelve dropdowns - the same reason the bin report aggregates its lists together.
         sel = ", ".join(f"ARRAY_AGG(DISTINCT NULLIF(TRIM({_col(c)}),'')) \"{c}\""
                         for c in FILTER_COLS)
-        cur.execute(f"SELECT {sel} FROM {TBL}")
+        cur.execute(f"SELECT {sel} FROM {NOM_SRC}")
         names = [d[0] for d in cur.description]
         row = cur.fetchone() or []
         opts = {}
@@ -314,7 +319,7 @@ def prod_result(req: ProdReq):
         cur = conn.cursor()
         # The count has no density column in its WHERE, so it stays on the bare view (the join is
         # a LEFT on a deduped key and cannot change the row count).
-        cur.execute(f"SELECT COUNT(*) FROM {TBL}{where}")
+        cur.execute(f"SELECT COUNT(*) FROM {NOM_SRC if base.NOM_COL in where else TBL}{where}")
         total = int(cur.fetchone()[0] or 0)
         cur.execute(f"SELECT {', '.join(_col(c) for c in cols)} FROM {SRC}{where}{_order(req)} "
                     f"LIMIT {limit} OFFSET {(page - 1) * limit}")

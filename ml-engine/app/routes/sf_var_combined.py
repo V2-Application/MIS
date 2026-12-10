@@ -93,6 +93,36 @@ KPI_LOG_TBL = "V2RETAIL.BRONZE.DAY_WISE_ST_VAR_SALE_KPI_LOG"
 # facts and should see an article created minutes ago.
 # Back to the live view without a deploy: MIS_PROD_TBL=V2RETAIL.SILVER.VW_PRODUCT_MASTER in .env.
 PROD_TBL = os.getenv("MIS_PROD_TBL") or "V2RETAIL.AKS_SILVER.SLV_PRODUCT_MASTER_SNAP"
+# NOMINATED / NON-NOMINATED (user 10-Dec-2026): the fabric-vendor nomination of the article, off
+# the article-creation portal's BRONZE.ARTICLE_CREATION_EXTRACTION_RESULTS_FLAT ("m_fab_vdr"), NOT
+# the master's own M_FAB_VDR (SAP broader-menu copy - agrees on all but 22 generics, user's pick
+# is the portal table). GENERIC grain: one row per "sap_article_id" (10-digit, = GEN_ARTICLE_NUMBER;
+# measured 5,457 generics, 100% matched, none with two values), so every colour / size of a style
+# carries the same value. Anything the portal has no value for reads NON-NOMINATED (user's pick).
+#
+# JOINED HERE, NOT ADDED TO THE VIEW. VW_PRODUCT_MASTER has 43 dependent views and the snapshot 80
+# (PULSE, ARS, dynamic tables), some reading it with *, so a new column there could break objects
+# outside MIS. prod_nom_src() wraps the master (snapshot or live view) as a derived table with one
+# more column, NOMINATION, and only the subqueries that project catalogue columns read it.
+NOM_TBL = os.getenv("MIS_NOM_TBL") or "V2RETAIL.BRONZE.ARTICLE_CREATION_EXTRACTION_RESULTS_FLAT"
+NOM_COL = "NOMINATION"
+NOM_DEFAULT = "NON-NOMINATED"
+NOM_SQL = (f"(SELECT LTRIM(TRIM(\"sap_article_id\"), '0') GEN_KEY, "
+           f"UPPER(TRIM(\"m_fab_vdr\")) {NOM_COL} FROM {NOM_TBL} "
+           f"WHERE UPPER(TRIM(\"m_fab_vdr\")) IN ('NOMINATED', 'NON-NOMINATED') "
+           f"AND NULLIF(TRIM(\"sap_article_id\"), '') IS NOT NULL "
+           f"QUALIFY ROW_NUMBER() OVER (PARTITION BY LTRIM(TRIM(\"sap_article_id\"), '0') "
+           f"ORDER BY \"updated_at\" DESC NULLS LAST) = 1)")
+
+
+def prod_nom_src(tbl=None):
+    """The product master `tbl` (default PROD_TBL) plus NOMINATION, as a derived table."""
+    return (f"(SELECT p.*, COALESCE(nm.{NOM_COL}, '{NOM_DEFAULT}') AS {NOM_COL} "
+            f"FROM {tbl or PROD_TBL} p LEFT JOIN {NOM_SQL} nm "
+            f"ON nm.GEN_KEY = LTRIM(TRIM(p.GEN_ARTICLE_NUMBER), '0'))")
+
+
+PROD_NOM_TBL = prod_nom_src()
 # THE MIS STORE MASTER, AND ONLY IT. Standing rule, 2026-09-10: everything under the MIS module
 # reads V2RETAIL.AKS_SILVER.SLV_MIS_STORE_MASTER for stores - never SLV_DIM_STORE, never
 # VW_DIM_STORE_PLANNING, never BRONZE.ST_MASTER. db-script 353 split the two masters on purpose:
@@ -1876,6 +1906,8 @@ MAP_ATTR_MAP = {
     "NEW_COLOR_CODE": "NEW_COLOR_CODE",
     "COLOR_MAP_DATE": "COLOR_MAP_DATE",
     "SIZE_MAP_DATE": "SIZE_MAP_DATE",
+    # Last, so only the GRC / PO tail after MAP_COLS moves one place. Read through PROD_NOM_TBL.
+    NOM_COL: NOM_COL,
 }
 MAP_COLS = list(MAP_ATTR_MAP)
 # PRODUCT-MASTER COLUMNS THE REPORT BUILDERS OFFER BUT THIS GRID DOES NOT CARRY. SSN is
@@ -2681,7 +2713,7 @@ def sf_var_combined_params(refresh: int = 0):
                 # TO_VARCHAR first for the two DATE columns: TRIM(<date>) does not compile in
                 # Snowflake, and this loop is the one place a master column is assumed to be text.
                 _txt = f"TO_VARCHAR({src})" if col in MAP_DATE_COLS else src
-                cur.execute(f"SELECT DISTINCT {src} FROM {PROD_TBL} "
+                cur.execute(f"SELECT DISTINCT {src} FROM {PROD_NOM_TBL} "
                             f"WHERE {src} IS NOT NULL AND TRIM({_txt}) <> '' "
                             f"AND TRIM(NVL(SEGMENT,'')) IN ('APP','GM') ORDER BY 1")
                 enrich_opts[col] = [r[0] for r in cur.fetchall()]
@@ -2907,7 +2939,7 @@ def _pm_sql():
                         for alias, src in {**PROD_ATTR_MAP, **PROD_KEY_MAP,
                                            **MAP_ATTR_MAP}.items())
     return (f"(SELECT TRY_TO_NUMBER(v.ARTICLE_NUMBER) ARTICLE_NUMBER, {pm_cols} "
-            f"FROM {PROD_TBL} v WHERE TRY_TO_NUMBER(v.ARTICLE_NUMBER) IS NOT NULL "
+            f"FROM {PROD_NOM_TBL} v WHERE TRY_TO_NUMBER(v.ARTICLE_NUMBER) IS NOT NULL "
             f"QUALIFY ROW_NUMBER() OVER (PARTITION BY TRY_TO_NUMBER(v.ARTICLE_NUMBER) "
             f"ORDER BY v.ARTICLE_CREATION_DATE DESC NULLS LAST) = 1)")
 

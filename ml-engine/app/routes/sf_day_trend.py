@@ -570,7 +570,7 @@ def _pm_sql():
     Its own function so routes/dt_cache.py can diff it per article - see that module."""
     cols = ", ".join(f"v.{src} AS {alias}" for alias, src in PROD_SRC.items())
     return (f"(SELECT TRY_TO_NUMBER(v.ARTICLE_NUMBER) ARTICLE_NUMBER, {cols} "
-            f"FROM {base.PROD_TBL} v WHERE TRY_TO_NUMBER(v.ARTICLE_NUMBER) IS NOT NULL "
+            f"FROM {base.PROD_NOM_TBL} v WHERE TRY_TO_NUMBER(v.ARTICLE_NUMBER) IS NOT NULL "
             f"QUALIFY ROW_NUMBER() OVER (PARTITION BY TRY_TO_NUMBER(v.ARTICLE_NUMBER) "
             f"ORDER BY v.ARTICLE_CREATION_DATE DESC NULLS LAST) = 1)")
 

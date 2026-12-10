@@ -69,7 +69,7 @@ const NUMERIC_ATTRS = new Set(['MRP', 'AREA', 'APF', 'ASP', 'ARTICLE_COST',
 const ENRICH_FILTERS = [LOC_FLAG, 'PLANT_TYPE', 'RDC_CD', 'HUB_CD', 'CLUSTER', 'STATE',
                         'BK_FLD_STATUS', 'DIV', 'SUB_DIV', 'REG_SEG', 'ART_TYPE', 'ART_STATUS',
                         'NEW_COLOR_DESC', 'NEW_SIZE_DESC', 'COLOR_CODE', 'NEW_COLOR_CODE',
-                        'COLOR_MAP_DATE', 'SIZE_MAP_DATE'];
+                        'COLOR_MAP_DATE', 'SIZE_MAP_DATE', 'NOMINATION'];
 const LABELS = {
   LOC_IN_MASTER: 'In store master', PLANT_TYPE: 'Plant type',
   RDC_CD: 'RDC', HUB_CD: 'HUB', BK_FLD_STATUS: 'Book-fold',
@@ -85,6 +85,8 @@ const LABELS = {
   // Dated MAPS, not dated articles - one value on every row. "MAP" is in the header because
   // "COLOUR MAP DATE" beside a colour invites reading it as when the COLOUR changed.
   COLOR_MAP_DATE: 'COLOUR MAP DATE', SIZE_MAP_DATE: 'SIZE MAP DATE',
+  // NOMINATED / NON-NOMINATED, off the article-creation portal (see NOM_TBL in sf_var_combined).
+  NOMINATION: 'NOMINATED / NON-NOMINATED',
   ART_STATUS: 'ART STATUS', DT: 'DATE', LOC_COUNT: 'LOCATIONS',
   SALE_V: 'Sale V', SALE_Q: 'Sale Q', GM_V: 'GM V', DISCOUNT_V: 'Disc V', SALE_DAYS: 'Sale Days',
   AVG_SALE_V: 'Avg Sale V', AVG_SALE_Q: 'Avg Sale Q', AVG_GM_V: 'Avg GM V',

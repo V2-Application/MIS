@@ -79,6 +79,12 @@ FACT_DIMS = ["DT", "ST_CD", "ARTICLE_NUMBER", "GEN_ART_NUMBER", "ARTICLE_DESC",
 # does not apply here. So they are merged back in and are product-master columns like any other:
 # same `pv` join, same source name, same filter and distinct-value paths.
 PROD_DIM_MAP = {**base.PROD_ATTR_MAP, **base.MAP_ATTR_MAP, **base.REPORT_PROD_EXTRA}
+
+
+def _prod_from(used):
+    """The product master to read: with the NOMINATION join only when `used` (column names or SQL
+    predicates) names it, so every other report's SQL - and its snapshot / cache key - is unchanged."""
+    return base.PROD_NOM_TBL if any(base.NOM_COL in str(u) for u in used) else base.PROD_TBL
 PROD_DIMS = list(PROD_DIM_MAP)
 # FLR (user 2026-11-19): the floor(s) of the row's DIVISION in the row's store, off the space plan's
 # SLV_SP_FLOOR_DIV - see base.flr_sql. Joined on (store, live DIVISION), so _joins pulls in the
@@ -1310,7 +1316,7 @@ def _mv_block(key, defn, dims, dim_csv, anchors, by_day):
     if sc_where:
         l_join += (f" LEFT JOIN (SELECT p2.MAJOR_CATEGORY_DESCRIPTION MAJ_CAT, "
                    f"MAX(IFF({' AND '.join(sc_where)}, 1, 0)) AS IN_SCOPE "
-                   f"FROM {base.PROD_TBL} p2 GROUP BY 1) sc ON sc.MAJ_CAT = f.MAJ_CAT")
+                   f"FROM {_prod_from(sc_where)} p2 GROUP BY 1) sc ON sc.MAJ_CAT = f.MAJ_CAT")
         l_where.append("COALESCE(sc.IN_SCOPE, 1) = 1")
     # What the CTE carries: each summed measure, plus the two sides of each ratio picked.
     need = []
@@ -1897,7 +1903,7 @@ def _gnd_blocks(defn, dims):
                              lambda c: f"p2.{PROD_DIM_MAP[c]}", LIVE_SCOPE_DIMS)
             if sc:
                 join = (f" LEFT JOIN (SELECT UPPER(TRIM(p2.MAJOR_CATEGORY_DESCRIPTION)) K, "
-                        f"MAX(IFF({' AND '.join(sc)}, 1, 0)) AS IN_SCOPE FROM {base.PROD_TBL} p2 "
+                        f"MAX(IFF({' AND '.join(sc)}, 1, 0)) AS IN_SCOPE FROM {_prod_from(sc)} p2 "
                         f"GROUP BY 1) sc ON sc.K = UPPER(f.MAJ_CAT)")
                 w.append("COALESCE(sc.IN_SCOPE, 1) = 1")
         return join, ((" WHERE " + " AND ".join(w)) if w else "")
@@ -2885,7 +2891,7 @@ def _joins(defn):
                        | ({"NEW_COLOR_CODE"} if want_atf else set()))
     if prod_used:
         sql += (f" LEFT JOIN (SELECT TRY_TO_NUMBER(ARTICLE_NUMBER) AN, {', '.join(prod_used)} "
-                f"FROM {base.PROD_TBL} "
+                f"FROM {_prod_from(prod_used)} "
                 f"QUALIFY ROW_NUMBER() OVER (PARTITION BY TRY_TO_NUMBER(ARTICLE_NUMBER) "
                 f"ORDER BY ARTICLE_CREATION_DATE DESC NULLS LAST) = 1) pv "
                 f"ON pv.AN = f.ARTICLE_NUMBER")
@@ -3735,7 +3741,61 @@ def _finish(wide_sql, keys, cols, defn, saved_conds, as_at=None):
     return _vertical_sql(inner, defn, as_at), keys, _vertical_cols(defn)
 
 
+# ATTRIBUTE LIFT (10-Dec-2026, store-wise-var-article). A wide report groups every block on every
+# descriptive column it shows - 151 on that report: the store's REG / ZONE / AREA ... off the store
+# master and ~90 M_* attributes off the product view, on top of ST_CD x ARTICLE_NUMBER. Each of
+# those is FIXED per key (sm is one row per TRIM(ST_CD), 632/632; pv is ROW_NUMBER()=1 per
+# ARTICLE_NUMBER), so grouping on them adds no rows - it only makes every aggregate carry 140 more
+# columns. Measured: 48 GB read, 2.2 TB spilled locally + 1 TB remotely, 2 h timeout, every day.
+# So: build on the KEYS, then put the attributes back with the same two joins, in the same column
+# order. Only for horizontal date-run reports with many such columns, never the features whose
+# logic branches on which descriptors are grouped (floor, gondola, allocation, H/V), and only when
+# the lifted build blanks exactly the columns the full one does (see _lift_ok).
+ATTR_LIFT_MIN = int(os.getenv("MIS_ATTR_LIFT_MIN") or 20)        # 0 turns the lift off
+_NULL_COL_RE = re.compile(r'CAST\(NULL AS [A-Z_]+\) AS "([^"]+)"')
+
+
+def _lift_plan(defn, anchor_sql):
+    """The grouped columns to take out of the build, or [] to build as before."""
+    if ATTR_LIFT_MIN <= 0 or anchor_sql is not None or _is_turned(defn):
+        return []
+    gb = list(defn["group_by"])
+    if "ST_CD" not in gb or "ARTICLE_NUMBER" not in gb:
+        return []
+    if _flf_cols(defn) or _gnd_cols(defn) or _alc_cols(defn) or _ahv_cols(defn):
+        return []
+    lift = [c for c in gb if c not in FACT_DIMS and c not in base.PROD_KEY_MAP
+            and _dim_expr(c).startswith(("sm.", "pv."))]
+    return lift if len(lift) >= ATTR_LIFT_MIN else []
+
+
 def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
+    """Return (sql, keys, cols) for one run of this definition - see ATTRIBUTE LIFT above."""
+    full = _build_sql_core(defn, from_date, to_date, anchor_sql, saved_conds)
+    lift = _lift_plan(defn, anchor_sql)
+    if not lift:
+        return full
+    full_sql, keys, cols = full
+    lifted = set(lift)
+    slim = {**defn, "group_by": [c for c in defn["group_by"] if c not in lifted]}
+    try:
+        in_sql, in_keys, in_cols = _build_sql_core(slim, from_date, to_date, anchor_sql, saved_conds)
+    except HTTPException:
+        return full
+    # Same columns, and the same ones blanked: a block that decides from the grouping whether it
+    # can fill (plan, PO, month plan ...) must decide the same way, or the values would differ.
+    # `cols` is the whole output in order - the grouped columns first, then the measures.
+    if ([c for c in cols if c not in lifted] != list(in_cols)
+            or set(_NULL_COL_RE.findall(in_sql)) != set(_NULL_COL_RE.findall(full_sql))
+            or [k for k in keys if k not in lifted] != list(in_keys)):
+        logger.info("attr lift skipped: blanks or columns differ")
+        return full
+    sel = [f"{_dim_expr(c)} AS {c}" if c in lifted else f'f."{c}"' for c in cols]
+    joins = _joins({"group_by": lift, "filters": {}})
+    return (f"SELECT {', '.join(sel)} FROM ({in_sql}) f{joins}", keys, cols)
+
+
+def _build_sql_core(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
     """Return (sql, keys, cols) for one run of this definition.
 
     VIEW MODE (`anchor_sql` given, and it must be a base.SqlExpr): every anchor and window bound
@@ -4489,7 +4549,7 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
             if h_sc:
                 h_join += (f" LEFT JOIN (SELECT p2.MAJOR_CATEGORY_DESCRIPTION MAJ_CAT, "
                            f"MAX(IFF({' AND '.join(h_sc)}, 1, 0)) AS IN_SCOPE "
-                           f"FROM {base.PROD_TBL} p2 GROUP BY 1) sc ON sc.MAJ_CAT = f.MAJ_CAT")
+                           f"FROM {_prod_from(h_sc)} p2 GROUP BY 1) sc ON sc.MAJ_CAT = f.MAJ_CAT")
                 h_where.append("COALESCE(sc.IN_SCOPE, 1) = 1")
             src = {"MTD_SALE_ACH_QTY_PCT": ("PROJ_Q", "BGT_Q"), "MTD_SALE_ACH_VAL_PCT": ("PROJ_V", "BGT_V")}
             h_sel = ((["f.ANCHOR_DT AS DT"] if by_day else [])
@@ -5923,7 +5983,7 @@ def _master_source(c):
         return (_ALC_TBL, c, f" WHERE SESSION_ID = (SELECT MAX(SESSION_ID) FROM {_ALC_TBL})")
     prod = base.PROD_KEY_MAP.get(c) or PROD_DIM_MAP.get(c)
     if prod:
-        return (base.PROD_TBL, prod,
+        return (base.PROD_NOM_TBL, prod,
                 " WHERE TRIM(NVL(SEGMENT,'')) IN ('APP','GM') "
                 "AND TRIM(NVL(MAJOR_CATEGORY_DESCRIPTION,'')) <> ''")
     return None

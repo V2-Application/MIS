@@ -104,6 +104,9 @@ const COL_NOTES = {
          + 'equals the article itself. Blank on about 2.5M articles.',
   ATT_TYP: 'ARTICLE CATEGORY (text) = SAP MARA.ATTYP, db-scripts/551: 00 single, 01 generic, '
          + '02 variant, 11 set. Text so the leading zero is kept.',
+  NOMINATION: 'NOMINATED / NON-NOMINATED = fabric-vendor nomination from the article-creation portal '
+            + '(BRONZE.ARTICLE_CREATION_EXTRACTION_RESULTS_FLAT, m_fab_vdr), at generic-article grain: every '
+            + 'colour and size of a style carries the same value. Articles the portal has no value for read NON-NOMINATED.',
   AVG_DENSITY: 'BRONZE.BUDGET_AVG_DENST_CO_DENST.AVG_DENSCITY, joined on MAJOR_CATEGORY_DESCRIPTION '
              + '= MJ (category grain: every article of one major category carries the same value). '
              + 'Blank where the budget table has no row for the category.',

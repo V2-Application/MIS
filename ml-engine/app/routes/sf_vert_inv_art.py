@@ -659,6 +659,8 @@ def _pm_columns(cur):
         cur.execute(f"SELECT COLUMN_NAME FROM {db}.INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '{sch}' "
                     f"AND TABLE_NAME = '{tbl}' ORDER BY ORDINAL_POSITION")
         cols = [r[0] for r in cur.fetchall() if r[0] not in _PM_SKIP]
+        # NOMINATION is not a view column - _from() joins it on (base.prod_nom_src).
+        cols.append(base.NOM_COL)
         _pm_cols["cols"] = [c for c in PM_HIERARCHY if c in cols] + [c for c in cols if c not in PM_HIERARCHY]
         _pm_cols["at"] = time.time()
     return _pm_cols["cols"]
@@ -714,7 +716,7 @@ def _from(cols, extra_pm=()):
     sel = ", ".join(f'MAX("{src}") "{alias}"' for src, alias in pm)
     spec = _PLAN.get()
     base_sql = _BASE.replace(f" FROM {OUT_TBL} v", f" FROM {_plan_src(spec)} v", 1) if spec else _BASE
-    out = base_sql + (f" LEFT JOIN (SELECT ARTICLE_NUMBER ART, {sel} FROM {PROD_TBL} GROUP BY 1) pd ON pd.ART = v.ART"
+    out = base_sql + (f" LEFT JOIN (SELECT ARTICLE_NUMBER ART, {sel} FROM {base.prod_nom_src(PROD_TBL)} GROUP BY 1) pd ON pd.ART = v.ART"
                    if pm else "")
     sm = list(dict.fromkeys(c for c in [*cols, *extra_pm] if _is_sm(c)))
     if sm:

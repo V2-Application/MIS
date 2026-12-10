@@ -42,7 +42,7 @@ export const askCc = (body, cfg = {}) => api.post('/saleplan/ceo/chat', body, { 
 export const getAskPrefs = () => api.get('/saleplan/ceo/chat/prefs').then((r) => r.data);
 export const saveAskPrefs = (patch) => api.put('/saleplan/ceo/chat/prefs', patch).then((r) => r.data);
 export const getVoiceTicket = () => api.post('/saleplan/ceo/voice/ticket', {}, { timeout: 15000 }).then((r) => r.data);
-export const getAskSttStatus = () => api.get('/saleplan/ceo/chat/stt/status').then((r) => r.data);
+export const getAskSttStatus = (check = false) => api.get('/saleplan/ceo/chat/stt/status', { params: check ? { check: 1 } : {} }).then((r) => r.data);
 export const transcribeAsk = (blob, lang, { diag, ...cfg } = {}) => {
   const fd = new FormData();
   if (diag) fd.append('diag', JSON.stringify(diag));   // logged with the result: what the phone recorded

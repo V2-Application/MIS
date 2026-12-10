@@ -432,7 +432,7 @@ def _lookups(need):
                          {**VARIANT_PM, **base.PROD_ATTR_MAP, **base.MAP_ATTR_MAP,
                           **PROD_EXTRA}.items())
         sql += (f" LEFT JOIN (SELECT TRY_TO_NUMBER(v.ARTICLE_NUMBER) ARTICLE_NUMBER, {cols} "
-                f"FROM {base.PROD_TBL} v WHERE TRY_TO_NUMBER(v.ARTICLE_NUMBER) IS NOT NULL "
+                f"FROM {base.PROD_NOM_TBL} v WHERE TRY_TO_NUMBER(v.ARTICLE_NUMBER) IS NOT NULL "
                 f"QUALIFY ROW_NUMBER() OVER (PARTITION BY TRY_TO_NUMBER(v.ARTICLE_NUMBER) "
                 f"ORDER BY v.ARTICLE_CREATION_DATE DESC NULLS LAST) = 1) pm "
                 f"ON pm.ARTICLE_NUMBER = t.ARTICLE_NUMBER")

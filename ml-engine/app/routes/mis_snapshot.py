@@ -50,7 +50,9 @@ KEEP_H = int(os.getenv("MIS_SNAP_KEEP_H", "36"))
 BUILD_TIMEOUT_S = int(os.getenv("MIS_SNAP_TIMEOUT_S", "7200"))
 # SCHEMA.TABLE names refreshed during the day that must not force a rebuild (see _fingerprint).
 FP_IGNORE = {n.strip().upper() for n in
-             (os.getenv("MIS_SNAP_FP_IGNORE") or "GOLD.HUB_INTRANSIT_HU_ART").split(",") if n.strip()}
+             (os.getenv("MIS_SNAP_FP_IGNORE")
+              # The article-creation portal (NOMINATION, see sf_var_combined.NOM_TBL) writes all day.
+              or "GOLD.HUB_INTRANSIT_HU_ART,BRONZE.ARTICLE_CREATION_EXTRACTION_RESULTS_FLAT").split(",") if n.strip()}
 ENABLED = not re.match(r"^(0|false|no|off)$", (os.getenv("MIS_DUMP_SNAPSHOT") or "1").strip(), re.I)
 
 _IST = timezone(timedelta(hours=5, minutes=30))
