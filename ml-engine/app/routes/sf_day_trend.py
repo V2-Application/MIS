@@ -124,11 +124,42 @@ GND_BAND = "NOW"
 #     picking it adds to the sheet as its input.
 FINAL_MEAS = "FINAL_AREA"
 FINAL_COL = "FINAL-AREA L30D"
+# SPACE (user 2026-12-10, on DC-MJ-CLR-TR) - three row constants in one 'SPACE' band, FIRST after
+# the grain, no day or window in them (so Day and Month alike):
+#   AVG-FIXTURE  = the report's own number, default 22 (TrendReq.avg_fixture / definition)
+#   AVG-DENSITY  = the CO density master BRONZE.BUDGET_AVG_DENST_CO_DENST.AVG_DENSCITY by MAJ_CAT
+#                  (one row per MJ; the latest ID wins where a MJ is listed twice)
+#   PER-PC-AREA  = IFERROR(AVG-FIXTURE / AVG-DENSITY, 0)
+# Density needs MAJ_CAT in the grain; without it AVG-DENSITY is blank and PER-PC-AREA 0. In a view
+# the columns are AVG_FIXTURE / AVG_DENSITY / PER_PC_AREA.
+SPACE_MEAS = "SPACE_MST"
+SPACE_BAND = "MST"
+SPACE_COLS = [("AVG-FIXTURE", "AVG_FIXTURE"), ("AVG-DENSITY", "AVG_DENSITY"),
+              ("PER-PC-AREA", "PER_PC_AREA")]
+CO_DENSITY_TBL = "V2RETAIL.BRONZE.BUDGET_AVG_DENST_CO_DENST"
+DEFAULT_AVG_FIXTURE = 22
 MEAS_LABEL = {**RAW_LABEL,
               **{m: m.replace("_", "-") for m in [*PSF_MEAS, STR_MEAS, *AVG_MEAS]},
               "GND_ACTUAL_NEW": "GND-ACTUAL_NEW", "GND_BIG_SIZE_GND": "GND-BIG_SIZE_GND",
               "FLR_INSTALLED_FIX": "FLR-INSTALLED_FIX", "FLR_FL_AREA": "FLR-FL_AREA",
-              FINAL_MEAS: "FINAL-AREA"}
+              FINAL_MEAS: "FINAL-AREA",
+              SPACE_MEAS: "AVG-FIXTURE / AVG-DENSITY / PER-PC-AREA"}
+
+
+def avg_fixture(v):
+    """The AVG-FIXTURE number: a positive number, else the default 22."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return DEFAULT_AVG_FIXTURE
+    if not (f > 0) or f > 1e6:
+        return DEFAULT_AVG_FIXTURE
+    return int(f) if f == int(f) else round(f, 4)
+
+
+def space_cols():
+    """The SPACE band's column names on the page / export ('AVG-FIXTURE MST' ...)."""
+    return [f"{lab} {SPACE_BAND}" for lab, _v in SPACE_COLS]
 # THE WINDOWS every averaged KPI gets, the proc's own (TD / MTD / L7D / 30D) and anchored the same
 # way - on the LAST day, which here is the picked To date. A window always reads its whole span,
 # even when From is later: L30D means thirty days whatever the sheet shows, so the query reaches
@@ -291,7 +322,7 @@ def day_cols(tags, meas, stock_total="add"):
     if stock_total in ("add", "only") and len(tags) > 1:
         stk += [f"{STK_TOTAL}-STK-Q", f"{STK_TOTAL}-STK-V"]
     return stk + [MEAS_LABEL[m] for m in meas
-                  if m not in AVG_MEAS and m not in GND_MEAS and m != FINAL_MEAS]
+                  if m not in AVG_MEAS and m not in GND_MEAS and m not in (FINAL_MEAS, SPACE_MEAS)]
 
 
 def window_days(to_date):
@@ -314,6 +345,9 @@ def summary_bands(meas, to_date):
     two-row shape as the day blocks."""
     picked = [m for m in WIN_MEAS if m in set(meas)]
     out = []
+    # SPACE first, right after the grain: row constants, not a window.
+    if SPACE_MEAS in set(meas):
+        out.append(("SPACE", space_cols(), "master"))
     if picked:
         wd = window_days(to_date)
         for w in WINDOWS:
@@ -434,6 +468,8 @@ class TrendReq(BaseModel):
     # 'add' (default) = each picked tag AND their total; 'only' = the total alone; 'off' = the
     # tags alone, which is what this page did before the total existed.
     stock_total: str = "add"
+    # The SPACE band's AVG-FIXTURE (see SPACE_MEAS); None = 22.
+    avg_fixture: Optional[float] = None
     store_only: bool = False
     dc_only: bool = False
     # The same narrowing said explicitly: the plants to count for the V2R_* columns. A list wins
@@ -690,7 +726,7 @@ def _build(req, view=False, stage1=None):
     if month:
         # A month block carries the plain sale measures; the day-window KPIs are dropped (see
         # _is_month). A pick of nothing else falls back to the default sale measures.
-        meas = ([m for m in meas if m in RAW_LABEL] or list(DEFAULT_MEASURES))             + [m for m in meas if m in GND_MEAS]
+        meas = ([m for m in meas if m in RAW_LABEL] or list(DEFAULT_MEASURES))             + [m for m in meas if m in GND_MEAS or m == SPACE_MEAS]
     # FINAL AREA is built on AVG-AREA L30D, so picking it puts its input on the sheet too.
     final = FINAL_MEAS in meas
     if final and "AVG_AREA" not in meas:
@@ -952,7 +988,19 @@ def _build(req, view=False, stage1=None):
     cols = list(dims)
     proj = [f'COALESCE(sa."{d}", st."{d}") AS "{d}"' for d in dims]
     # Every shown measure column's expression, by name - the projection and the sort both read it.
-    expr_of = {win_col(m, w): avg_expr[f"{m}@{w}"] for w in (WINDOWS if wins else ()) for m in wins}
+    expr_of = {}
+    # SPACE first (summary_bands' order): the fixture number, the CO density master by MAJ_CAT,
+    # and IFERROR(fixture / density, 0).
+    space = SPACE_MEAS in meas
+    if space:
+        fix = avg_fixture(getattr(req, "avg_fixture", None))
+        den = ('cd.DEN' if "MAJ_CAT" in dims else "NULL::NUMBER(18,4)")
+        f_col, d_col, p_col = space_cols()
+        expr_of[f_col] = f"{fix}::NUMBER(18,4)"
+        expr_of[d_col] = den
+        expr_of[p_col] = f"IFF(NVL({den},0) = 0, 0, ROUND({fix} / {den}, 6))"
+    expr_of.update({win_col(m, w): avg_expr[f"{m}@{w}"]
+                    for w in (WINDOWS if wins else ()) for m in wins})
     # FINAL AREA, then GND, after the windows and before the day blocks - summary_bands' order.
     if final:
         row_aa = avg_expr["AVG_AREA@L30D"]
@@ -975,6 +1023,8 @@ def _build(req, view=False, stage1=None):
     # A view's names hold still from one day to the next: 'D0 SALE-Q', 'TD SALE-PSF'.
     vname = {}
     if view:
+        if space:
+            vname.update({c: v for c, (_l, v) in zip(space_cols(), SPACE_COLS)})
         vname.update({win_col(m, w): f"{w} {MEAS_LABEL[m]}" for w in (WINDOWS if wins else ())
                       for m in wins})
         vname.update({day_col(lab(d), c): f"{'M' if month else 'D'}{off(d)} {c}"
@@ -990,6 +1040,14 @@ def _build(req, view=False, stage1=None):
 
     joined = f"{sale} sa FULL OUTER JOIN {stk} st ON {on}"
     count_from = joined
+    if space and "MAJ_CAT" in dims:
+        # One row per MAJ_CAT, so the LEFT JOIN cannot fan a row out (or change the count).
+        joined += (f" LEFT JOIN (SELECT UPPER(TRIM(MJ)) MK, "
+                   f"TRY_TO_NUMBER(AVG_DENSCITY::VARCHAR) DEN FROM {CO_DENSITY_TBL} "
+                   f"WHERE NULLIF(TRIM(MJ), '') IS NOT NULL QUALIFY ROW_NUMBER() OVER "
+                   f"(PARTITION BY UPPER(TRIM(MJ)) ORDER BY TRY_TO_NUMBER(ID::VARCHAR) DESC "
+                   f"NULLS LAST) = 1) cd "
+                   f'ON cd.MK = UPPER(TRIM(COALESCE(sa."MAJ_CAT", st."MAJ_CAT")))')
     if gnd or final:
         # WHICH store x categories / store x divisions each row covers: every one the sheet's own
         # scans read - the SAME date span (the windows reach back up to 30 days) and the same grain
@@ -1138,6 +1196,7 @@ def view_body(defn):
                    v2r_plants=defn.get("v2r_plants") or None,
                    store_only=bool(defn.get("store_only")),
                    stock_total=defn.get("stock_total") or "add",
+                   avg_fixture=defn.get("avg_fixture"),
                    dim_conds=defn.get("dim_filters") or None,
                    meas_conds=defn.get("col_filters") or None)
     return _build(req, view=True)[0]
@@ -1428,7 +1487,9 @@ def _trend_params_body():
             # month how many days of stock were summed - before Apr-2026 that is ONE month-end
             # reading, which the page has to say beside the numbers.
             "maxMonths": MAX_MONTHS, "defaultMonths": DEFAULT_MONTHS,
-            "monthMeasures": list(RAW_LABEL) + list(GND_MEAS), "monthCoverage": month_cov}
+            "monthMeasures": list(RAW_LABEL) + list(GND_MEAS) + [SPACE_MEAS],
+            "monthCoverage": month_cov,
+            "spaceMeasure": SPACE_MEAS, "defaultAvgFixture": DEFAULT_AVG_FIXTURE}
 
 
 @router.post("/result")

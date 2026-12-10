@@ -122,7 +122,8 @@ def _clean_def(d):
     if period == "month":
         # A month block carries the plain sale measures only (see sf_day_trend._is_month) - plus
         # the GND snapshot band, which has no day or month in it and so fits either period.
-        meas = [m for m in meas if m in trend.RAW_LABEL or m in trend.GND_MEAS]
+        meas = [m for m in meas if m in trend.RAW_LABEL or m in trend.GND_MEAS
+                or m == trend.SPACE_MEAS]
     # Both are required: the Day Wise Trend engine reads an empty pick as its 0001 + 0006 / sale
     # default, so a report saved "without" either would silently show the default instead.
     if not tags:
@@ -165,7 +166,10 @@ def _clean_def(d):
                     row[k] = c[k]
             out.append(row)
         return out
-    return {"group_by": gb, "stock_tags": tags, "measures": meas, "filters": flt,
+    out_space = ({"avg_fixture": trend.avg_fixture(d.get("avg_fixture"))}
+                 if trend.SPACE_MEAS in meas else {})
+    return {**out_space,
+            "group_by": gb, "stock_tags": tags, "measures": meas, "filters": flt,
             "dim_filters": conds(d.get("dim_filters"), lambda c: c in trend.ALL_DIMS, "a dimension"),
             "col_filters": conds(d.get("col_filters"), lambda c: c in meas_ok,
                                  "one of this report's measures or stock tags"),

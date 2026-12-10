@@ -56,6 +56,7 @@ const SfStMjGap = lazy(() => import('./pages/SfStMjGap'));
 import ResetPassword from './pages/ResetPassword';
 // Ask - the mobile / PWA app (/m). Its own full-screen layout, outside the desktop shell.
 const MobileAsk = lazy(() => import('./pages/MobileAsk'));
+const InstallApp = lazy(() => import('./pages/InstallApp'));
 
 /** Shown while a route chunk is in flight: the V2 bag mark with a soft shimmer and
  *  "Opening page…" (static when motion is off). PageLoader carries role="status" itself. */
@@ -390,6 +391,12 @@ export default function App() {
         <Route path='/login'          element={<Login />} />
         <Route path='/unauthorized'   element={<Unauthorized />} />
         <Route path='/reset-password' element={<ResetPassword />} />
+        {/* The WhatsApp install link (10-Dec-2026): public, no sign-in - how to install V2 Ask on Android / iPhone. */}
+        <Route path='/install' element={
+          <ErrorBoundary label="Install" resetKey="/install">
+            <Suspense fallback={<RouteFallback />}><InstallApp /></Suspense>
+          </ErrorBoundary>
+        } />
         {/* ASK, the mobile app - the PWA's start_url (public/manifest.webmanifest). Outside AppLayout:
             no sidebar or header, the whole phone screen is the conversation. Same permission as the
             Command Center page whose assistant it is. */}

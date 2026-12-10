@@ -33,6 +33,8 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api') || url.pathname.startsWith('/health')) return;
+  // Videos (tutorials) stream with range requests straight from the server - never into the app cache.
+  if (url.pathname.startsWith('/tutorials/')) return;
   // The app's "is there a new version?" check (MobileAsk) must see the server, never this cache.
   if (req.cache === 'no-store' || url.searchParams.has('version-check')) return;
 

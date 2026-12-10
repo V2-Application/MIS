@@ -89,6 +89,9 @@ export function SfDayTrendReportManager() {
     return { ...e, definition: { ...e.definition, filters: f } };
   });
   const measLabel = (m) => meta?.measureLabels?.[m] || m;
+  // The SPACE band (AVG-FIXTURE / AVG-DENSITY / PER-PC-AREA) and its fixture number, default 22.
+  const SPACE = meta?.spaceMeasure || 'SPACE_MST';
+  const DEF_FIX = meta?.defaultAvgFixture ?? 22;
   const dimGroups = useMemo(() => {
     const g = {};
     (meta?.dims || []).forEach(x => { g[x.label] = x.cols; });
@@ -147,6 +150,7 @@ export function SfDayTrendReportManager() {
         filters: Object.keys(d.filters || {}).length ? d.filters : null,
         v2r_plants: d.v2r_plants?.length ? d.v2r_plants : null,
         store_only: !!d.store_only, stock_total: d.stock_total || 'add', page: 1, limit: 50,
+        avg_fixture: defMeas.includes(SPACE) && d.avg_fixture !== '' ? (d.avg_fixture ?? null) : null,
       });
       setPreview(data);
     } catch (e) {
@@ -274,7 +278,15 @@ export function SfDayTrendReportManager() {
       body: <PickList title="Sale measures" groups={{ '': isMonth ? monthMeas : (meta?.measures || []) }} value={defMeas}
               labelOf={measLabel}
               onChange={v => setDef('measures', isMonth ? [...(d.measures || []).filter(x => !monthMeas.includes(x)), ...v] : v)}
-              height="max-h-[30rem]" cols={WIDE} /> },
+              height="max-h-[30rem]" cols={WIDE}
+              footer={defMeas.includes(SPACE) ? (
+                <label className="flex items-center gap-2 text-xs">
+                  <span className="font-semibold text-gray-600 dark:text-gray-300">AVG FIXTURE</span>
+                  <input type="number" min="0" step="any" value={d.avg_fixture ?? DEF_FIX}
+                    onChange={e => setDef('avg_fixture', e.target.value === '' ? '' : Number(e.target.value))}
+                    className="w-20 border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 bg-white dark:bg-gray-800" />
+                  <span className="text-gray-400">AVG DENSITY = CO density master by MAJ_CAT · PER PC AREA = IFERROR(AVG FIXTURE ÷ AVG DENSITY, 0)</span>
+                </label>) : null} /> },
     { id: 'days', label: 'Window', icon: CalendarRange, count: 0,
       hint: 'Day or Month output, and how far back - always ending on the latest loaded day.',
       body: (

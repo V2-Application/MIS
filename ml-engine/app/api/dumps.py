@@ -1201,6 +1201,8 @@ def _run_day_trend_dump(job_id, *, base, days, groupBy, stockTags, measures, col
         scope["v2r_plants"] = defn.get("v2r_plants") if defn.get("v2r_plants") else None
         scope["store_only"] = truthy(defn.get("store_only"))
         scope["stock_total"] = defn.get("stock_total") or "add"
+        if defn.get("avg_fixture") not in (None, ""):
+            scope["avg_fixture"] = defn.get("avg_fixture")
         if defn.get("dim_filters"):
             scope["dim_conds"] = defn["dim_filters"]
         if defn.get("col_filters"):

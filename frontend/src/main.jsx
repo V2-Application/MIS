@@ -53,6 +53,11 @@ ReactDOM.createRoot(document.getElementById('root')).render(
   strict ? <React.StrictMode>{tree}</React.StrictMode> : tree
 );
 
+/* Install offer (10-Dec-2026): Chrome may fire beforeinstallprompt before a lazy page (/install, /m) has
+   mounted, and it fires once. Keep it here so those pages can still show their Install button. */
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); window.__v2InstallEvt = e; });
+window.addEventListener('appinstalled', () => { window.__v2InstallEvt = null; });
+
 /* Service worker for the installable Ask app (public/sw.js). Production builds only: the dev server
    serves unhashed modules with no-store, and a worker caching those would pin a stale app. */
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {

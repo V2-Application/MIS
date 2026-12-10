@@ -224,6 +224,8 @@ export default function SfMisDayTrend({ report = null }) {
      it, 'only' drops them, 'off' is the sheet without a total at all. It appears only when more
      than one tag is picked; one tag IS its own total. */
   const [stockTotal, setStockTotal] = useState('add');
+  // The SPACE band's AVG-FIXTURE (AVG-DENSITY comes off the CO density master), default 22.
+  const [avgFix, setAvgFix] = useState(null);
   const [filterDims, setFilterDims] = useState([]);       // which dimensions have a panel
   const [filters, setFilters] = useState({});             // {DIM: [values]}
   const [search, setSearch] = useState('');
@@ -276,6 +278,7 @@ export default function SfMisDayTrend({ report = null }) {
           setV2rPlants(rdef.v2r_plants || []);
           setStoreOnly(!!rdef.store_only);
           setStockTotal(rdef.stock_total || 'add');
+          setAvgFix(rdef.avg_fixture ?? null);
           return;
         }
         setFrom(f => f || data.defaultFrom || '');
@@ -337,7 +340,7 @@ export default function SfMisDayTrend({ report = null }) {
     -(meta?.maxMonths || 18)), [meta]);
   const maxMonth = useMemo(() => iso(new Date()).slice(0, 7), []);
 
-  useEffect(() => { setPage(1); }, [rng, from, to, dims, tags, meas, filterKey, v2rPlants, storeOnly, stockTotal, search, condKey, layout]);
+  useEffect(() => { setPage(1); }, [rng, from, to, dims, tags, meas, filterKey, v2rPlants, storeOnly, stockTotal, avgFix, search, condKey, layout]);
   // A sort / condition column of one layout means nothing in the other.
   useEffect(() => { setSort({ col: '', dir: 'asc' }); setCondRows([]); setCondApplied([]); }, [layout]);
 
@@ -353,10 +356,11 @@ export default function SfMisDayTrend({ report = null }) {
     // box sent as null failed the whole request with 422 "Input should be a valid boolean".
     store_only: !!storeOnly,
     stock_total: stockTotal,
+    avg_fixture: sendMeas.includes(meta?.spaceMeasure || 'SPACE_MST') && avgFix !== '' ? avgFix : null,
     search: search || null,
     dim_conds: dimConds.length ? dimConds : null,
     meas_conds: measConds.length ? measConds : null,
-  }), [rng, isMrst, dims, tags, sendMeas, effFilters, v2rPlants, storeOnly, stockTotal, search, dimConds, measConds]);
+  }), [rng, isMrst, dims, tags, sendMeas, effFilters, v2rPlants, storeOnly, stockTotal, avgFix, meta, search, dimConds, measConds]);
 
   const load = useCallback(async () => {
     if (mode === 'tree') return;   // the tree fetches its own levels
@@ -702,6 +706,14 @@ export default function SfMisDayTrend({ report = null }) {
             onChange={isMonth ? (v => setMeas(m => [...m.filter(x => !monthMeas.includes(x)), ...v])) : setMeas}
             height="max-h-56"
             labelOf={(o) => meta?.measureLabels?.[o] || o}
+            footer={sendMeas.includes(meta?.spaceMeasure || 'SPACE_MST') ? (
+              <label className="flex items-center gap-2 text-xs">
+                <span className="font-semibold text-gray-600 dark:text-gray-300">AVG FIXTURE</span>
+                <input type="number" min="0" step="any" value={avgFix ?? (meta?.defaultAvgFixture ?? 22)}
+                  onChange={e => setAvgFix(e.target.value === '' ? '' : Number(e.target.value))}
+                  className="w-20 border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 bg-white dark:bg-gray-800" />
+                <span className="text-gray-400">AVG DENSITY = CO density master by MAJ_CAT · PER PC AREA = IFERROR(AVG FIXTURE ÷ AVG DENSITY, 0)</span>
+              </label>) : null}
             note={isMonth ? "The month's own sale, summed over its days (the running month to date). The PSF / STR / AVG measures are day-window KPIs and are offered in Day mode only." : "The day's own sale, never a window — so these columns add up across the sheet. SALE-PSF / GP-PSF / STK-PSF sit in each day's block: sale, GM or stock value per sq ft of area (the picked tags' qty × the space plan's PPA; blank where the store × MAJ_CAT has no plan). STR, per day: stock value ÷ cost of sale (SALE-V − GM-V). Each of these also gets TD / L7D / L30D / MTD columns ending on the To date (the average of its daily values above 0, as the trend procedure does). AVG-* are those four windows only: sale and GM per day of the window, stock and AVG-AREA per day they were above 0. GND-* / FLR-* are current snapshots in one GND band (not per day): the latest gondola entry per store × category, and the fixtures / area of each division's space-plan floors (each store × floor once). FINAL-AREA (L30D) is AVG-AREA capped to the floor: MIN(Σ AVG-AREA of the whole store + FLR, floor area) × row AVG-AREA ÷ that Σ — picking it adds AVG-AREA; it needs one store and one FLR per row."} />}
         </div>
         )}

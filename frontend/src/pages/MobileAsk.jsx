@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowUp, Check, ChevronRight, Languages, LogOut, MessageSquarePlus, Mic, Moon, MoreVertical, Phone, PlusSquare, RefreshCw, Share, Smartphone, Square, Sun, Volume2, VolumeX, WifiOff, X,
+  ArrowUp, Check, ChevronRight, Languages, LogOut, MessageSquarePlus, Mic, Moon, MoreVertical, Phone, PlayCircle, PlusSquare, RefreshCw, Share, Smartphone, Square, Sun, Volume2, VolumeX, WifiOff, X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/useAuth';
 import { pageCan } from '../services/permGate';
@@ -154,6 +154,34 @@ function sarvamBadgeFor(h) {
   return { ok, label: h.restart && !ok && h.fileState === 'ok' ? `${label} · restart for new key` : label, title };
 }
 
+/* The tutorial video, played inside the page: dark backdrop, close with X, Escape or a tap outside. */
+function TutorialPlayer({ onClose }) {
+  const vid = useRef(null);
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('keydown', onKey); vid.current?.pause(); };
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-[60] flex flex-col items-center justify-center bg-black/85 p-3 pt-[max(12px,env(safe-area-inset-top))]"
+         role="dialog" aria-modal="true" aria-label="V2 Ask tutorial video" onClick={onClose}>
+      <div className="w-full max-w-[960px]" onClick={(e) => e.stopPropagation()}>
+        <div className="mb-2 flex items-center justify-between text-white">
+          <div className="text-[15px] font-semibold">V2 Ask · Tutorial <span className="font-normal text-white/60">· 1:30</span></div>
+          <button type="button" onClick={onClose} aria-label="Close tutorial"
+                  className="grid h-10 w-10 place-items-center rounded-full bg-white/10 active:bg-white/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60">
+            <X size={20} />
+          </button>
+        </div>
+        {/* The narration is captioned inside the video itself. */}
+        <video ref={vid} className="aspect-video w-full rounded-xl bg-black shadow-2xl" src="/tutorials/v2-ask-mobile.mp4"
+               poster="/tutorials/v2-ask-mobile.jpg" controls autoPlay playsInline preload="auto" />
+        <p className="mt-2 text-center text-[12px] text-white/60">Turn the phone sideways or tap full screen for a bigger view.</p>
+      </div>
+    </div>
+  );
+}
+
 export default function MobileAsk() {
   const { user, logout } = useAuth();
   // Voice Call needs Command Center RUN (Role Management), as the server's /voice/ticket does.
@@ -173,7 +201,10 @@ export default function MobileAsk() {
   const [asOf, setAsOf] = useState(null);
   const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
   const [sheet, setSheet] = useState(false);
-  const [installEvt, setInstallEvt] = useState(null);
+  // Tutorial video (10-Dec-2026): public/tutorials/v2-ask-mobile.mp4 plays inside the page, from the welcome
+  // screen or the menu. The service worker leaves /tutorials/ alone, so the 7 MB video is never cached.
+  const [tutorial, setTutorial] = useState(false);
+  const [installEvt, setInstallEvt] = useState(() => (typeof window !== 'undefined' ? window.__v2InstallEvt || null : null));
   // "Add to home screen" card. Android/desktop Chrome fire beforeinstallprompt (we keep it and show our
   // own Install button - preventDefault stops Chrome's mini-banner, so this card MUST be visible);
   // iPhone/iPad never prompt, so they get the Share > Add to Home Screen steps. Plain http (a LAN IP)
@@ -553,6 +584,7 @@ export default function MobileAsk() {
     setConvId(null); setMsgs([]); setText(''); stopVoice(); stopSpeaking();
     buzz();
   };
+  const openTutorial = () => { stopSpeaking(); releaseMic(); setTutorial(true); };
   const signOut = async () => { releaseMic(); setSheet(false); await logout(); navigate('/login', { replace: true }); };
   const install = async () => {
     if (!installEvt) return;
@@ -664,6 +696,10 @@ export default function MobileAsk() {
                 <span>It asks as soon as you finish, and reads the answer back. Or just type.</span>
                 <span aria-hidden="true" className="mt-2 text-[18px] text-brand">↓</span>
               </div>
+              <button type="button" onClick={() => openTutorial()}
+                      className="mt-6 inline-flex items-center gap-2 rounded-full border border-line bg-card px-4 py-2 text-[14px] font-medium text-content shadow-sm active:bg-raised focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/50">
+                <PlayCircle size={18} className="text-brand" /> Watch the tutorial <span className="text-content-muted">· 1:30</span>
+              </button>
             </section>
           )}
 
@@ -810,6 +846,7 @@ export default function MobileAsk() {
         </div>
       </footer>
 
+      {tutorial && <TutorialPlayer onClose={() => setTutorial(false)} />}
       <Sheet open={sheet} onClose={() => setSheet(false)}>
         <div className="space-y-5 px-5 pb-2 pt-2">
           <div className="flex items-center gap-3">
@@ -848,6 +885,14 @@ export default function MobileAsk() {
                 </span>
               </button>
             )}
+            <button type="button" onClick={() => { setSheet(false); openTutorial(); }} className={`${row} text-content`}>
+              <PlayCircle size={18} className="text-content-secondary" />
+              <span className="flex-1">
+                <span className="block">Tutorial video</span>
+                <span className="block text-[12px] text-content-muted">How to use V2 Ask · 1:30, Hinglish</span>
+              </span>
+              <ChevronRight size={16} className="text-content-muted" />
+            </button>
             <button type="button" onClick={toggleTheme} className={`${row} text-content`}>
               {theme === 'dark' ? <Sun size={18} className="text-content-secondary" /> : <Moon size={18} className="text-content-secondary" />}
               <span className="flex-1">{theme === 'dark' ? 'Day theme' : 'Evening theme'}</span>
