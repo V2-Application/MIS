@@ -21,7 +21,8 @@ export const getSessions     = ()        => api.get('/admin/sessions');
 export const revokeSession   = (id)      => api.post(`/admin/sessions/${id}/revoke`);
 export const revokeAllSessions = (ids)   => api.post('/admin/sessions/revoke-all', { ids });
 export const getBlockedUsers = ()        => api.get('/admin/sessions/blocked');
-export const blockUser       = (uid, reason) => api.post(`/admin/sessions/users/${uid}/block`, { reason });
+export const blockDevice     = (sessionId, reason) => api.post(`/admin/sessions/${sessionId}/block-device`, { reason });
+export const unblockDevice   = (deviceHash) => api.post(`/admin/sessions/devices/${deviceHash}/unblock`);
 export const unblockUser     = (uid)     => api.post(`/admin/sessions/users/${uid}/unblock`);
 
 // ── Roles ───────────────────────────────────────────────────────────────────

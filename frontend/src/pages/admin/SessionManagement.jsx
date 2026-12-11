@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AppWindow, Ban, Globe, Loader2, LogOut, MonitorSmartphone, RefreshCw, Search, ShieldCheck, Users as UsersIcon } from 'lucide-react';
+import { AppWindow, Ban, Globe, Loader2, LogOut, MonitorOff, MonitorSmartphone, RefreshCw, Search, ShieldCheck, Users as UsersIcon } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { blockUser, getBlockedUsers, getSessions, revokeAllSessions, revokeSession, unblockUser } from '../../services/adminApi';
+import { blockDevice, getBlockedUsers, getSessions, revokeAllSessions, revokeSession, unblockDevice, unblockUser } from '../../services/adminApi';
 import { useAuth } from '../../contexts/useAuth';
 
 /* ── Admin > Sessions (03-Dec-2026) ────────────────────────────────────────────────────────
@@ -11,9 +11,11 @@ import { useAuth } from '../../contexts/useAuth';
    (ml-engine app/api/sessiontrack.py); before that, the sign-in time stands in.
    Sign out ends the session at once (the server refuses its access token too), is written to the
    audit log, and needs admin:manage.
-   Block (11-Dec-2026) = the account is deactivated (same switch as User Management > Deactivate) and all
-   its sessions end: no sign-in, refresh or password reset until Unblock in "Blocked users" below.
-   Needs Sessions > manage AND User Management > edit; the server checks both. */
+   Block system (11-Dec-2026) = the browser / installed app on that one PC (a device id the server keeps
+   in a cookie, ml-engine app/api/devices.py) can no longer sign in under ANY account, and its sessions
+   end now; the same user can still sign in elsewhere. Unblock in "Blocked systems". A private window,
+   another browser or cleared cookies is a new system. Needs Sessions > manage.
+   "Blocked users" = inactive accounts (User Management > Deactivate); Unblock also needs User Management > edit. */
 
 const fmt = (iso) => (iso ? new Date(iso).toLocaleString('en-IN', {
   day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -62,7 +64,7 @@ function ModeBadge({ mode }) {
 }
 
 export default function SessionManagement() {
-  const { hasPermission, user: me } = useAuth();
+  const { hasPermission } = useAuth();
   const canManage = hasPermission('admin_sessions:manage');   // Role Management → Sessions
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -70,8 +72,9 @@ export default function SessionManagement() {
   const [q, setQ] = useState('');
   const [mode, setMode] = useState('all');
   const [busy, setBusy] = useState(null);   // session id being signed out, 'all', or `u<id>` for block / unblock
-  const [blocked, setBlocked] = useState([]);
-  const canBlock = canManage && hasPermission('admin_users:edit');   // + Role Management → User Management → Edit
+  const [blocked, setBlocked] = useState([]);          // inactive accounts
+  const [blockedDevs, setBlockedDevs] = useState([]);  // blocked systems
+  const canUnblockUser = canManage && hasPermission('admin_users:edit');   // + Role Management → User Management → Edit
 
   const load = useCallback(() => {
     setLoading(true);
@@ -79,7 +82,9 @@ export default function SessionManagement() {
       .then((r) => { setData(r.data); setError(null); })
       .catch((e) => setError(e?.response?.data?.error || e.message || 'Could not load sessions'))
       .finally(() => setLoading(false));
-    getBlockedUsers().then((r) => setBlocked(r.data?.blocked || [])).catch(() => setBlocked([]));
+    getBlockedUsers()
+      .then((r) => { setBlocked(r.data?.blocked || []); setBlockedDevs(r.data?.devices || []); })
+      .catch(() => { setBlocked([]); setBlockedDevs([]); });
   }, []);
   useEffect(() => { load(); }, [load]);
 
@@ -132,19 +137,35 @@ export default function SessionManagement() {
     }
   };
 
-  const block = async (s) => {
-    const who = s.full_name || s.username;
-    const n = (data?.sessions || []).filter((x) => x.user_id === s.user_id).length;
+  const blockSystem = async (s) => {
+    const sameDev = (data?.sessions || []).filter((x) => x.device && x.device === s.device);
+    const users = [...new Set(sameDev.map((x) => x.full_name || x.username))];
     // eslint-disable-next-line no-alert -- the app's own prompt idiom on admin pages
-    const reason = window.prompt(`Block ${who} (${s.username})?\n\nAll ${n} of their session${n === 1 ? '' : 's'} end now and `
-      + 'they cannot sign in again until you unblock them.\n\nReason (optional, kept in the audit log):', '');
+    const reason = window.prompt(`Block this system: ${device(s.user_agent)} (${s.ip || 'unknown IP'}), now used by ${users.join(', ')}?\n\n`
+      + `Its ${sameDev.length} session${sameDev.length === 1 ? '' : 's'} end now and NOBODY can sign in to MIS from this browser / app `
+      + 'until you unblock it. The users can still sign in from other systems.\n\nReason (optional, kept in the audit log):', '');
     if (reason === null) return;
-    setBusy(`u${s.user_id}`);
+    setBusy(`d${s.id}`);
     try {
-      const r = await blockUser(s.user_id, reason);
-      toast.success(r.data?.message || `${who} blocked`);
+      const r = await blockDevice(s.id, reason);
+      toast.success(r.data?.message || 'System blocked');
     } catch (e) {
-      toast.error(e?.response?.data?.error || 'Could not block that user');
+      toast.error(e?.response?.data?.error || 'Could not block that system');
+    } finally {
+      setBusy(null);
+      load();
+    }
+  };
+
+  const unblockSystem = async (d) => {
+    // eslint-disable-next-line no-alert -- the app's own confirm idiom on admin pages
+    if (!window.confirm(`Unblock ${device(d.user_agent)} (system ${d.device})? Sign-in from it will work again.`)) return;
+    setBusy(`x${d.device_hash}`);
+    try {
+      const r = await unblockDevice(d.device_hash);
+      toast.success(r.data?.message || 'System unblocked');
+    } catch (e) {
+      toast.error(e?.response?.data?.error || 'Could not unblock that system');
     } finally {
       setBusy(null);
       load();
@@ -187,7 +208,7 @@ export default function SessionManagement() {
         <div className="flex items-center gap-1.5 text-[11px]">
           <span className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 font-medium text-success">● Can view sessions</span>
           {canManage && <span className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 font-medium text-success">● Can sign out</span>}
-          {canBlock && <span className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 font-medium text-success">● Can block</span>}
+          {canManage && <span className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 font-medium text-success">● Can block systems</span>}
         </div>
       </div>
 
@@ -265,7 +286,13 @@ export default function SessionManagement() {
                       <ModeBadge mode={s.mode} />
                       {s.current && <span className="ml-1.5 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success">You</span>}
                     </td>
-                    <td className="px-4 py-2.5 whitespace-nowrap text-content-body" title={s.user_agent}>{device(s.user_agent)}</td>
+                    <td className="px-4 py-2.5 whitespace-nowrap text-content-body" title={s.user_agent}>
+                      <div>{device(s.user_agent)}</div>
+                      <div className="text-[11px] text-content-muted tabular-nums"
+                           title={s.device ? 'System id - sessions with the same id are on the same browser / app' : 'Signed in before systems were tracked; gets an id when the page is next opened'}>
+                        {s.device ? `System ${s.device}${s.my_device ? ' · yours' : ''}` : 'System not known yet'}
+                      </div>
+                    </td>
                     <td className="px-4 py-2.5 whitespace-nowrap tabular-nums text-content-body">{s.ip || '—'}</td>
                     <td className="px-4 py-2.5 whitespace-nowrap tabular-nums text-content-body">{fmt(s.signed_in)}</td>
                     <td className="px-4 py-2.5 whitespace-nowrap">
@@ -284,11 +311,12 @@ export default function SessionManagement() {
                             {busy === s.id && <Loader2 size={12} className="animate-spin" />} Sign out
                           </button>
                         )}
-                        {canBlock && !s.current && s.user_id !== me?.id && (
-                          <button type="button" onClick={() => block(s)} disabled={busy === `u${s.user_id}`}
-                                  title="Sign this user out everywhere and stop them signing in until unblocked"
-                                  className="inline-flex items-center gap-1 rounded-lg bg-danger px-3 py-1 text-xs font-medium text-white hover:bg-danger/90 disabled:opacity-50">
-                            {busy === `u${s.user_id}` ? <Loader2 size={12} className="animate-spin" /> : <Ban size={12} />} Block
+                        {canManage && !s.current && !s.my_device && (
+                          <button type="button" onClick={() => blockSystem(s)} disabled={busy === `d${s.id}` || !s.device}
+                                  title={s.device ? 'Stop anyone signing in from this browser / app on this PC until unblocked'
+                                    : 'This session started before systems were tracked. It gets a system id when that user next opens MIS.'}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-danger px-3 py-1 text-xs font-medium text-white hover:bg-danger/90 disabled:opacity-40">
+                            {busy === `d${s.id}` ? <Loader2 size={12} className="animate-spin" /> : <MonitorOff size={12} />} Block system
                           </button>
                         )}
                       </div>
@@ -310,6 +338,49 @@ export default function SessionManagement() {
           </div>
         )}
       </div>
+
+      {blockedDevs.length > 0 && (
+        <div className="shrink-0 max-h-[30vh] flex flex-col overflow-hidden rounded-lg border border-danger/30 bg-card shadow-sm">
+          <div className="shrink-0 border-b border-line px-4 py-2.5">
+            <div className="text-sm font-semibold text-content flex items-center gap-1.5"><MonitorOff size={14} className="text-danger" /> Blocked systems ({blockedDevs.length})</div>
+            <div className="text-xs text-content-muted">Nobody can sign in from these browsers / apps until unblocked. Their users can still sign in from other systems.</div>
+          </div>
+          <div className="flex-1 min-h-0 overflow-auto">
+            <table className="w-full min-w-[860px] text-xs">
+              <thead className="sticky top-0 z-[1] bg-subtle text-[11px] uppercase tracking-wide text-content-secondary">
+                <tr>
+                  {['System', 'Last used by', 'IP', 'Blocked by', 'Blocked on', 'Reason', ''].map((h) => (
+                    <th key={h} className="whitespace-nowrap border-b border-line px-4 py-2 text-left font-semibold">{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {blockedDevs.map((d) => (
+                  <tr key={d.device_hash} className="border-b border-line/70 hover:bg-raised/50">
+                    <td className="px-4 py-2" title={d.user_agent}>
+                      <div className="font-semibold text-content">{device(d.user_agent)}</div>
+                      <div className="text-[11px] text-content-muted tabular-nums">System {d.device}</div>
+                    </td>
+                    <td className="px-4 py-2 whitespace-nowrap uppercase text-content-body">{d.last_user || '—'}</td>
+                    <td className="px-4 py-2 whitespace-nowrap tabular-nums text-content-body">{d.ip || '—'}</td>
+                    <td className="px-4 py-2 whitespace-nowrap text-content-body">{d.blocked_by || '—'}</td>
+                    <td className="px-4 py-2 whitespace-nowrap tabular-nums text-content-body">{fmt(d.blocked_at)}</td>
+                    <td className="px-4 py-2 text-content-body">{d.reason || '—'}</td>
+                    <td className="px-4 py-2 text-right whitespace-nowrap">
+                      {canManage && (
+                        <button type="button" onClick={() => unblockSystem(d)} disabled={busy === `x${d.device_hash}`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-success/50 px-3 py-1 text-xs font-medium text-success hover:bg-success/10 disabled:opacity-50">
+                          {busy === `x${d.device_hash}` ? <Loader2 size={12} className="animate-spin" /> : <ShieldCheck size={12} />} Unblock
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {blocked.length > 0 && (
         <div className="shrink-0 max-h-[34vh] flex flex-col overflow-hidden rounded-lg border border-danger/30 bg-card shadow-sm">
@@ -337,7 +408,7 @@ export default function SessionManagement() {
                     <td className="px-4 py-2 whitespace-nowrap tabular-nums text-content-body">{fmt(b.blocked_at)}</td>
                     <td className="px-4 py-2 text-content-body">{b.reason || '—'}</td>
                     <td className="px-4 py-2 text-right whitespace-nowrap">
-                      {canBlock && (
+                      {canUnblockUser && (
                         <button type="button" onClick={() => unblock(b)} disabled={busy === `u${b.user_id}`}
                                 className="inline-flex items-center gap-1 rounded-lg border border-success/50 px-3 py-1 text-xs font-medium text-success hover:bg-success/10 disabled:opacity-50">
                           {busy === `u${b.user_id}` ? <Loader2 size={12} className="animate-spin" /> : <ShieldCheck size={12} />} Unblock

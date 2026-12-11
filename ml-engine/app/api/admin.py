@@ -14,7 +14,7 @@ import pytz
 from fastapi import APIRouter, Body, Depends, Request
 
 from . import authstore as db
-from . import sessiontrack
+from . import devices, sessiontrack
 from .auth import hash_password
 from .authstore import SEQ, T, audit
 from .common import js_number, parallel, parse_int
@@ -636,7 +636,8 @@ def audit_actions(user: dict = Depends(users_view)):
 # A session = one live row of AUTH_REFRESH_TOKENS (not revoked, not expired). Last active, and app vs
 # browser for sessions seen since the service started, come from memory (sessiontrack.py).
 def _session_rows(me_sid):
-    rows = db.rows(f"""SELECT t.id, t.user_id, t.token_hash, t.ip_address, t.user_agent, t.created_at, t.expires_at,
+    dev_col = ", t.device_hash" if devices.ensure() else ""
+    rows = db.rows(f"""SELECT t.id, t.user_id, t.token_hash, t.ip_address, t.user_agent, t.created_at, t.expires_at{dev_col},
                               u.username, u.full_name, u.email, rl.roles
                          FROM {T['REFRESH']} t
                          LEFT JOIN {T['USERS']} u ON u.id = t.user_id
@@ -645,8 +646,11 @@ def _session_rows(me_sid):
                                      GROUP BY ur.user_id) rl ON rl.user_id = t.user_id
                         WHERE t.revoked_at IS NULL AND t.expires_at > CURRENT_TIMESTAMP()""")
     out = []
+    my_dev = next((r.get("device_hash") for r in rows
+                   if me_sid and sessiontrack.sid_of_hash(r.get("token_hash")) == me_sid), None)
     for r in rows:
         sid = sessiontrack.sid_of_hash(r.pop("token_hash"))
+        dev = r.get("device_hash")
         ua = r.get("user_agent") or ""
         hit = sessiontrack.seen(sid) if sid else None
         mode = hit[2] if hit else ("app" if ua.startswith(sessiontrack.APP_UA_MARK) else "browser")
@@ -661,6 +665,10 @@ def _session_rows(me_sid):
             "last_active": iso_z(last) if last else None,
             "expires_at": iso_z(r["expires_at"]) if isinstance(r["expires_at"], datetime) else r["expires_at"],
             "current": bool(me_sid) and sid == me_sid,
+            # Device = this browser / app on one PC (devices.py). Short id so the page can show which
+            # sessions share a system; None = signed in before device tracking (gets one at its next refresh).
+            "device": dev[:8] if dev else None,
+            "my_device": bool(dev) and dev == my_dev,
         })
     out.sort(key=lambda s: s["last_active"] or s["signed_in"] or "", reverse=True)
     return out
@@ -765,11 +773,10 @@ def revoke_all_sessions(request: Request, body: Any = Body(None), user: dict = D
                            "ended": len(todo), "users": users})
 
 
-# ── Block / Unblock from Admin > Sessions (11-Dec-2026) ───────────────────────────────────────
-# Block = the account's is_active goes FALSE (the same switch as User Management > Deactivate), so
-# login, token refresh, forgot/reset password and proxy access are all refused until Unblock, and every
-# session of the user ends at once. No new permission: it needs Sessions "manage" (to sign out) AND
-# User Management "edit" (the switch that already controls Activate / Deactivate).
+# ── Blocked users / Unblock on Admin > Sessions (11-Dec-2026) ─────────────────────────────────
+# A blocked user = an inactive account (User Management > Deactivate). The Sessions page lists them
+# with Unblock. Blocking from this page is per SYSTEM, not per user (block_device below, devices.py) -
+# the owner's call the same day. Unblock needs Sessions "manage" AND User Management "edit".
 BLOCK_ACTION, UNBLOCK_ACTION = "BLOCK_USER", "UNBLOCK_USER"
 _BLOCK_PERM = "admin_users:edit"
 
@@ -813,33 +820,90 @@ def _blocked_users() -> list[dict]:
     return out
 
 
+def _blocked_devices() -> list[dict]:
+    if not devices.ensure():
+        return []
+    rows = db.rows(f"""SELECT device_hash, user_agent, ip_address, from_username, reason, blocked_by, blocked_at
+                         FROM {devices.BLOCKED} WHERE unblocked_at IS NULL ORDER BY blocked_at DESC""")
+    return [{"device_hash": r["device_hash"], "device": r["device_hash"][:8], "user_agent": r.get("user_agent"),
+             "ip": r.get("ip_address"), "last_user": r.get("from_username"), "reason": r.get("reason"),
+             "blocked_by": r.get("blocked_by"),
+             "blocked_at": iso_z(r["blocked_at"]) if isinstance(r.get("blocked_at"), datetime) else r.get("blocked_at")}
+            for r in rows]
+
+
 @router.get("/sessions/blocked")
 def blocked_users(user: dict = Depends(sessions_view)):
-    return JsJSONResponse({"blocked": _blocked_users(), "can_block": _can_block(user)})
+    return JsJSONResponse({"blocked": _blocked_users(), "devices": _blocked_devices(),
+                           "can_block": _can_block(user), "device_tracking": devices.ensure()})
 
 
-@router.post("/sessions/users/{uid}/block")
-def block_user(uid: str, request: Request, body: Any = Body(None), user: dict = Depends(sessions_manage)):
-    _require_block(user)
-    i = _id(uid)
-    reason = str(_body(body).get("reason") or "").strip()[:200]
-    if i == user.get("id"):
-        raise ApiError(400, "You cannot block your own account")
-    target = db.one(f"SELECT username, is_active FROM {T['USERS']} WHERE id = @id", {"id": i})
-    if not target:
-        raise ApiError(404, "User not found")
-    _guard_target(user, i)
-    if not target["is_active"]:
-        raise ApiError(409, f"{target['username']} is already blocked")
-    if _is_sa_user(i) and _active_sa_count(excluding=i) < 1:
-        raise ApiError(400, "Cannot block the last SUPER_ADMIN")
-    db.exec_(f"UPDATE {T['USERS']} SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP() WHERE id = @id", {"id": i})
-    detail = f"Blocked: {reason}" if reason else "Blocked"
-    _end_sessions(i, user, request, detail)
-    audit(**_me(user), action=BLOCK_ACTION, resource=f"user:{i}", ip=client_ip(request), status="success",
-          details=detail[:500])
-    return JsJSONResponse({"message": f"{target['username']} is blocked and signed out everywhere. "
-                                      f"They cannot sign in until unblocked."})
+@router.post("/sessions/{rid}/block-device")
+def block_device(rid: str, request: Request, body: Any = Body(None), user: dict = Depends(sessions_manage)):
+    """Block the system a session is on: no sign-in from it under any account until unblocked, and every
+    live session on it ends now (refresh rows revoked, access tokens refused, each in the audit log)."""
+    if not devices.ensure():
+        raise ApiError(503, "Device blocking is not available yet (the device table could not be created)")
+    row_id = _js_int(rid)
+    if row_id is None:
+        raise ApiError(400, "Invalid session id")
+    reason = str(_body(body).get("reason") or "").strip()[:200] or None
+    rec = db.one(f"""SELECT t.device_hash, t.user_agent, t.ip_address, t.user_id, u.username
+                       FROM {T['REFRESH']} t LEFT JOIN {T['USERS']} u ON u.id = t.user_id
+                      WHERE t.id = @id""", {"id": row_id})
+    if not rec:
+        raise ApiError(404, "Session not found")
+    dev = rec.get("device_hash")
+    if not dev:
+        raise ApiError(409, "This session started before systems were tracked. It gets its system id the next "
+                            "time that user opens or reloads MIS - try again after that, or Sign out for now.")
+    live = db.rows(f"""SELECT t.id, t.token_hash, t.user_id, u.username FROM {T['REFRESH']} t
+                         LEFT JOIN {T['USERS']} u ON u.id = t.user_id
+                        WHERE t.device_hash = @d AND t.revoked_at IS NULL""", {"d": dev})
+    me_sid = user.get("sid")
+    if me_sid and any(sessiontrack.sid_of_hash(r.get("token_hash")) == me_sid for r in live):
+        raise ApiError(400, "That is the system you are using - you cannot block your own system")
+    if not _is_sa(user) and any(r.get("user_id") is not None and _is_sa_user(int(r["user_id"])) for r in live):
+        raise ApiError(403, "A SUPER_ADMIN is signed in on that system - only a SUPER_ADMIN can block it.")
+    if db.one(f"SELECT 1 AS x FROM {devices.BLOCKED} WHERE device_hash = @d AND unblocked_at IS NULL", {"d": dev}):
+        raise ApiError(409, "That system is already blocked")
+    db.exec_(f"""INSERT INTO {devices.BLOCKED} (device_hash, user_agent, ip_address, from_user_id, from_username,
+                                               reason, blocked_by)
+                 SELECT @d, @ua, @ip, @uid, @uname, @reason, @by""",
+             {"d": dev, "ua": (rec.get("user_agent") or "")[:500] or None, "ip": rec.get("ip_address"),
+              "uid": rec.get("user_id"), "uname": rec.get("username"), "reason": reason,
+              "by": str(user.get("username") or "")[:50] or None})
+    ip = client_ip(request)
+    for r in live:
+        db.exec_(f"UPDATE {T['REFRESH']} SET revoked_at = CURRENT_TIMESTAMP() WHERE id = @id AND revoked_at IS NULL",
+                 {"id": r["id"]})
+        sid = sessiontrack.sid_of_hash(r.get("token_hash"))
+        if sid:
+            sessiontrack.revoke(sid)
+            audit(**_me(user), action=sessiontrack.REVOKE_ACTION, resource=sid, ip=ip, status="success",
+                  details=f"Signed out {r.get('username') or r.get('user_id')} (session {r['id']}) - system blocked")
+    audit(**_me(user), action=devices.BLOCK_ACTION, resource=f"device:{dev[:8]}", ip=ip, status="success",
+          details=(f"Blocked the system {rec.get('username') or ''} was using"
+                   + (f": {reason}" if reason else ""))[:500])
+    n = len(live)
+    return JsJSONResponse({"message": f"System blocked. {n} session{'s' if n != 1 else ''} on it ended; "
+                                      f"nobody can sign in from it until it is unblocked.", "ended": n})
+
+
+@router.post("/sessions/devices/{dev}/unblock")
+def unblock_device(dev: str, request: Request, user: dict = Depends(sessions_manage)):
+    if not re.fullmatch(r"[0-9a-f]{64}", dev or ""):
+        raise ApiError(400, "Invalid system id")
+    if not devices.ensure():
+        raise ApiError(503, "Device blocking is not available")
+    n = db.exec_(f"""UPDATE {devices.BLOCKED} SET unblocked_at = CURRENT_TIMESTAMP(), unblocked_by = @by
+                      WHERE device_hash = @d AND unblocked_at IS NULL""",
+                 {"d": dev, "by": str(user.get("username") or "")[:50] or None})
+    if not n:
+        raise ApiError(404, "That system is not blocked")
+    audit(**_me(user), action=devices.UNBLOCK_ACTION, resource=f"device:{dev[:8]}", ip=client_ip(request),
+          status="success", details="Unblocked system")
+    return JsJSONResponse({"message": "System unblocked - sign-in from it works again"})
 
 
 @router.post("/sessions/users/{uid}/unblock")

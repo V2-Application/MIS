@@ -25,7 +25,7 @@ from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import JSONResponse
 
 from . import authstore as db
-from . import login_crypto
+from . import devices, login_crypto
 from .authstore import T, audit
 from .common import parallel
 from .env import JWT_SECRET
@@ -143,14 +143,16 @@ def _session_ua(request: Request) -> str:
     return f"{APP_UA_MARK}{ua}" if mode_of(request) == "app" else ua
 
 
-def issue_tokens(user: dict, permissions: list, ip, ua, roles) -> tuple[str, str]:
+def issue_tokens(user: dict, permissions: list, ip, ua, roles, device_hash: str | None = None) -> tuple[str, str]:
     raw = secrets.token_hex(48)
     h = _sha256(raw)
     access = sign_access(user, permissions, roles, sid_of_hash(h))
-    db.exec_(f"""INSERT INTO {T['REFRESH']} (user_id, token_hash, ip_address, user_agent, expires_at)
-                 SELECT @uid, @hash, @ip, @ua, DATEADD(millisecond, @ms, CURRENT_TIMESTAMP())""",
+    # device_hash only once devices.ensure() has added the column (it is None until then).
+    dcol, dval = (", device_hash", ", @dev") if device_hash else ("", "")
+    db.exec_(f"""INSERT INTO {T['REFRESH']} (user_id, token_hash, ip_address, user_agent, expires_at{dcol})
+                 SELECT @uid, @hash, @ip, @ua, DATEADD(millisecond, @ms, CURRENT_TIMESTAMP()){dval}""",
              {"uid": user["id"], "hash": h, "ip": str(ip)[:45] if ip else None,
-              "ua": (ua or "")[:500] or None, "ms": REFRESH_EXPIRY_MS})
+              "ua": (ua or "")[:500] or None, "ms": REFRESH_EXPIRY_MS, "dev": device_hash})
     return access, f"{raw}.{_rt_sig(raw)}"
 
 
@@ -163,10 +165,13 @@ def _is_https(request: Request) -> bool:
     return bool(re.match(r"^https://", request.headers.get("origin") or "", re.I))
 
 
+def _rt_secure(request: Request) -> bool:
+    return os.getenv("NODE_ENV") == "production" or _is_https(request)
+
+
 def _set_rt(resp, request: Request, value: str, max_age_ms: int) -> None:
     resp.set_cookie(RT_COOKIE, value, max_age=max(int(max_age_ms // 1000), 0), path="/api/auth",
-                    httponly=True, samesite="lax",
-                    secure=os.getenv("NODE_ENV") == "production" or _is_https(request))
+                    httponly=True, samesite="lax", secure=_rt_secure(request))
 
 
 def _clear_rt(resp) -> None:
@@ -240,6 +245,11 @@ def login(request: Request, body: Any = Body(None)):
         raise ApiError(400, "Username and password are required")
     if not isinstance(username, str) or not isinstance(password, str):
         raise ApiError(400, "Username and password are required")
+    # A blocked system (Admin > Sessions > Block system) may not sign in under any account.
+    dev_hash, dev_new = devices.for_request(request)
+    if devices.is_blocked(dev_hash):
+        audit(username=username[:50], action="LOGIN", ip=ip, status="blocked", details="Device blocked")
+        raise ApiError(403, {"error": devices.BLOCKED_MESSAGE, "code": "DEVICE_BLOCKED"})
 
     user = db.one(f"""SELECT id, username, email, full_name, password_hash, is_active,
                              failed_attempts, locked_until, must_change_password
@@ -273,7 +283,7 @@ def login(request: Request, body: Any = Body(None)):
                                     last_login = CURRENT_TIMESTAMP(), last_ip = @ip WHERE id = @id""",
                          {"id": user["id"], "ip": ip[:45] if ip else None}),
         lambda: load_access(user["id"]))
-    token, refresh = issue_tokens(user, access["permissions"], ip, ua, access["roles"])
+    token, refresh = issue_tokens(user, access["permissions"], ip, ua, access["roles"], dev_hash)
     audit(user_id=user["id"], username=user["username"], action="LOGIN", ip=ip, status="success",
           details="plain-text password (not encrypted)" if plain else None)
 
@@ -281,6 +291,7 @@ def login(request: Request, body: Any = Body(None)):
                            "user": _user_out(user, user["must_change_password"], access["permissions"], access["roles"]),
                            "permission_catalog": access["catalog"]})
     _set_rt(resp, request, refresh, REFRESH_EXPIRY_MS)
+    devices.set_cookie(resp, dev_new, _rt_secure(request))
     return resp
 
 
@@ -300,7 +311,8 @@ def refresh(request: Request):
     if not raw:
         return _rt_invalid()
     h = _sha256(raw)
-    rec = db.one(f"""SELECT t.user_id, t.expires_at,
+    dev_col = ", t.device_hash" if devices.ensure() else ""
+    rec = db.one(f"""SELECT t.user_id, t.expires_at{dev_col},
                             u.id, u.username, u.email, u.full_name, u.is_active, u.must_change_password
                        FROM {T['REFRESH']} t
                        LEFT JOIN {T['USERS']} u ON u.id = t.user_id
@@ -310,6 +322,17 @@ def refresh(request: Request):
         return _rt_invalid()
     if not rec["id"] or not rec["is_active"]:
         raise ApiError(401, {"error": "Your account is blocked. Contact your administrator.", "code": "USER_INACTIVE"})
+    # Device: a session from before device tracking gets this browser's id now; a blocked one ends.
+    dev_hash, dev_new = devices.for_request(request)
+    row_dev = rec.get("device_hash")
+    if devices.is_blocked(dev_hash, row_dev):
+        db.exec_(f"UPDATE {T['REFRESH']} SET revoked_at = CURRENT_TIMESTAMP() WHERE token_hash = @hash AND revoked_at IS NULL",
+                 {"hash": h})
+        resp = JSONResponse(status_code=401, content={"error": devices.BLOCKED_MESSAGE, "code": "DEVICE_BLOCKED"})
+        _clear_rt(resp)
+        return resp
+    if dev_hash and not row_dev:
+        devices.stamp_session(h, dev_hash)
 
     user = {k: rec[k] for k in ("id", "username", "email", "full_name")}
     access = load_access(user["id"])
@@ -320,14 +343,16 @@ def refresh(request: Request):
         db.exec_(f"UPDATE {T['REFRESH']} SET revoked_at = CURRENT_TIMESTAMP() WHERE token_hash = @hash AND revoked_at IS NULL",
                  {"hash": h})
         token, new_rt = issue_tokens(user, access["permissions"], client_ip(request),
-                                     _session_ua(request), access["roles"])
+                                     _session_ua(request), access["roles"], row_dev or dev_hash)
         resp = JsJSONResponse({"access_token": token, "user": out_user, "permission_catalog": access["catalog"]})
         _set_rt(resp, request, new_rt, REFRESH_EXPIRY_MS)
+        devices.set_cookie(resp, dev_new, _rt_secure(request))
         return resp
 
     token = sign_access(user, access["permissions"], access["roles"], sid_of_hash(h))
     resp = JsJSONResponse({"access_token": token, "user": out_user, "permission_catalog": access["catalog"]})
     _set_rt(resp, request, cookie, int(remaining))
+    devices.set_cookie(resp, dev_new, _rt_secure(request))
     return resp
 
 
