@@ -1,8 +1,11 @@
 """V2 Ask employee_pay: access check, audit, and the fixed query (no personal columns)."""
 import asyncio
+import os
 import re
 import unittest
 from unittest import mock
+
+os.environ.setdefault("JWT_SECRET", "unit-test-only")   # no real ml-engine/.env needed (CI)
 
 from app.api import ask_hr_pay as hp
 
