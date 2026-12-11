@@ -999,6 +999,9 @@ function jobState(s, day) {
     return null;
   }
   if (isBusy(s.LAST_STATUS)) return 'busy';
+  // Paused: no run is due, so an old FAILED / DONE is not "how today is going" - the job counts
+  // under Paused only (ST-MJ-VERTICAL-ALL-GRID showed under Failing for a run 2 days before).
+  if (!s.ENABLED) return null;
   const k = slotState(s)?.kind;
   if (k && k !== 'ran') return 'missed';
   if (s.LAST_STATUS === 'FAILED') return 'failed';
@@ -1013,7 +1016,9 @@ const isBusyOn  = (s, day) => jobState(s, day) === 'busy';
 function fmtDur(ms) {
   if (ms === null || ms === undefined) return '—';
   const s = Math.round(ms / 1000);
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }
 // ── Live progress (RUNNING rows only) ────────────────────────────────────────
 // /dump-scheduler/runs decorates rows that still have an in-memory job with liveFiles / liveSkipped /
@@ -3093,6 +3098,11 @@ export default function DumpScheduler() {
                       {!dayCtx && s.LAST_RUN_AT && !(slotState(s) && slotState(s).kind !== 'ran') && (
                         <span className="block text-[10px] text-gray-400 mt-0.5" title={fmt(s.LAST_RUN_AT)}>
                           {whenLabel(s.LAST_RUN_AT)}
+                          {/* How long that run took - only for a finished run (a running one has no
+                              duration yet; its progress shows in the status badge). */}
+                          {!isBusy(s.LAST_STATUS) && s.LAST_DURATION_MS != null && (
+                            <span className="text-gray-500"> · took {fmtDur(s.LAST_DURATION_MS)}</span>
+                          )}
                         </span>
                       )}
                     </td>

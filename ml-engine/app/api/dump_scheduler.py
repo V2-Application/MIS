@@ -229,6 +229,17 @@ def list_schedules(request: Request, user: dict = Depends(require_auth)):
 
 def _list(user, owner_q):
     rows = D.query(f"SELECT {sched_cols()} FROM {D.T['SCHEDULE']} ORDER BY ID DESC")
+    # How long the last run took, shown under its status in the list. One small extra query
+    # rather than a join, so SCHED_COLS / opt_cols keep their plain column names.
+    try:
+        durs = {r["ID"]: r.get("DURATION_MS") for r in D.query(
+            f"SELECT ID, DURATION_MS FROM {D.T['RUN']} WHERE ID IN "
+            f"(SELECT LAST_RUN_ID FROM {D.T['SCHEDULE']} WHERE LAST_RUN_ID IS NOT NULL)")}
+    except Exception as e:  # noqa: BLE001 - the list must still load without durations
+        engine.log.warning("[dump-sched] last-run durations: %s", e)
+        durs = {}
+    for r in rows:
+        r["LAST_DURATION_MS"] = durs.get(r.get("LAST_RUN_ID"))
     shared, want = _scope(user, owner_q)
     return [_visible(user, r) for r in rows
             if engine.owns_view_kind(r.get("VIEW_KIND")) and R.allowed_for(user, r)

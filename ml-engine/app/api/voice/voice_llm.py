@@ -25,11 +25,13 @@ from ..jscompat import get
 log = logging.getLogger(__name__)
 MAX_ROUNDS = 5
 
-VOICE_STYLE = """[Live voice call - these rules replace every formatting instruction above]
+VOICE_STYLE = """[Live voice call - these rules replace every formatting and length instruction above]
 You are talking with the user on a live phone-style call. Everything you write is turned into speech and played
 to them; they see it only as a caption. So:
-- Answer in one to three short spoken sentences (about 40 words at most), unless they ask for more detail.
-  Lead with the answer itself. A greeting gets a one-line reply.
+- The first sentence is the answer itself, under 25 words. The whole reply stays under 60 words - this is a hard
+  limit, also for "why", ranking and breakdown questions: give only the top one or two contributors and offer the
+  rest. Only when the caller says "more detail" / "aur batao" may you go longer. A greeting gets a one-line reply.
+  Offer at most one follow-up. No tables, no store or article codes - say the store or city name.
 - Plain sentences only. No markdown, lists, bullets, tables, headings, emoji, links or code. Write symbols as words:
   "percent", "rupees". No brackets or abbreviations a voice would stumble on.
 - Reply in the user's language: Hinglish written in Roman script when they speak Hindi or Hinglish, English when

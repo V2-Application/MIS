@@ -259,6 +259,11 @@ async def _sf_keep_warm_startup():
             logging.getLogger(__name__).warning("month-axis warm-up failed: %s", e)
     threading.Thread(target=_warm_axes, daemon=True, name="mv-axis-warm").start()
 
+    # V2 Ask planning reference: daily check that the DFS planning code it explains has not changed
+    # (ask_planning_watch.py; ASK_PLANNING_WATCH=false turns it off).
+    from .api import ask_planning_watch as _apw
+    _apw.start()
+
 
 @app.on_event("startup")
 async def _front_door_startup():
