@@ -515,6 +515,8 @@ def validate_kind(body, mis_book_plan):
                   "measures": measures, "levels": levels, "colFilters": col_filters}
         if levels and truthy(g("packRows")):
             config["packRows"] = True
+        if fmt == "csv" and truthy(g("fastCsv")):
+            config["fastCsv"] = True     # Snowflake writes the CSV files (sf_day_trend._split_unload)
         if report_slug:
             config["reportSlug"] = report_slug
         return done(config)

@@ -2176,7 +2176,8 @@ export default function DumpScheduler() {
            kind's label when there is no split, since "—" would read as a missing setting rather
            than "one file". */
         : vk === DAY_TREND_VIEW
-          ? (((c.levels || []).join(' + ') || VIEW_LABELS[vk]) + (c.packRows ? ' · packed' : ''))
+          ? (((c.levels || []).join(' + ') || VIEW_LABELS[vk]) + (c.packRows ? ' · packed' : '')
+             + (c.format === 'csv' && c.fastCsv ? ' · fast csv' : ''))
         /* The TNA extract splits on its own dimensions too, and reads the same way. */
         : vk === TNA_VIEW
           ? (((c.levels || []).join(' + ') || VIEW_LABELS[vk]) + (c.packRows ? ' · packed' : ''))
@@ -4112,6 +4113,19 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
                       <option value="xlsx">xlsx — the workbook, dates merged over each block</option>
                       <option value="csv">csv — the same two header rows, flat</option>
                     </select>
+                    {form.config.format === 'csv' && (<>
+                      <label className="flex items-center gap-2 mt-2 text-xs text-gray-700 dark:text-gray-300">
+                        <input type="checkbox" checked={!!form.config.fastCsv}
+                          onChange={e => setCfg('fastCsv', e.target.checked)} />
+                        Fast CSV — Snowflake writes the files
+                      </label>
+                      <p className="text-[10px] text-gray-400 mt-0.5">
+                        Minutes instead of an hour on big splits (ST-MJ-GEN-CLR-TR: ~7 min, was ~70).
+                        Text is in quotes and decimals print Snowflake&apos;s way (1 not 1.0); NA,
+                        the two header rows and the file per value stay the same. Row order inside a
+                        file may differ.
+                      </p>
+                    </>)}
                   </div>
                 </div>
                 {!dtRep && (<>

@@ -1350,7 +1350,10 @@ def poll_dump(job_id, max_wait_ms, on_progress=None, on_start=None, status_of=No
                     on_start(j)
                 except Exception:  # noqa: BLE001
                     pass
-        progress = sum(int(to_number(j.get(k) or 0)) for k in ("files", "done", "skipped", "staged"))
+        # "beat" moves while an export is still streaming bytes (dumps.beat): a single-pass split
+        # writes all its files as .part and counts them only at the end, so without it a 70-min
+        # ST-MJ-GEN-CLR-TR (9.7M rows, 11-Dec) was "stalled" at 60 min while writing REG=R7.
+        progress = sum(int(to_number(j.get(k) or 0)) for k in ("files", "done", "skipped", "staged", "beat"))
         if progress != last:
             last = progress
             last_moved = now_ms()

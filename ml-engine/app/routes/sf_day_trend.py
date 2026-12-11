@@ -529,6 +529,8 @@ class TrendReq(BaseModel):
     split_by: Optional[list] = None
     # Dump Scheduler only: read the shared snapshot (see _snapshot_read) instead of building live.
     use_snapshot: Optional[bool] = None
+    # Dump Scheduler only, CSV split from a snapshot: Snowflake writes the files (_split_unload).
+    unload: Optional[bool] = None
 
 
 class ValuesReq(BaseModel):
@@ -2088,6 +2090,134 @@ class _XlsxSheet:
         self.wb.close()
 
 
+def _split_unload(conn, cur, sql, split, band, head):
+    """/export-split's CSV, written by Snowflake: one COPY INTO a temporary stage, PARTITION BY the
+    split value, gzip, in parallel - then the same wire format as the row loop below.
+
+    WHY. ST-MJ-GEN-CLR-TR (11-Dec): 9.7M rows read from its snapshot in 0.1 s, then ~70 min in the
+    row-by-row csv.writer loop. Opt-in per schedule (CONFIG fastCsv), because the file format moves
+    a little (owner OK 11-Dec, as for Gen Art Export): text is quoted and floats print Snowflake's
+    way (1 not 1.0). NULL / blank text is still NA and other NULLs empty, the two header rows are
+    the same, and each value's rows still land in their own file. Row ORDER inside a file is not
+    guaranteed (parallel unload). Raises before sending anything if it fails - the caller falls back.
+    """
+    import csv
+    import gzip
+    import io
+    import json
+    import shutil
+    import tempfile
+    import time
+    import uuid
+    from pathlib import Path
+    from . import mis_snapshot as S
+
+    body = _strip_order(sql)
+    meta = cur.describe(body)
+
+    def q(n):
+        return '"' + str(n).replace('"', '""') + '"'
+
+    def out_expr(m, src=""):
+        c = f"{src}{q(m.name)}"
+        return f"IFF(NULLIF(TRIM({c}, ' \\t\\r\\n'), '') IS NULL, 'NA', {c})" if m.type_code == 2 else c
+
+    by = {m.name.upper(): m for m in meta}
+    if any(c not in by for c in split):
+        raise ValueError(f"split column not in the sheet: {split}")
+    raw = {by[c].name for c in split}
+    # Split columns go out RAW so the partition can tell a literal 'NA' from a blank (both print NA
+    # after the NA rule - 11-Dec REG had 1.5M 'NA' rows and 2,301 blank ones, two files). A blank
+    # value's file is therefore written by the row loop (_na_row), exactly as before.
+    cols = ", ".join(f"{q(m.name) if m.name in raw else out_expr(m)} AS {q(m.name)}" for m in meta)
+    part = "TO_VARCHAR(HASH(" + ", ".join(q(by[c].name) for c in split) + "))"
+    keys = [f"NVL(NULLIF(TRIM({q(by[c].name)}::VARCHAR),''),'(blank)')" for c in split]
+    cur.execute(f"SELECT {', '.join(keys)}, {part}, COUNT(*) FROM ({body}) "
+                f"GROUP BY {', '.join(str(i + 1) for i in range(len(keys) + 1))} "
+                f"ORDER BY {', '.join(str(i + 1) for i in range(len(keys)))}")
+    groups = {}            # key values -> [partition ids], rows  (' R1' and 'R1' are one file)
+    for r in cur.fetchall():
+        g = groups.setdefault(tuple(r[:len(keys)]), [[], 0])
+        g[0].append(str(r[len(keys)]))
+        g[1] += int(r[-1])
+
+    stg = f"{S.SNAP_SCHEMA}.DT_SPLIT_{uuid.uuid4().hex[:12].upper()}"
+    t0 = time.time()
+    cur.execute(f"CREATE TEMPORARY STAGE {stg}")
+    cur.execute(f"COPY INTO @{stg}/ FROM (SELECT {cols} FROM ({body})) PARTITION BY ({part}) "
+                "FILE_FORMAT = (TYPE = CSV COMPRESSION = GZIP FIELD_OPTIONALLY_ENCLOSED_BY = '\"' "
+                "NULL_IF = () EMPTY_FIELD_AS_NULL = FALSE) HEADER = FALSE MAX_FILE_SIZE = 268435456")
+    t1 = time.time()
+    tmp = Path(tempfile.mkdtemp(prefix="dt_split_"))
+    try:
+        for vals, (pids, _n) in groups.items():
+            if "(blank)" in vals:
+                continue
+            for pid in pids:
+                d = tmp / pid
+                d.mkdir()
+                cur.execute(f"GET @{stg}/{pid}/ 'file://{d.as_posix()}/' PARALLEL = 8")
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    mb = sum(f.stat().st_size for f in tmp.rglob("*.gz")) / 1e6
+    logger.info("[sf-day-trend] split unload: %d values, %d rows in %.1fs, %.0f MB gz downloaded in %.1fs",
+                len(groups), sum(g[1] for g in groups.values()), t1 - t0, mb, time.time() - t1)
+    hb = io.StringIO()
+    w = csv.writer(hb)
+    w.writerow(band)
+    w.writerow(head)
+    head_bytes = hb.getvalue().encode("utf-8")
+
+    def write_rows(f, vals):
+        """A blank value's file, the row loop's way (_na_row)."""
+        from .sf_gandola import _na_row, _text_cols
+        where = " AND ".join(f"{k} = {base._q(v)}" for k, v in zip(keys, vals))
+        cur.execute(f"SELECT * FROM ({body}) WHERE {where}")
+        text = _text_cols(cur)
+        with open(f, "a", newline="", encoding="utf-8") as fh:
+            wr = csv.writer(fh)
+            while True:
+                batch = cur.fetchmany(5000)
+                if not batch:
+                    break
+                wr.writerows(_na_row(r, text) for r in batch)
+
+    def gen():
+        try:
+            for vals, (pids, n) in groups.items():
+                f = tmp / "out.csv"
+                with open(f, "wb") as out:
+                    out.write(head_bytes)
+                    if "(blank)" not in vals:
+                        for pid in pids:
+                            for gz in sorted((tmp / pid).glob("*.gz")):
+                                with gzip.open(gz, "rb") as g:
+                                    shutil.copyfileobj(g, out, 1 << 20)
+                if "(blank)" in vals:
+                    write_rows(f, vals)
+                size = f.stat().st_size
+                yield (json.dumps({"values": list(vals), "rows": n, "size": size, "error": None})
+                       + "\n").encode("utf-8")
+                with open(f, "rb") as fh:
+                    while True:
+                        chunk = fh.read(1 << 20)
+                        if not chunk:
+                            break
+                        yield chunk
+                f.unlink()
+                for pid in pids:
+                    shutil.rmtree(tmp / pid, ignore_errors=True)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+            try:
+                conn.close()          # also drops the temporary stage
+            except Exception:  # noqa: BLE001
+                pass
+
+    return StreamingResponse(gen(), media_type="application/octet-stream")
+
+
 @router.post("/export-split")
 def trend_export_split(req: TrendReq, fmt: str = "xlsx"):
     """The folder dump's level split in ONE query: every combination's file, built here as the
@@ -2145,6 +2275,11 @@ def trend_export_split(req: TrendReq, fmt: str = "xlsx"):
         snapped = _snapshot_read(req, cur)
         if snapped:
             sql = snapped[0]
+        if fmt == "csv" and snapped and req.unload:
+            try:
+                return _split_unload(conn, cur, sql, split, band, head)
+            except Exception as e:  # noqa: BLE001 - the row-by-row split below still works
+                logger.warning("[sf-day-trend] split unload failed, writing rows instead: %s", e)
         cur.execute(sql)
     except Exception:
         conn.close()

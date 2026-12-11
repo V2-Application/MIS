@@ -602,6 +602,12 @@ def dump_report_def(defs_path, slug):
     return reps[0] if reps else None
 
 
+def beat(job):
+    """Progress for the stall guard (dump_engine: "beat") while an export streams. Not shown in the UI."""
+    if job is not None:
+        job["beat"] = (job.get("beat") or 0) + 1
+
+
 def pipe_to_file(r, path):
     """pyRes.body piped into a file."""
     out = fs_open_write(path)
@@ -1102,6 +1108,7 @@ def day_trend_slice_export(job, *, body, ext, head, frm, to, levels, out_dir) ->
         for chunk in r.chunks():
             if job.get("cancel"):
                 break
+            beat(job)
             while chunk:
                 if st["want"] < 0:
                     nl = chunk.find(b"\n")
@@ -1152,7 +1159,7 @@ def day_trend_slice_export(job, *, body, ext, head, frm, to, levels, out_dir) ->
 
 
 def _run_day_trend_dump(job_id, *, base, days, groupBy, stockTags, measures, colFilters, levels, format,
-                        reportSlug, packRows=False):
+                        reportSlug, packRows=False, fastCsv=False):
     job = _job(job_id)
     job["status"] = "running"
     job["current"] = "resolving the latest loaded day"
@@ -1197,6 +1204,9 @@ def _run_day_trend_dump(job_id, *, base, days, groupBy, stockTags, measures, col
              # Every export of this dump reads ONE stored build of the sheet (sf_day_trend
              # _snapshot_read), shared with the other -TR schedules on the same grain.
              "use_snapshot": True}
+    if fastCsv and ext == "csv":
+        # Snowflake writes the split's CSV files (sf_day_trend._split_unload) - schedule opt-in.
+        scope["unload"] = True
     if rep:
         scope["v2r_plants"] = defn.get("v2r_plants") if defn.get("v2r_plants") else None
         scope["store_only"] = truthy(defn.get("store_only"))
@@ -1285,11 +1295,12 @@ def start_day_trend(opts=None):
     tg = str_list(_opt(o, "stockTags", []))
     ms = str_list(_opt(o, "measures", []))
     rs = trim(_s(_opt(o, "reportSlug", ""))).lower()
+    fast = truthy(_opt(o, "fastCsv", False)) and fmt == "csv"
     sig = (f"daytrend|{rs}|{days}|{fmt}|{','.join(gb)}|{','.join(tg)}|{','.join(ms)}"
            f"|{','.join(lv)}|{base}|{js_dumps(cf)}|{'pack' if pack else 'each'}")
     return start_job(sig, lambda jid: _run_day_trend_dump(
         jid, base=base, days=days, groupBy=gb, stockTags=tg, measures=ms, colFilters=cf, levels=lv,
-        format=fmt, reportSlug=rs, packRows=pack))
+        format=fmt, reportSlug=rs, packRows=pack, fastCsv=fast))
 
 
 # ── TNA REPORT dump ───────────────────────────────────────────────────────────
@@ -1993,6 +2004,7 @@ def mis_write_file(job, *, defn, slug, frm, to, filters, colFilters, suffix, use
         try:
             for ch in r.chunks():
                 out.write(ch)
+                beat(job)
             out.close()
         except Exception as e:  # noqa: BLE001
             out.close()
@@ -2014,6 +2026,7 @@ def _lines(chunks, job, st):
         if job.get("cancel"):
             st["cancelled"] = True
             return
+        beat(job)
         pos, n = 0, len(chunk)
         start = 0
         while True:
@@ -2812,6 +2825,7 @@ def inv_split_dump(job_id, job, *, slug, asOf, lv, base, units, useTemplate, sco
                     r.close()
                     raise StreamBroke("stopped by user")
                 out.write(ch)
+                beat(job)
         size = os.path.getsize(spool)
         with open(spool, "rb") as fh:
             fh.seek(max(0, size - 256))
