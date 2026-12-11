@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AppWindow, Globe, Loader2, LogOut, MonitorSmartphone, RefreshCw, Search, Users as UsersIcon } from 'lucide-react';
+import { AppWindow, Ban, Globe, Loader2, LogOut, MonitorSmartphone, RefreshCw, Search, ShieldCheck, Users as UsersIcon } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { getSessions, revokeAllSessions, revokeSession } from '../../services/adminApi';
+import { blockUser, getBlockedUsers, getSessions, revokeAllSessions, revokeSession, unblockUser } from '../../services/adminApi';
 import { useAuth } from '../../contexts/useAuth';
 
 /* ── Admin > Sessions (03-Dec-2026) ────────────────────────────────────────────────────────
@@ -10,7 +10,10 @@ import { useAuth } from '../../contexts/useAuth';
    Browser = a normal tab. Last active is what the server has seen since it last started
    (ml-engine app/api/sessiontrack.py); before that, the sign-in time stands in.
    Sign out ends the session at once (the server refuses its access token too), is written to the
-   audit log, and needs admin:manage. */
+   audit log, and needs admin:manage.
+   Block (11-Dec-2026) = the account is deactivated (same switch as User Management > Deactivate) and all
+   its sessions end: no sign-in, refresh or password reset until Unblock in "Blocked users" below.
+   Needs Sessions > manage AND User Management > edit; the server checks both. */
 
 const fmt = (iso) => (iso ? new Date(iso).toLocaleString('en-IN', {
   day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -59,14 +62,16 @@ function ModeBadge({ mode }) {
 }
 
 export default function SessionManagement() {
-  const { hasPermission } = useAuth();
+  const { hasPermission, user: me } = useAuth();
   const canManage = hasPermission('admin_sessions:manage');   // Role Management → Sessions
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [q, setQ] = useState('');
   const [mode, setMode] = useState('all');
-  const [busy, setBusy] = useState(null);   // session id being signed out
+  const [busy, setBusy] = useState(null);   // session id being signed out, 'all', or `u<id>` for block / unblock
+  const [blocked, setBlocked] = useState([]);
+  const canBlock = canManage && hasPermission('admin_users:edit');   // + Role Management → User Management → Edit
 
   const load = useCallback(() => {
     setLoading(true);
@@ -74,6 +79,7 @@ export default function SessionManagement() {
       .then((r) => { setData(r.data); setError(null); })
       .catch((e) => setError(e?.response?.data?.error || e.message || 'Could not load sessions'))
       .finally(() => setLoading(false));
+    getBlockedUsers().then((r) => setBlocked(r.data?.blocked || [])).catch(() => setBlocked([]));
   }, []);
   useEffect(() => { load(); }, [load]);
 
@@ -126,6 +132,41 @@ export default function SessionManagement() {
     }
   };
 
+  const block = async (s) => {
+    const who = s.full_name || s.username;
+    const n = (data?.sessions || []).filter((x) => x.user_id === s.user_id).length;
+    // eslint-disable-next-line no-alert -- the app's own prompt idiom on admin pages
+    const reason = window.prompt(`Block ${who} (${s.username})?\n\nAll ${n} of their session${n === 1 ? '' : 's'} end now and `
+      + 'they cannot sign in again until you unblock them.\n\nReason (optional, kept in the audit log):', '');
+    if (reason === null) return;
+    setBusy(`u${s.user_id}`);
+    try {
+      const r = await blockUser(s.user_id, reason);
+      toast.success(r.data?.message || `${who} blocked`);
+    } catch (e) {
+      toast.error(e?.response?.data?.error || 'Could not block that user');
+    } finally {
+      setBusy(null);
+      load();
+    }
+  };
+
+  const unblock = async (b) => {
+    const who = b.full_name || b.username;
+    // eslint-disable-next-line no-alert -- the app's own confirm idiom on admin pages
+    if (!window.confirm(`Unblock ${who} (${b.username})? They can sign in again straight away.`)) return;
+    setBusy(`u${b.user_id}`);
+    try {
+      const r = await unblockUser(b.user_id);
+      toast.success(r.data?.message || `${who} unblocked`);
+    } catch (e) {
+      toast.error(e?.response?.data?.error || 'Could not unblock that user');
+    } finally {
+      setBusy(null);
+      load();
+    }
+  };
+
   const st = data?.stats;
   const seg = (k, l) => (
     <button key={k} type="button" onClick={() => setMode(k)} aria-pressed={mode === k}
@@ -146,6 +187,7 @@ export default function SessionManagement() {
         <div className="flex items-center gap-1.5 text-[11px]">
           <span className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 font-medium text-success">● Can view sessions</span>
           {canManage && <span className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 font-medium text-success">● Can sign out</span>}
+          {canBlock && <span className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 font-medium text-success">● Can block</span>}
         </div>
       </div>
 
@@ -235,12 +277,21 @@ export default function SessionManagement() {
                       ) : <span className="text-content-muted" title={`Not seen since the server started (${fmt(data?.tracking_since)})`}>Not seen yet</span>}
                     </td>
                     <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                      {canManage && !s.current && (
-                        <button type="button" onClick={() => signOut(s)} disabled={busy === s.id}
-                                className="inline-flex items-center gap-1 rounded-lg border border-danger/40 px-3 py-1 text-xs font-medium text-danger hover:bg-danger/10 disabled:opacity-50">
-                          {busy === s.id && <Loader2 size={12} className="animate-spin" />} Sign out
-                        </button>
-                      )}
+                      <div className="inline-flex items-center gap-1.5">
+                        {canManage && !s.current && (
+                          <button type="button" onClick={() => signOut(s)} disabled={busy === s.id}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-danger/40 px-3 py-1 text-xs font-medium text-danger hover:bg-danger/10 disabled:opacity-50">
+                            {busy === s.id && <Loader2 size={12} className="animate-spin" />} Sign out
+                          </button>
+                        )}
+                        {canBlock && !s.current && s.user_id !== me?.id && (
+                          <button type="button" onClick={() => block(s)} disabled={busy === `u${s.user_id}`}
+                                  title="Sign this user out everywhere and stop them signing in until unblocked"
+                                  className="inline-flex items-center gap-1 rounded-lg bg-danger px-3 py-1 text-xs font-medium text-white hover:bg-danger/90 disabled:opacity-50">
+                            {busy === `u${s.user_id}` ? <Loader2 size={12} className="animate-spin" /> : <Ban size={12} />} Block
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -259,6 +310,47 @@ export default function SessionManagement() {
           </div>
         )}
       </div>
+
+      {blocked.length > 0 && (
+        <div className="shrink-0 max-h-[34vh] flex flex-col overflow-hidden rounded-lg border border-danger/30 bg-card shadow-sm">
+          <div className="shrink-0 border-b border-line px-4 py-2.5">
+            <div className="text-sm font-semibold text-content flex items-center gap-1.5"><Ban size={14} className="text-danger" /> Blocked users ({blocked.length})</div>
+            <div className="text-xs text-content-muted">Cannot sign in until unblocked. Also shown as Inactive in User Management.</div>
+          </div>
+          <div className="flex-1 min-h-0 overflow-auto">
+            <table className="w-full min-w-[860px] text-xs">
+              <thead className="sticky top-0 z-[1] bg-subtle text-[11px] uppercase tracking-wide text-content-secondary">
+                <tr>
+                  {['User', 'Blocked by', 'Blocked on', 'Reason', ''].map((h) => (
+                    <th key={h} className="whitespace-nowrap border-b border-line px-4 py-2 text-left font-semibold">{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {blocked.map((b) => (
+                  <tr key={b.user_id} className="border-b border-line/70 hover:bg-raised/50">
+                    <td className="px-4 py-2">
+                      <div className="truncate font-semibold uppercase text-content">{b.full_name || b.username}</div>
+                      <div className="truncate text-[11px] text-content-muted">{[b.username, b.roles].filter(Boolean).join(' · ')}</div>
+                    </td>
+                    <td className="px-4 py-2 whitespace-nowrap text-content-body">{b.blocked_by || '—'}</td>
+                    <td className="px-4 py-2 whitespace-nowrap tabular-nums text-content-body">{fmt(b.blocked_at)}</td>
+                    <td className="px-4 py-2 text-content-body">{b.reason || '—'}</td>
+                    <td className="px-4 py-2 text-right whitespace-nowrap">
+                      {canBlock && (
+                        <button type="button" onClick={() => unblock(b)} disabled={busy === `u${b.user_id}`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-success/50 px-3 py-1 text-xs font-medium text-success hover:bg-success/10 disabled:opacity-50">
+                          {busy === `u${b.user_id}` ? <Loader2 size={12} className="animate-spin" /> : <ShieldCheck size={12} />} Unblock
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -20,6 +20,9 @@ export const getUserPerms    = (id)      => api.get(`/admin/users/${id}/permissi
 export const getSessions     = ()        => api.get('/admin/sessions');
 export const revokeSession   = (id)      => api.post(`/admin/sessions/${id}/revoke`);
 export const revokeAllSessions = (ids)   => api.post('/admin/sessions/revoke-all', { ids });
+export const getBlockedUsers = ()        => api.get('/admin/sessions/blocked');
+export const blockUser       = (uid, reason) => api.post(`/admin/sessions/users/${uid}/block`, { reason });
+export const unblockUser     = (uid)     => api.post(`/admin/sessions/users/${uid}/unblock`);
 
 // ── Roles ───────────────────────────────────────────────────────────────────
 export const getRoles        = ()        => api.get('/admin/roles');

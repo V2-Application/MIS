@@ -250,7 +250,7 @@ def login(request: Request, body: Any = Body(None)):
         raise ApiError(401, "Invalid credentials")
     if not user["is_active"]:
         audit(user_id=user["id"], username=user["username"], action="LOGIN", ip=ip, status="blocked", details="Inactive")
-        raise ApiError(401, "Account is inactive. Contact your administrator.")
+        raise ApiError(401, "Your account is blocked. Contact your administrator.")
     if _future(user["locked_until"]):
         import math
         mins = math.ceil(_ms_until(user["locked_until"]) / 60000)
@@ -309,7 +309,7 @@ def refresh(request: Request):
     if not rec:
         return _rt_invalid()
     if not rec["id"] or not rec["is_active"]:
-        raise ApiError(401, {"error": "Account is inactive.", "code": "USER_INACTIVE"})
+        raise ApiError(401, {"error": "Your account is blocked. Contact your administrator.", "code": "USER_INACTIVE"})
 
     user = {k: rec[k] for k in ("id", "username", "email", "full_name")}
     access = load_access(user["id"])

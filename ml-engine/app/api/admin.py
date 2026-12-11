@@ -763,3 +763,98 @@ def revoke_all_sessions(request: Request, body: Any = Body(None), user: dict = D
     users = len({p[2] for p in todo})
     return JsJSONResponse({"message": f"Signed out {len(todo)} session{'s' if len(todo) != 1 else ''}",
                            "ended": len(todo), "users": users})
+
+
+# ── Block / Unblock from Admin > Sessions (11-Dec-2026) ───────────────────────────────────────
+# Block = the account's is_active goes FALSE (the same switch as User Management > Deactivate), so
+# login, token refresh, forgot/reset password and proxy access are all refused until Unblock, and every
+# session of the user ends at once. No new permission: it needs Sessions "manage" (to sign out) AND
+# User Management "edit" (the switch that already controls Activate / Deactivate).
+BLOCK_ACTION, UNBLOCK_ACTION = "BLOCK_USER", "UNBLOCK_USER"
+_BLOCK_PERM = "admin_users:edit"
+
+
+def _can_block(user: dict) -> bool:
+    return _BLOCK_PERM in (user.get("permissions") or [])
+
+
+def _require_block(user: dict) -> None:
+    if not _can_block(user):
+        raise ApiError(403, {"error": "Blocking needs User Management > Edit as well", "required": _BLOCK_PERM})
+
+
+def _blocked_users() -> list[dict]:
+    """Inactive accounts, with who blocked them, when and why (the latest Block, or a Deactivate in
+    User Management, from the audit log)."""
+    rows = db.rows(f"""
+      SELECT u.id, u.username, u.full_name, u.email, rl.roles,
+             a.username AS blocked_by, a.created_at AS blocked_at, a.action AS how, a.details
+        FROM {T['USERS']} u
+        LEFT JOIN (SELECT ur.user_id, LISTAGG(r.name, ', ') WITHIN GROUP (ORDER BY r.name) AS roles
+                     FROM {T['USER_ROLES']} ur JOIN {T['ROLES']} r ON r.id = ur.role_id
+                    GROUP BY ur.user_id) rl ON rl.user_id = u.id
+        LEFT JOIN (SELECT resource, username, created_at, action, details
+                     FROM {T['AUDIT']}
+                    WHERE status = 'success' AND resource LIKE 'user:%'
+                      AND (action = '{BLOCK_ACTION}' OR (action = 'UPDATE_USER' AND details ILIKE '%deactivated%'))
+                  QUALIFY ROW_NUMBER() OVER (PARTITION BY resource ORDER BY created_at DESC, id DESC) = 1
+                  ) a ON a.resource = 'user:' || TO_VARCHAR(u.id)
+       WHERE u.is_active = FALSE
+       ORDER BY a.created_at DESC NULLS LAST, u.username""")
+    out = []
+    for r in rows:
+        at = r.get("blocked_at")
+        details = r.get("details") or ""
+        reason = details[len("Blocked: "):] if r.get("how") == BLOCK_ACTION and details.startswith("Blocked: ") else (
+            "Deactivated in User Management" if r.get("how") == "UPDATE_USER" else None)
+        out.append({"user_id": _js_int(r["id"]), "username": r.get("username"), "full_name": r.get("full_name"),
+                    "email": r.get("email"), "roles": r.get("roles"), "blocked_by": r.get("blocked_by"),
+                    "blocked_at": iso_z(at) if isinstance(at, datetime) else at, "reason": reason or None})
+    return out
+
+
+@router.get("/sessions/blocked")
+def blocked_users(user: dict = Depends(sessions_view)):
+    return JsJSONResponse({"blocked": _blocked_users(), "can_block": _can_block(user)})
+
+
+@router.post("/sessions/users/{uid}/block")
+def block_user(uid: str, request: Request, body: Any = Body(None), user: dict = Depends(sessions_manage)):
+    _require_block(user)
+    i = _id(uid)
+    reason = str(_body(body).get("reason") or "").strip()[:200]
+    if i == user.get("id"):
+        raise ApiError(400, "You cannot block your own account")
+    target = db.one(f"SELECT username, is_active FROM {T['USERS']} WHERE id = @id", {"id": i})
+    if not target:
+        raise ApiError(404, "User not found")
+    _guard_target(user, i)
+    if not target["is_active"]:
+        raise ApiError(409, f"{target['username']} is already blocked")
+    if _is_sa_user(i) and _active_sa_count(excluding=i) < 1:
+        raise ApiError(400, "Cannot block the last SUPER_ADMIN")
+    db.exec_(f"UPDATE {T['USERS']} SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP() WHERE id = @id", {"id": i})
+    detail = f"Blocked: {reason}" if reason else "Blocked"
+    _end_sessions(i, user, request, detail)
+    audit(**_me(user), action=BLOCK_ACTION, resource=f"user:{i}", ip=client_ip(request), status="success",
+          details=detail[:500])
+    return JsJSONResponse({"message": f"{target['username']} is blocked and signed out everywhere. "
+                                      f"They cannot sign in until unblocked."})
+
+
+@router.post("/sessions/users/{uid}/unblock")
+def unblock_user(uid: str, request: Request, user: dict = Depends(sessions_manage)):
+    _require_block(user)
+    i = _id(uid)
+    target = db.one(f"SELECT username, is_active FROM {T['USERS']} WHERE id = @id", {"id": i})
+    if not target:
+        raise ApiError(404, "User not found")
+    _guard_target(user, i)
+    if target["is_active"]:
+        return JsJSONResponse({"message": f"{target['username']} is not blocked"})
+    # Also clears a 5-bad-passwords lock, so "Unblock" means they can sign in right now.
+    db.exec_(f"""UPDATE {T['USERS']} SET is_active = TRUE, failed_attempts = 0, locked_until = NULL,
+                        updated_at = CURRENT_TIMESTAMP() WHERE id = @id""", {"id": i})
+    audit(**_me(user), action=UNBLOCK_ACTION, resource=f"user:{i}", ip=client_ip(request), status="success",
+          details=f"Unblocked ({target['username']})")
+    return JsJSONResponse({"message": f"{target['username']} is unblocked and can sign in again"})

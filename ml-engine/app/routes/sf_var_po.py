@@ -741,7 +741,7 @@ def _build_v(req):
             val = float(raw)
         except (TypeError, ValueError):
             raise HTTPException(400, f"the condition on {field} needs a number, got '{raw}'")
-        where.append(f"{q(field)} {_OPS[op]} {val}")
+        where.append(f"NVL({q(field)}, 0) {_OPS[op]} {val}")   # blank reads as 0, as shown
 
     out_dims = list(dims) + V_DIMS
     cols = out_dims + meas
@@ -756,7 +756,10 @@ def _build_v(req):
         order = f"{q(sc)} {direction} NULLS LAST, {base_order}"
     else:
         order = base_order
-    sql = f"{with_} SELECT {', '.join(q(c) for c in cols)} {frm} ORDER BY {order}"
+    # User 2026-12-11: an empty cell reads 0, never blank (page and export alike). The keep test above
+    # still runs on the raw NULLs, so a month with nothing in it is still no row.
+    out_sel = [q(d) for d in out_dims] + [f"NVL({q(c)}, 0) AS {q(c)}" for c in meas]
+    sql = f"{with_} SELECT {', '.join(out_sel)} {frm} ORDER BY {order}"
     count_sql = f"{with_} SELECT COUNT(*) {frm}"
 
     # TOTALS. The PO / GRC columns are sums, so the total is the sum of the turned rows. The plan

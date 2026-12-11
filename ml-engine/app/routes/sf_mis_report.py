@@ -6427,6 +6427,76 @@ def _gen_snapshot(cur, view, label=""):
         return None
 
 
+# Big Gen Art Exports (11-Dec: 10,480 articles -> 2.15M rows x 149 columns, ~1 GB) spent ~15 min in
+# the row-by-row CSV loop after a 4 s query. With this on, Snowflake writes the CSV itself (COPY
+# INTO a temporary stage, gzip, in parallel), the service GETs the compressed files and streams
+# them out decompressed. User-approved format change (11-Dec): text values are quoted and floats
+# print Snowflake's way (1 not 1.0); NULL / blank text is still NA, other NULLs still empty.
+GEN_UNLOAD = not re.match(r"^(0|false|no|off)$", (os.getenv("MIS_GEN_EXPORT_UNLOAD") or "1").strip(), re.I)
+_SF_TEXT_CODE = 2   # connector type_code of VARCHAR / TEXT
+
+
+def _gen_unload_csv(conn, cur, src, where, fname):
+    """StreamingResponse of `SELECT * FROM src v WHERE where`, written by Snowflake. Raises before
+    anything is sent if the unload or the download fails, so the caller can fall back."""
+    import gzip
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    cur.execute(f"SELECT * FROM {src} LIMIT 0")
+    sel = []
+    for d in cur.description:
+        q = '"' + str(d[0]).replace('"', '""') + '"'
+        code = getattr(d, "type_code", d[1] if len(d) > 1 else None)
+        # Same NA rule as _stream_csv: NULL or blank text -> NA.
+        sel.append(f"IFF(NULLIF(TRIM(v.{q}, ' \\t\\r\\n'), '') IS NULL, 'NA', v.{q}) AS {q}"
+                   if code == _SF_TEXT_CODE else f"v.{q} AS {q}")
+    stg = f"{_snap.SNAP_SCHEMA}.GEN_EXP_{uuid.uuid4().hex[:12].upper()}"
+    t0 = time.time()
+    cur.execute(f"CREATE TEMPORARY STAGE {stg}")
+    cur.execute(f"COPY INTO @{stg}/part FROM (SELECT {', '.join(sel)} FROM {src} v WHERE {where}) "
+                "FILE_FORMAT = (TYPE = CSV COMPRESSION = GZIP FIELD_OPTIONALLY_ENCLOSED_BY = '\"' "
+                "NULL_IF = () EMPTY_FIELD_AS_NULL = FALSE) "
+                "HEADER = TRUE MAX_FILE_SIZE = 268435456 OVERWRITE = TRUE")
+    res = cur.fetchall()
+    rows = sum(int(r[0] or 0) for r in res) if res else 0
+    t1 = time.time()
+    tmp = Path(tempfile.mkdtemp(prefix="gen_exp_"))
+    try:
+        cur.execute(f"GET @{stg} 'file://{tmp.as_posix()}/' PARALLEL = 8")
+        files = sorted(tmp.glob("*.gz"))
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    logger.info("[mis-gen-export] unloaded %s rows in %.1fs, downloaded %d file(s) %.0f MB in %.1fs",
+                rows, t1 - t0, len(files), sum(f.stat().st_size for f in files) / 1e6, time.time() - t1)
+
+    def generate():
+        try:
+            if not files:     # no rows: COPY writes nothing - send just the header line
+                yield (",".join('"' + str(d[0]).replace('"', '""') + '"' for d in cur.description)
+                       + "\n").encode("utf-8")
+            for i, f in enumerate(files):
+                with gzip.open(f, "rb") as g:
+                    if i:
+                        g.readline()      # every part repeats the header
+                    while True:
+                        chunk = g.read(1 << 20)
+                        if not chunk:
+                            break
+                        yield chunk
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+            try:
+                conn.close()          # also drops the temporary stage
+            except Exception:  # noqa: BLE001
+                pass
+
+    return StreamingResponse(generate(), media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
 # Background builds started by /gen-export/prepare: view -> {state, started, seconds, error}.
 _gen_prep = {}
 _gen_prep_lock = threading.Lock()
@@ -6563,12 +6633,18 @@ def mis_gen_export(req: GenExportReq):
             cur.execute(f"ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = {MIS_EXPORT_TIMEOUT_S}")
         except Exception:  # noqa: BLE001 - best effort, as above
             pass
+        tag = f"GEN_CLR_{len(pairs)}" if pairs else f"GEN_{len(gens)}"
+        fname = f"{_slugify(row[1])}_{tag}_{date.today().isoformat()}.csv"
+        logger.info("[mis-gen-export] %s (from %s): %d generic articles, %d gen+colour pairs",
+                    view, src, len(gens), len(pairs))
+        if GEN_UNLOAD:
+            try:
+                return _gen_unload_csv(conn, cur, src, where, fname)
+            except Exception as e:  # noqa: BLE001 - the row-by-row stream below still works
+                logger.warning("[mis-gen-export] unload failed, streaming rows instead: %s", e)
         cur.execute(f"SELECT v.* FROM {src} v WHERE {where}")
     except Exception:
         conn.close()
         raise
     hdr = [c[0] for c in cur.description]
-    logger.info("[mis-gen-export] %s (from %s): %d generic articles, %d gen+colour pairs",
-                view, src, len(gens), len(pairs))
-    tag = f"GEN_CLR_{len(pairs)}" if pairs else f"GEN_{len(gens)}"
-    return _stream_csv(cur, hdr, f"{_slugify(row[1])}_{tag}_{date.today().isoformat()}.csv")
+    return _stream_csv(cur, hdr, fname)
