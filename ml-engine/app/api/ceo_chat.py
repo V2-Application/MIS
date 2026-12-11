@@ -593,6 +593,15 @@ DATA_TOOLS = [
            "before answering any planning question, explaining a plan figure or column, or querying a plan table.",
            {"topic": {"type": "string", "description": "A topic key from the index, or \"index\" for the list"},
             "text": {"type": "string", "description": "Key words to search when the topic key is not known, e.g. 'transfer in closing stock', 'MBQ'; else empty"}}),
+    # ── V2Pulse report logic (11-Dec-2026): how V2Pulse's own reports calculate their figures (ask_planning.py)
+    strict("v2pulse_logic", "How V2Pulse's own reports calculate their figures, read from the V2Pulse code: the MIS explorers "
+           "(ST-MJ, ST-ARTICLE, ST-MJ vertical / ALL-GRID, Day Wise Trend, PO variant, stock plan, Plan 360), the gap "
+           "reports (plan vs actual / auto sale / display, allocation, vendor, T&A), the cockpits and dashboards (CEO, "
+           "BM, control tower, HR, audit, cost, hero articles, karma) - each with its column-wise formulas, filters, "
+           "source tables / views / tasks, schedule and how to tell the latest build. Call it before explaining a "
+           "V2Pulse report's column or figure, or when a V2Pulse figure has to be reproduced or cross-checked.",
+           {"topic": {"type": "string", "description": "A topic key from the index, or \"index\" for the list"},
+            "text": {"type": "string", "description": "Key words to search when the topic key is not known, e.g. 'ALC gap', 'attrition'; else empty"}}),
 ]
 
 COLUMN = {
@@ -806,7 +815,9 @@ Two ways to the data - choose per question:
    reports) or v2pulse_master (masters). Prefer the report's own measures (report_visuals) so the figure matches the
    report, never add up several dates of a snapshot dataset, and name the report and its as-of date in the answer
    (e.g. "V2Pulse - ALL-VAR gap report, latest ARS run"). An entry that opens in V2Pulse itself cannot be read here:
-   say so and tell the user where to find it.
+   say so and tell the user where to find it. To explain how a V2Pulse report or column is calculated, which
+   table / task builds it, or why its figure differs from MIS, call v2pulse_logic and follow it; a warning from it
+   (V2Pulse code changed after the explanation was written) is passed on in one line, as for planning_logic.
 
 Writing SQL (run_sql):
 - ONE SELECT / WITH statement, Snowflake dialect. Every table fully qualified exactly as list_datasets shows it

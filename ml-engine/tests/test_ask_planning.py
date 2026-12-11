@@ -46,7 +46,7 @@ class PlanningWatch(unittest.TestCase):
                         mock.patch.dict(os.environ, {"DFS_REPO_PATH": self.repo, "DFS_GITHUB_TOKEN": ""})]
         for p in self.patches:
             p.start()
-        ask_planning._CACHE.update(mtime=None, sections=[])
+        ask_planning._CACHE.clear()
 
     def tearDown(self):
         for p in self.patches:
@@ -134,6 +134,72 @@ class PlanningWatch(unittest.TestCase):
         idx = ask_planning.lookup("index", "")
         self.assertEqual([t["topic"] for t in idx["topics"]], ["transfer_in_plan", "sale_budget"])
         self.assertIn("freshness", idx)
+
+
+PULSE_DOC = """# V2Pulse reference
+
+## ALC gap report
+GAP = plan - allocated.
+Sources: `deploy/31_alc_gap_views.sql`
+"""
+
+
+class V2PulseRef(unittest.TestCase):
+    """The second reference: own repo setting, own fingerprints, warnings never cross over to planning."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.dfs, self.pulse = os.path.join(t, "dfs"), os.path.join(t, "pulse")
+        for root, p, body in ((self.dfs, "ml-engine/app/algorithms/sale_budget.py", b"b = 2"),
+                              (self.pulse, "deploy/31_alc_gap_views.sql", b"create view x")):
+            os.makedirs(os.path.dirname(os.path.join(root, p)), exist_ok=True)
+            with open(os.path.join(root, p), "wb") as f:
+                f.write(body)
+        docs = {}
+        for name, body in (("planning.md", DOC), ("v2pulse.md", PULSE_DOC)):
+            docs[name] = os.path.join(t, name)
+            with open(docs[name], "w", encoding="utf-8") as f:
+                f.write(body)
+        self.patches = [
+            mock.patch.object(watch, "DOC", docs["planning.md"]), mock.patch.object(ask_planning, "_PATH", docs["planning.md"]),
+            mock.patch.object(watch, "PULSE_DOC", docs["v2pulse.md"]),
+            mock.patch.object(ask_planning, "_PULSE_PATH", docs["v2pulse.md"]),
+            mock.patch.object(watch, "BASELINE", os.path.join(t, "pb.json")),
+            mock.patch.object(watch, "STATUS", os.path.join(t, "logs", "ps.json")),
+            mock.patch.object(watch, "PULSE_BASELINE", os.path.join(t, "vb.json")),
+            mock.patch.object(watch, "PULSE_STATUS", os.path.join(t, "logs", "vs.json")),
+            mock.patch.dict(os.environ, {"DFS_REPO_PATH": self.dfs, "PULSE_REPO_PATH": self.pulse,
+                                         "DFS_GITHUB_TOKEN": "", "PULSE_GITHUB_TOKEN": ""})]
+        for p in self.patches:
+            p.start()
+        ask_planning._CACHE.clear()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+    def test_own_repo_and_no_cross_warning(self):
+        asyncio.run(watch.write_baseline("planning"))
+        base = asyncio.run(watch.write_baseline("v2pulse"))
+        self.assertIn(self.pulse, base["source"])
+        with open(os.path.join(self.pulse, "deploy/31_alc_gap_views.sql"), "wb") as f:
+            f.write(b"create view y")
+        st = asyncio.run(watch.check("v2pulse"))
+        self.assertEqual(list(st["changed"]), ["deploy/31_alc_gap_views.sql"])
+        self.assertEqual(asyncio.run(watch.check("planning"))["changed"], {})
+        r = asyncio.run(ask_planning.run("v2pulse_logic", {"topic": "alc_gap_report", "text": ""}, None))
+        self.assertIn("V2Pulse code", r["warning"])
+        self.assertNotIn("warning", asyncio.run(ask_planning.run("planning_logic", {"topic": "sale_budget", "text": ""}, None)))
+
+    def test_pulse_token_falls_back_to_dfs_token(self):
+        with mock.patch.dict(os.environ, {"PULSE_REPO_PATH": "", "PULSE_GITHUB_TOKEN": "", "DFS_GITHUB_TOKEN": "x"}):
+            self.assertEqual(watch._source("v2pulse"), ("github", "V2-Application/v2-pulse@main"))
+
+    def test_missing_reference_says_so(self):
+        os.remove(watch.PULSE_DOC)
+        r = ask_planning.lookup("index", "", "v2pulse")
+        self.assertIn("V2Pulse reference is not installed", r["error"])
 
 
 if __name__ == "__main__":
