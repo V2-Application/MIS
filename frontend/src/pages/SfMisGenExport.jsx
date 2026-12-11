@@ -8,7 +8,7 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, Upload, X, Download, Database, FileUp } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { exportSfMisGenArts, listSfMisReports } from '../services/api';
+import { exportSfMisGenArts, listSfMisReports, prepareSfMisGenExport } from '../services/api';
 import { currentUsername } from '../services/api';
 import { pageCan, pageDenyTitle } from '../services/permGate';
 
@@ -55,6 +55,25 @@ export default function MisGenExport() {
       })
       .catch(e => { setReports([]); toast.error(e?.message || 'Could not load reports'); });
   }, [me]);
+
+  // Today's stored copy of the view (the Dump Scheduler's build-once snapshot). Asked for as soon as
+  // a report is picked, so the one slow build of the day runs while the file is being chosen.
+  const [prep, setPrep] = useState(null);
+  useEffect(() => {
+    if (!slug || !pageCan('export')) { setPrep(null); return undefined; }
+    let alive = true;
+    let timer;
+    const ask = () => prepareSfMisGenExport({ slug, user: me })
+      .then(({ data }) => {
+        if (!alive) return;
+        setPrep(data || null);
+        if (data?.state === 'building') timer = setTimeout(ask, 15000);
+      })
+      .catch(() => { if (alive) setPrep(null); });
+    setPrep({ state: 'checking' });
+    ask();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [slug, me]);
 
   const run = async () => {
     if (!report) { toast.error('Pick a report'); return; }
@@ -113,6 +132,18 @@ export default function MisGenExport() {
           {report && (
             <span className="mt-1 flex items-center gap-1 font-mono text-[11px] text-gray-500">
               <Database size={11} /> {report.view}
+            </span>
+          )}
+          {report && prep?.state === 'ready' && (
+            <span className="mt-0.5 block text-[11px] text-emerald-700 dark:text-emerald-400">
+              Today's copy is ready - exports take seconds.
+            </span>
+          )}
+          {report && (prep?.state === 'building' || prep?.state === 'checking') && (
+            <span className="mt-0.5 flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-400">
+              <Loader2 size={11} className="animate-spin" />
+              {prep.state === 'checking' ? 'Checking for today\'s copy…'
+                : `Building today's copy of the report (once a day)${prep.elapsed ? ` - ${Math.round(prep.elapsed / 60)} min so far` : ''}. You can export now; it waits for the copy.`}
             </span>
           )}
         </label>

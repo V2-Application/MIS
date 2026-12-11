@@ -6400,6 +6400,100 @@ def _gen_from_file(b64, name):
     return _gen_from_rows(rows)
 
 
+def _gen_snapshot(cur, view, label=""):
+    """The day's stored copy of `view` (routes/mis_snapshot.py), built on first use; None = read live.
+
+    The Dump Scheduler's "build once, read many" (the V2Pulse way): the published view re-aggregates
+    the day-wise facts on every read, so each Gen Art Export paid for the whole report - minutes -
+    to keep a few hundred rows. The view's result is stored once per IST day / data load in
+    MIS_SNAP and every later export filters that table in seconds.
+
+    The snapshot is named from the view's own DDL: that text names the BRONZE base tables, so a new
+    day-wise load (or a re-saved report, which replaces the view) gives a new name and a stale copy
+    is never read. It is filled from `SELECT * FROM view`, so its rows are the view's by construction.
+    """
+    if not _snap.ENABLED:
+        return None
+    try:
+        cur.execute(f"SELECT GET_DDL('VIEW', {base._q(view)})")
+        ddl = str((cur.fetchone() or [""])[0] or "")
+        if not ddl:
+            return None
+        out = _snap.ensure(cur, ddl, label=f"gen-export {label or view}",
+                           build_sql=f"SELECT * FROM {view}")
+        return out["table"]
+    except Exception as e:  # noqa: BLE001 - no snapshot just means the live view, as before
+        logger.warning("[mis-gen-export] snapshot of %s not used, reading the view live: %s", view, e)
+        return None
+
+
+# Background builds started by /gen-export/prepare: view -> {state, started, seconds, error}.
+_gen_prep = {}
+_gen_prep_lock = threading.Lock()
+
+
+def _gen_report_view(cur, slug, user):
+    cur.execute(f"""SELECT SLUG, NAME FROM {DEF_TBL}
+                     WHERE IS_DELETED = FALSE AND LOWER(SLUG) = LOWER({base._q(slug)})
+                       AND (IS_SHARED = TRUE OR CREATED_BY IN ({base._q(_who(user))}, 'unknown'))""")
+    row = cur.fetchone()
+    if not row:
+        raise HTTPException(404, f"Report {slug} not found")
+    return _view_name(row[0]), row[1]
+
+
+class GenPrepReq(BaseModel):
+    slug: str
+    user: Optional[str] = None
+
+
+@router.post("/gen-export/prepare")
+def mis_gen_export_prepare(req: GenPrepReq):
+    """Start building today's stored copy of the report's view in the background, if it is not there.
+
+    Called when the Gen Art Export page picks a report, so the one slow build of the day runs while
+    the user is still choosing a file. Returns {state: ready | building | off, ...}. Poll it again
+    to follow a build; /gen-export itself waits for a build in progress (the snapshot lock)."""
+    if not _snap.ENABLED:
+        return {"state": "off"}
+    conn = base._conn()
+    try:
+        cur = conn.cursor()
+        view, name = _gen_report_view(cur, req.slug, req.user)
+        cur.execute(f"SELECT GET_DDL('VIEW', {base._q(view)})")
+        ddl = str((cur.fetchone() or [""])[0] or "")
+        tbl = _snap.existing(cur, ddl) if ddl else None
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001 - e.g. the view is not published: the export says why
+        return {"state": "off", "view": _view_name(req.slug), "error": str(e)[:200]}
+    finally:
+        conn.close()
+    if tbl:
+        return {"state": "ready", "view": view, "table": tbl}
+    with _gen_prep_lock:
+        st = _gen_prep.get(view)
+        if st and st.get("state") == "building":
+            return {**st, "view": view, "elapsed": round(time.time() - st["started"])}
+        st = _gen_prep[view] = {"state": "building", "started": time.time()}
+
+    def work():
+        c = None
+        try:
+            c = base._conn()
+            out = _gen_snapshot(c.cursor(), view, name)
+            st.update(state="ready" if out else "failed", table=out,
+                      seconds=round(time.time() - st["started"]))
+        except Exception as e:  # noqa: BLE001
+            st.update(state="failed", error=str(e)[:200])
+        finally:
+            if c is not None:
+                c.close()
+
+    threading.Thread(target=work, name=f"gen-prep-{req.slug}", daemon=True).start()
+    return {**st, "view": view, "elapsed": 0}
+
+
 @router.post("/gen-export")
 def mis_gen_export(req: GenExportReq):
     vals = [_gen_norm(v) for v in (req.gen_arts or [])]
@@ -6464,11 +6558,17 @@ def mis_gen_export(req: GenExportReq):
             where += ")"
         else:
             where = gen_in
-        cur.execute(f"SELECT v.* FROM {view} v WHERE {where}")
+        src = _gen_snapshot(cur, view, row[1]) or view
+        try:
+            cur.execute(f"ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = {MIS_EXPORT_TIMEOUT_S}")
+        except Exception:  # noqa: BLE001 - best effort, as above
+            pass
+        cur.execute(f"SELECT v.* FROM {src} v WHERE {where}")
     except Exception:
         conn.close()
         raise
     hdr = [c[0] for c in cur.description]
-    logger.info("[mis-gen-export] %s: %d generic articles, %d gen+colour pairs", view, len(gens), len(pairs))
+    logger.info("[mis-gen-export] %s (from %s): %d generic articles, %d gen+colour pairs",
+                view, src, len(gens), len(pairs))
     tag = f"GEN_CLR_{len(pairs)}" if pairs else f"GEN_{len(gens)}"
     return _stream_csv(cur, hdr, f"{_slugify(row[1])}_{tag}_{date.today().isoformat()}.csv")

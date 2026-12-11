@@ -69,6 +69,12 @@ _csv_export("/sf-alloc-export", "/sf-ars-alloc/export", "ARS_ALLOCATION.csv", pe
 _csv_export("/sf-var-kpi-export", "/sf-var-combined/export", "VAR_KPI.csv", forced_ct=None, perm=("sfwg_mis_var_kpi",))
 _csv_export("/sf-mis-export", "/sf-mis-report/export", "MIS_REPORT.csv", forced_ct=None, perm=("sfwg_mis_reports",))
 _csv_export("/sf-mis-gen-export", "/sf-mis-report/gen-export", "MIS_GEN_EXPORT.csv", forced_ct=None, perm=("sfwg_mis_gen_export",))
+
+
+# Gen Art Export: start today's stored copy of the report's view while the user picks a file.
+@router.post("/sf-mis-gen-export-prepare")
+async def mis_gen_export_prepare(request: Request, user: dict = Depends(_x("sfwg_mis_gen_export"))):
+    return await ml_call("/sf-mis-report/gen-export/prepare", "POST", await _body(request) or {})
 _csv_export("/sf-mis-trend-export", "/sf-mis-trend/export", "MIS_TREND.csv", forced_ct=None, perm=("sfwg_mis_sale_trend", "sfwg_mis_stock_trend"))
 
 

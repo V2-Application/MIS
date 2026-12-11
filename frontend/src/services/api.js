@@ -214,6 +214,8 @@ export const deleteSfMisReport = (id, user)     => api.delete(`/saleplan/sf-mis-
 export const runSfMisReport    = (data, signal) => api.post('/saleplan/sf-mis-run', data, { signal, timeout: 600000 });
 export const exportSfMisReport = (data, signal) => api.post('/saleplan/sf-mis-export', data, { responseType: 'blob', signal, timeout: 1800000 });
 export const exportSfMisGenArts = (data, signal) => api.post('/saleplan/sf-mis-gen-export', data, { responseType: 'blob', signal, timeout: 1800000 });
+// Starts (or reports) today's stored copy of the report's view - the one slow build of the day.
+export const prepareSfMisGenExport = (data) => api.post('/saleplan/sf-mis-gen-export-prepare', data, { timeout: 60000 });
 
 // ── MIS Sale Trend / Stock Trend ─────────────────────────────────────────────────────────────
 // The same day-wise facts as the builder above, read along the TIME axis: the range chopped into
