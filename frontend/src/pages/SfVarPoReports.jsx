@@ -103,15 +103,16 @@ export function SfVarPoReportManager() {
           const nf = Object.keys(def.filters || {}).length;
           const nc = (def.conditions || []).length;
           const n = def.months || 12;
-          const layout = def.layout === 'MONTHS'
-            ? `Delivery months · CM${n > 1 ? ` … CM+${n - 1}` : ''} + GRC`
+          const monthsLay = def.layout === 'MONTHS' || def.layout === 'MONTHS_V';
+          const layout = monthsLay
+            ? `Delivery months${def.layout === 'MONTHS_V' ? ' (vertical)' : ''} · CM${n > 1 ? ` … CM+${n - 1}` : ''} + GRC`
             : `Windows · ${(def.windows || []).join(' / ') || 'none'}`;
-          const measures = def.layout === 'MONTHS' ? null
+          const measures = monthsLay ? null
             : `${(def.measures || []).length} window · ${(def.open_measures || []).length} open-book`;
           // Plan columns (INT-PR / AUTO-PR / OTB) - MONTHS only; a report saved before them is Off.
           const PLAN_LBL = { MAJ: 'MAJ CAT', SZ: 'Size', SEG: 'Segment', VND: 'Vendor', YRN: 'Fabric MVGR (Yarn)',
                              FIT: 'Fit', CLR: 'Colour', GAC: 'Gen-Art × Colour' };
-          const plan = def.layout === 'MONTHS'
+          const plan = monthsLay
             ? (PLAN_LBL[def.plan_level] ? `${PLAN_LBL[def.plan_level]} · INT-PR / AUTO-PR / OTB` : 'Off') : null;
           return (
             <ReportCard key={r.reportId} report={r} href={`/sf-mis-var-po-reports/${r.slug}`} icon={ShoppingCart}

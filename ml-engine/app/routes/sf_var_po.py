@@ -203,8 +203,14 @@ OPEN_TEXT = {"NEXT_DEL_DT", "LAST_PO_DT"}
 # A month is the DELIVERY date's month (EKET-EINDT), the raised split is on the PO date (EKKO-BEDAT),
 # exactly as asked. A line due BEFORE the current month is in no band - the WINDOWS layout's open
 # book still shows it as overdue.
-LAYOUTS = ["MONTHS", "WINDOWS"]
+LAYOUTS = ["MONTHS", "MONTHS_V", "WINDOWS"]
 DEFAULT_LAYOUT = "MONTHS"
+# MONTHS_V (user 2026-12-11) = the same sheet turned: one ROW per group x delivery month (BAND /
+# DEL_MONTH after the group-by), the band's columns without their CM+k- prefix. Built on the MONTHS
+# SQL itself, so each cell is exactly the horizontal sheet's. GRC is the current month's, so only the
+# CM row carries it. A group x month with nothing in it (no PO, no plan) is not a row.
+MONTH_LAYOUTS = ("MONTHS", "MONTHS_V")
+V_DIMS = ["BAND", "DEL_MONTH"]
 MAX_DEL_MONTHS = 12
 # (column suffix, the PO column summed, the PO-date window it is narrowed to - None = any PO date)
 DM_MEASURES = [
@@ -288,7 +294,11 @@ PLAN_LEVELS = {
 PLAN_OFF = "OFF"
 # (column suffix, plan CTE prefix). HEAD before a band's PO columns, TAIL after (CM's after GRC).
 PLAN_HEAD = [("INT-PR-Q", "PP"), ("AUTO-PR-Q", "PR")]
-PLAN_TAIL = [("OTB-Q", "OP"), ("AUTO-OTB-Q", "OR")]
+# User 2026-12-11: the sheet's full OTB tail. OTB-Q (= OTB-QTY) and AUTO-OTB-Q (= AUTO-OTB-QTY) are
+# real; the rest are placeholders, 0 ("ZERO"), until their formulas are given.
+PLAN_TAIL = [("OTB-Q", "OP"), ("OTB-MAP", "ZERO"), ("OTB-VAL", "ZERO"), ("OPT-CNT", "ZERO"),
+             ("AUTO-OTB-Q", "OR"), ("AUTO-OTB-VAL", "ZERO"), ("AUTO-OPT-CNT", "ZERO"),
+             ("DC-SHORT-QTY", "ZERO"), ("DC-SHORT-VAL", "ZERO"), ("DC-SH-OPT-CNT", "ZERO")]
 # The GRC block's two placeholders, inserted after GRC-MTD-QTY; "ZERO" = a literal 0.
 PLAN_GRC = [("AUTO-GRC-Q", "ZERO"), ("AUTO-GRC-V", "ZERO")]
 PLAN_GRC_AFTER = "GRC-MTD-QTY"
@@ -672,9 +682,108 @@ def layout_of(req):
     return DEFAULT_LAYOUT
 
 
+def _build_v(req):
+    """MONTHS_V: the MONTHS sheet (no conditions, no sort) as a CTE, unpivoted a band per row. The
+    conditions, sort and paging then run on the turned rows, over the band-less column names."""
+    inner_req = req.model_copy(update={"layout": "MONTHS", "conditions": None,
+                                       "sort_col": None, "sort_dir": "asc"})
+    isql, _c, itotals, _cols, dims, iblocks, inum, a, b, irng, _w = _build(inner_req)
+    bands = [w for w in iblocks if w != DM_GRC_BAND]
+    plan_on = _plan_level(req) != PLAN_OFF
+    q = lambda n: '"' + n + '"'  # noqa: E731
+
+    # The turned columns, in the band's own order: plan head, the 8 PO columns, GRC (CM only), OTB.
+    head = [s for s, _p in PLAN_HEAD] if plan_on else []
+    po_cols = [s for s, _c2, _w2 in DM_MEASURES]
+    grc_cols = list(iblocks.get(DM_GRC_BAND, []))
+    tail = [s for s, _p in PLAN_TAIL] if plan_on else []
+    if plan_on:   # CM's OTB sits in the GRC block in MONTHS; here it is the OTB block's
+        grc_cols = [c for c in grc_cols if c not in {f"CM-{s}" for s in tail}]
+    blocks = {}
+    if head:
+        blocks["PLAN"] = head
+    blocks["PO"] = po_cols
+    if grc_cols:
+        blocks[DM_GRC_BAND] = grc_cols
+    if tail:
+        blocks["OTB"] = tail
+    meas = [c for blk in blocks.values() for c in blk]
+    zero = {n for n, _p in PLAN_GRC} | {n for n, p in PLAN_TAIL if p == "ZERO"}
+
+    # One read of h, crossed with the month list - h is the whole plan sheet, and a UNION of twelve
+    # SELECTs over it made Snowflake build it twelve times.
+    mlist = ", ".join(f"({i}, '{band}', '{irng[band][0][:7]}')" for i, band in enumerate(bands))
+    sel = [f"h.{q(d)}" for d in dims] + ['m.B AS "BAND"', 'm.D AS "DEL_MONTH"', 'm.I AS "__MI"']
+    for c in meas:
+        if c in grc_cols:
+            sel.append(f"IFF(m.I = 0, h.{q(c)}, NULL) AS {q(c)}")
+        else:
+            sel.append("DECODE(m.I, " + ", ".join(f"{i}, h.{q(f'{band}-{c}')}"
+                                                  for i, band in enumerate(bands)) + f") AS {q(c)}")
+    months = [f"SELECT {', '.join(sel)} FROM h CROSS JOIN (VALUES {mlist}) m(I, B, D)"]
+    # Keep a group x month only when something in it is there (the AUTO-GRC zeros do not count).
+    live = [c for c in meas if c not in zero]
+    keep = "(" + " OR ".join(f"{q(c)} IS NOT NULL" for c in live) + ")"
+
+    where = [keep]
+    for c in (req.conditions or []):
+        field = str((c or {}).get("field") or "").strip()
+        op = str((c or {}).get("op") or ">").strip()
+        raw = (c or {}).get("value")
+        if not field or raw in (None, ""):
+            continue
+        if op not in _OPS:
+            raise HTTPException(400, f"unknown operator '{op}'")
+        if field not in meas:
+            raise HTTPException(400, f"'{field}' is not a number on this sheet - a condition tests "
+                                     f"one of the month columns shown.")
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"the condition on {field} needs a number, got '{raw}'")
+        where.append(f"{q(field)} {_OPS[op]} {val}")
+
+    out_dims = list(dims) + V_DIMS
+    cols = out_dims + meas
+    with_ = f"WITH h AS ({isql}), v AS ({' UNION ALL '.join(months)})"
+    frm = f"FROM v WHERE {' AND '.join(where)}"
+    sc = str(req.sort_col or "")
+    direction = "DESC" if str(req.sort_dir or "").lower() == "desc" else "ASC"
+    base_order = ", ".join([q(d) for d in dims] + ['"__MI"'])
+    if sc == "DEL_MONTH" or sc == "BAND":
+        order = f'"__MI" {direction}, ' + ", ".join(q(d) for d in dims)
+    elif sc in cols:
+        order = f"{q(sc)} {direction} NULLS LAST, {base_order}"
+    else:
+        order = base_order
+    sql = f"{with_} SELECT {', '.join(q(c) for c in cols)} {frm} ORDER BY {order}"
+    count_sql = f"{with_} SELECT COUNT(*) {frm}"
+
+    # TOTALS. The PO / GRC columns are sums, so the total is the sum of the turned rows. The plan
+    # columns repeat on every row of their key, so theirs is the MONTHS sheet's distinct-key total
+    # (its last totals query), added up across the bands.
+    plan_set = set(head + tail)
+    flow = [c for c in meas if c not in plan_set and c not in zero]
+    totals = [f"{with_} SELECT " + ", ".join(f"ROUND(SUM({q(c)}), 2) AS {q(c)}" for c in flow)
+              + f" {frm}"]
+    if plan_on and itotals:
+        ptot = ", ".join(
+            "ROUND(" + " + ".join(f"NVL(t.{q(f'{band}-{c}')}, 0)" for band in bands) + f", 2) AS {q(c)}"
+            for c in head + tail)
+        totals.append(f"WITH t AS ({itotals[-1]}) SELECT {ptot}, "
+                      + ", ".join(f"0 AS {q(n)}" for n, _p in PLAN_GRC) + " FROM t")
+    rng = {"PLAN": (irng[bands[0]][0], irng[bands[-1]][1]),
+           "PO": (irng[bands[0]][0], irng[bands[-1]][1]),
+           DM_GRC_BAND: irng[DM_GRC_BAND],
+           "OTB": (irng[bands[0]][0], irng[bands[-1]][1])}
+    return sql, count_sql, totals, cols, out_dims, blocks, meas, a, b, rng, list(blocks)
+
+
 def _build(req):
     """(sql, count_sql, totals_sql, columns, dims, blocks, numeric columns, a, b, ranges, bands).
     MONTHS blocks carry the full column names; WINDOWS blocks the labels under '<window> '."""
+    if layout_of(req) == "MONTHS_V":
+        return _build_v(req)
     dims = _dims(req.group_by)
     layout = layout_of(req)
     a, b = _anchor(req.from_date, req.to_date)
@@ -973,7 +1082,7 @@ def po_result(req: PoReq):
             "fromDate": a, "toDate": b,
             "ranges": {w: list(rng[w]) for w in wins},
             "lineGrain": bool(set(dims) & LINE_DIMS), "layout": layout_of(req),
-            "planLevel": _plan_level(req) if layout_of(req) == "MONTHS" else PLAN_OFF}
+            "planLevel": _plan_level(req) if layout_of(req) in MONTH_LAYOUTS else PLAN_OFF}
 
 
 def _combos(cols, filters, from_date, to_date, grain=None, count_grain=False):

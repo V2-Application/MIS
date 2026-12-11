@@ -141,9 +141,9 @@ def _clean_def(d):
         months = po.MAX_DEL_MONTHS
     if layout == "WINDOWS" and not (wins and meas) and not omeas:
         raise HTTPException(400, "Pick a window and a measure, or an open-book column")
-    # Plan columns (MONTHS only). Absent = OFF, so a report saved before them is unchanged.
+    # Plan columns (MONTHS / MONTHS_V only). Absent = OFF, so a report saved before them is unchanged.
     plan_level = str(d.get("plan_level") or po.PLAN_OFF).strip().upper()
-    if layout != "MONTHS" or (plan_level != po.PLAN_OFF and plan_level not in po.PLAN_LEVELS):
+    if layout not in po.MONTH_LAYOUTS or (plan_level != po.PLAN_OFF and plan_level not in po.PLAN_LEVELS):
         plan_level = po.PLAN_OFF
     flt = {}
     for c, vals in (d.get("filters") or {}).items():

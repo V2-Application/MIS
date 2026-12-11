@@ -153,6 +153,8 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
   // MONTHS = the delivery-month sheet (CM … CM+11 + GRC TD/MTD); WINDOWS = the TD/LW/MTD/YTD grid.
   // A definition saved before the sheet existed has no layout and is a WINDOWS one.
   const [layout, setLayout] = useState(seed ? (seed.layout || 'WINDOWS') : 'MONTHS');
+  // MONTHS_V = the same delivery-month sheet turned: a row per group x month (BAND / DEL_MONTH).
+  const isMonths = layout === 'MONTHS' || layout === 'MONTHS_V';
   const [months, setMonths] = useState(seed?.months || 12);
   // Plan columns beside each delivery band (MONTHS only): OFF or the plan level the plan is keyed on.
   // A fresh page opens on MAJ CAT; a saved report without the key predates them and stays OFF.
@@ -231,7 +233,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
   useEffect(() => { setPage(1); }, [layout, months, planLevel, dims, wins, meas, openMeas, filterKey, condKey, scope, search]);
 
   const body = useMemo(() => ({
-    layout, months, plan_level: layout === 'MONTHS' ? planLevel : null,
+    layout, months, plan_level: isMonths ? planLevel : null,
     group_by: dims, windows: wins, measures: meas, open_measures: openMeas,
     filters: Object.keys(activeFilters).length ? activeFilters : null,
     conditions: activeConds.length ? activeConds : null,
@@ -239,7 +241,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
   }), [layout, months, planLevel, dims, wins, meas, openMeas, activeFilters, activeConds, from, to, search]);
 
   const load = useCallback(async () => {
-    if (mode === 'tree') return;   // the tree fetches its own levels
+    if (mode === 'tree' && layout !== 'MONTHS_V') return;   // the tree fetches its own levels (none when vertical)
     if (!ready || !dims.length) { setRes(null); return; }
     abort.current?.abort();
     const ac = new AbortController(); abort.current = ac;
@@ -253,7 +255,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
     } finally {
       if (abort.current === ac) setBusy(false);
     }
-  }, [body, dims, page, sort, ready, mode]);
+  }, [body, dims, page, sort, ready, mode, layout]);
   useEffect(() => { load(); }, [load]);
 
   /* Tree: one level = this engine's own result grouped down to that level, filtered to the opened row's
@@ -289,7 +291,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
   const blocks = res?.blocks || {};
   const blockKeys = Object.keys(blocks).filter(k => (blocks[k] || []).length);
   // MONTHS blocks already hold the full column names; WINDOWS blocks hold '<window> ' + label.
-  const fullOf = (w, lab) => (res?.layout === 'MONTHS' ? lab : `${w} ${lab}`);
+  const fullOf = (w, lab) => (res?.layout && res.layout !== 'WINDOWS' ? lab : `${w} ${lab}`);
   const resCols = res?.columns || [];
   const numCols = useMemo(() => new Set(res?.numCols || []), [res]);
   const totals = res?.totals || {};
@@ -324,7 +326,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
       ...draft, name: info.name.trim(), slug: info.slug.trim(), description: info.description,
       isShared: info.isShared, showInSidebar: info.showInSidebar,
       definition: {
-        layout, months, plan_level: layout === 'MONTHS' ? planLevel : 'OFF',
+        layout, months, plan_level: isMonths ? planLevel : 'OFF',
         group_by: dims, windows: wins, measures: meas, open_measures: openMeas,
         filters: activeFilters, conditions: activeConds, search: searchLive.trim() || null, window,
         sort_col: sort.col || null, sort_dir: sort.dir,
@@ -339,7 +341,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
     + 'the month\'s gross buy, company-wide, in units. CM-OTB-Q = INT-PR - DEL-PEND - MAX(GRC-MTD, 0); '
     + 'CM-AUTO-OTB-Q = AUTO-PR - DEL-PEND - MAX(AUTO-GRC-Q, 0); CM+k-OTB-Q = MIN(previous OTB, 0) + plan - DEL-PEND '
     + '(only an excess carries forward). Pending / GRC inside OTB are at the plan key, company-wide. '
-    + 'AUTO-GRC-Q / -V are 0 for now. Plan repeats on every row of its key - the TOTAL row sums the distinct keys.';
+    + 'AUTO-GRC-Q / -V, OTB-MAP, OTB-VAL, OPT-CNT, AUTO-OTB-VAL, AUTO-OPT-CNT, DC-SHORT-QTY / -VAL and DC-SH-OPT-CNT are 0 placeholders for now. Plan repeats on every row of its key - the TOTAL row sums the distinct keys.';
   const planUi = (
     <label className="flex items-center gap-1 text-xs text-gray-500" title={PLAN_NOTE}>
       plan
@@ -351,8 +353,9 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
       </select>
     </label>
   );
-  const isPlanCol = (c) => /-(INT|AUTO)-PR-Q$|-OTB-Q$|^AUTO-GRC-[QV]$/.test(String(c));
-  const isOtbCol = (c) => /-OTB-Q$/.test(String(c));
+  // Band-prefixed (CM+2-OTB-Q) on the horizontal sheet, bare (OTB-Q) on the vertical one.
+  const isPlanCol = (c) => /(^|-)(INT|AUTO)-PR-Q$|(^|-)(AUTO-)?(OTB-(Q|MAP|VAL)|OPT-CNT)$|(^|-)DC-(SHORT-(QTY|VAL)|SH-OPT-CNT)$|^AUTO-GRC-[QV]$/.test(String(c));
+  const isOtbCol = (c) => /(^|-)OTB-Q$/.test(String(c));
 
   const searchUi = (
     <>
@@ -480,7 +483,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
           </span>
         </div>
         <div ref={gridRef} className="overflow-auto" style={{ maxHeight: full ? 'calc(100vh - 260px)' : '62vh' }}>
-          {mode === 'tree' ? (
+          {mode === 'tree' && layout !== 'MONTHS_V' ? (
             <TreeGrid levels={dims.map(c => ({ key: c, label: c }))} resetKey={JSON.stringify(body)}
               fmt={(c, v) => (v === '' || v == null ? '' : valFmt(c, v))} fetchLevel={treeFetch} />
           ) : (<>
@@ -598,7 +601,9 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
               height="max-h-[30rem]" cols={WIDE} />
           </div>) },
       { id: 'cols', label: 'Columns', icon: Columns3, count: colCount,
-        hint: layout === 'MONTHS'
+        hint: layout === 'MONTHS_V'
+          ? 'Delivery months, vertical: one row per group × delivery month (CM … CM+11), the month\'s columns once. GRC is the current month\'s, on the CM row only.'
+          : layout === 'MONTHS'
           ? 'Delivery months: one band per delivery month by EKET-EINDT, the To date\'s month first, plus GRC for the current month.'
           : 'Windows on the PO date, each crossed with every window measure, plus the open book.',
         body: (
@@ -607,9 +612,11 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
               <div className="inline-flex rounded-lg border border-gray-300 dark:border-gray-600 overflow-hidden"
                 title="Delivery months = CM … CM+11 by delivery date (PO raised TD / MTD on the PO date, pending, total) + GRC TD / MTD. Windows = TD / LW / MTD / YTD on the PO date + the open book.">
                 <button onClick={() => setLayout('MONTHS')} className={segBtn(layout === 'MONTHS')}>Delivery months</button>
+                <button onClick={() => setLayout('MONTHS_V')} className={segBtn(layout === 'MONTHS_V')}
+                  title="The same delivery-month sheet turned: one row per group x month (BAND / DEL_MONTH), the month's columns once.">Months · vertical</button>
                 <button onClick={() => setLayout('WINDOWS')} className={segBtn(layout === 'WINDOWS')}>Windows</button>
               </div>
-              {layout === 'MONTHS' && (
+              {isMonths && (
                 <label className="flex items-center gap-1.5 text-xs text-gray-500" title="How many delivery months, the current month first.">
                   months
                   <select value={months} onChange={e => setMonths(Number(e.target.value))} className="text-xs border border-gray-300 dark:border-gray-600 rounded-lg px-1.5 py-1.5 bg-white dark:bg-gray-800">
@@ -619,7 +626,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
                   </select>
                 </label>
               )}
-              {layout === 'MONTHS' && planUi}
+              {isMonths && planUi}
             </div>
             {layout === 'WINDOWS' ? (
               <div className="grid gap-4 lg:grid-cols-3">
@@ -638,7 +645,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
                 <p><b>Delivery months.</b> Each band is a <b>delivery</b> month (EKET-EINDT): CM is the To date's month, then CM+1 … CM+11.</p>
                 <p><b>TD / MTD-PO-RAISED</b>: lines raised (PO date, EKKO-BEDAT) on the To date / from the 1st of its month, delivering in that month. <b>DEL-PEND-PO</b>: still pending (MENGE − WEMNG, as at the load). <b>TOTAL-PO-RAISED</b>: every line raised by the To date, any PO date, delivering in that month.</p>
                 <p><b>GRC</b>: receipts posted (EKBE-BUDAT) on the To date / this month, net of reversals — current month only. Lines due before the current month are in no band; the Windows layout's open book shows them as overdue.</p>
-                <p><b>Plan</b> (pick a level): <b>INT-PR-Q</b> = approved Purchase Plan (Monthly) LIVE, <b>AUTO-PR-Q</b> = Auto PR, newest DONE run — the month's gross buy, company-wide, in units, at the start of each band. <b>CM-OTB-Q</b> = INT-PR − DEL-PEND − MAX(GRC-MTD, 0); <b>CM-AUTO-OTB-Q</b> = AUTO-PR − DEL-PEND − MAX(AUTO-GRC-Q, 0); <b>CM+k-OTB-Q</b> = MIN(previous OTB, 0) + plan − DEL-PEND — only an excess carries forward. Negative = ordered past the plan. Pending and GRC inside OTB are taken at the plan key (MAJ CAT, or MAJ CAT × the level), company-wide. <b>AUTO-GRC-Q / -V</b> are 0 for now. Plan repeats on every row of its key — the TOTAL row sums the distinct keys. Gen-Art × Colour (Auto PR only) carries the whole category's budget on each key.</p>
+                <p><b>Plan</b> (pick a level): <b>INT-PR-Q</b> = approved Purchase Plan (Monthly) LIVE, <b>AUTO-PR-Q</b> = Auto PR, newest DONE run — the month's gross buy, company-wide, in units, at the start of each band. <b>CM-OTB-Q</b> = INT-PR − DEL-PEND − MAX(GRC-MTD, 0); <b>CM-AUTO-OTB-Q</b> = AUTO-PR − DEL-PEND − MAX(AUTO-GRC-Q, 0); <b>CM+k-OTB-Q</b> = MIN(previous OTB, 0) + plan − DEL-PEND — only an excess carries forward. Negative = ordered past the plan. Pending and GRC inside OTB are taken at the plan key (MAJ CAT, or MAJ CAT × the level), company-wide. <b>AUTO-GRC-Q / -V, OTB-MAP, OTB-VAL, OPT-CNT, AUTO-OTB-VAL, AUTO-OPT-CNT, DC-SHORT-QTY / -VAL, DC-SH-OPT-CNT</b> are 0 placeholders for now. <b>Months · vertical</b> shows the same numbers a row per group × delivery month. Plan repeats on every row of its key — the TOTAL row sums the distinct keys. Gen-Art × Colour (Auto PR only) carries the whole category's budget on each key.</p>
               </div>
             )}
           </div>) },
@@ -679,7 +686,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
         { key: 'meas', sec: 'cols', title: 'Window measures', items: meas, labelOf: (o) => meta?.measureLabels?.[o] || o, remove: dropFrom(setMeas) },
         { key: 'open', sec: 'cols', title: 'Open book', items: openMeas, labelOf: (o) => meta?.openLabels?.[o] || o, remove: dropFrom(setOpenMeas) },
       ] : [
-        { key: 'months', sec: 'cols', title: 'Delivery months', items: [months === 1 ? 'CM' : `CM … CM+${months - 1}`] },
+        { key: 'months', sec: 'cols', title: layout === 'MONTHS_V' ? 'Delivery months · vertical' : 'Delivery months', items: [months === 1 ? 'CM' : `CM … CM+${months - 1}`] },
         { key: 'plan', sec: 'cols', title: 'Plan level', items: [planLevel === 'OFF' ? 'Off'
           : ((meta?.planLevels || []).find(l => l.key === planLevel)?.label || planLevel)] },
       ]),
@@ -822,7 +829,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
               setHiddenCols(p.hiddenCols || []); setUnit(p.unit || 'R');
             },
           }}
-          mode={mode} onMode={setMode} treeAvailable={dims.length > 0}
+          mode={layout === 'MONTHS_V' ? 'detail' : mode} onMode={setMode} treeAvailable={dims.length > 0 && layout !== 'MONTHS_V'}
           jumpRef={gridRef}
           filterCount={Object.keys(activeFilters).length + activeConds.length}
           filtersOpen={showFilters} onFilters={() => setShowFilters(v => !v)}
@@ -867,9 +874,11 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
           <div className="inline-flex rounded-lg border border-gray-300 dark:border-gray-600 overflow-hidden"
             title="Delivery months = CM … CM+11 by delivery date (PO raised TD / MTD on the PO date, pending, total) + GRC TD / MTD. Windows = TD / LW / MTD / YTD on the PO date + the open book.">
             <button onClick={() => setLayout('MONTHS')} className={segBtn(layout === 'MONTHS')}>Delivery months</button>
+                <button onClick={() => setLayout('MONTHS_V')} className={segBtn(layout === 'MONTHS_V')}
+                  title="The same delivery-month sheet turned: one row per group x month (BAND / DEL_MONTH), the month's columns once.">Months · vertical</button>
             <button onClick={() => setLayout('WINDOWS')} className={segBtn(layout === 'WINDOWS')}>Windows</button>
           </div>
-          {layout === 'MONTHS' && (
+          {isMonths && (
             <label className="flex items-center gap-1 text-xs text-gray-500" title="How many delivery months, the current month first.">
               months
               <select value={months} onChange={e => setMonths(Number(e.target.value))} className="text-xs border border-gray-300 dark:border-gray-600 rounded-lg px-1.5 py-1.5 bg-white dark:bg-gray-800">
@@ -879,7 +888,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
               </select>
             </label>
           )}
-          {layout === 'MONTHS' && planUi}
+          {isMonths && planUi}
           <span className="text-xs text-gray-500">
             {res ? <><span className="font-semibold">{nFmt(res.total)}</span> rows · anchored on {res.toDate}</> : ''}
           </span>
@@ -922,12 +931,12 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
               onChange={setOpenMeas} height="max-h-56" labelOf={(o) => meta?.openLabels?.[o] || o}
               note="Still pending, raised by the To date, any PO date. Overdue = delivery date before the To date." />
             </>}
-            {layout === 'MONTHS' && (
+            {isMonths && (
               <div className="lg:col-span-3 text-[11px] text-gray-600 dark:text-gray-300 rounded-lg bg-gray-50 dark:bg-gray-900 p-3 space-y-1">
                 <p><b>Delivery months.</b> Each band is a <b>delivery</b> month (EKET-EINDT): CM is the To date's month, then CM+1 … CM+11.</p>
                 <p><b>TD / MTD-PO-RAISED</b>: lines raised (PO date, EKKO-BEDAT) on the To date / from the 1st of its month, delivering in that month. <b>DEL-PEND-PO</b>: still pending (MENGE − WEMNG, as at the load). <b>TOTAL-PO-RAISED</b>: every line raised by the To date, any PO date, delivering in that month.</p>
                 <p><b>GRC</b>: receipts posted (EKBE-BUDAT) on the To date / this month, net of reversals — current month only. Lines due before the current month are in no band; the Windows layout's open book shows them as overdue.</p>
-                <p><b>Plan</b> (pick a level): <b>INT-PR-Q</b> = approved Purchase Plan (Monthly) LIVE, <b>AUTO-PR-Q</b> = Auto PR, newest DONE run — the month's gross buy, company-wide, in units, at the start of each band. <b>CM-OTB-Q</b> = INT-PR − DEL-PEND − MAX(GRC-MTD, 0); <b>CM-AUTO-OTB-Q</b> = AUTO-PR − DEL-PEND − MAX(AUTO-GRC-Q, 0); <b>CM+k-OTB-Q</b> = MIN(previous OTB, 0) + plan − DEL-PEND — only an excess carries forward. Negative = ordered past the plan. Pending and GRC inside OTB are taken at the plan key (MAJ CAT, or MAJ CAT × the level), company-wide. <b>AUTO-GRC-Q / -V</b> are 0 for now. Plan repeats on every row of its key — the TOTAL row sums the distinct keys. Gen-Art × Colour (Auto PR only) carries the whole category's budget on each key.</p>
+                <p><b>Plan</b> (pick a level): <b>INT-PR-Q</b> = approved Purchase Plan (Monthly) LIVE, <b>AUTO-PR-Q</b> = Auto PR, newest DONE run — the month's gross buy, company-wide, in units, at the start of each band. <b>CM-OTB-Q</b> = INT-PR − DEL-PEND − MAX(GRC-MTD, 0); <b>CM-AUTO-OTB-Q</b> = AUTO-PR − DEL-PEND − MAX(AUTO-GRC-Q, 0); <b>CM+k-OTB-Q</b> = MIN(previous OTB, 0) + plan − DEL-PEND — only an excess carries forward. Negative = ordered past the plan. Pending and GRC inside OTB are taken at the plan key (MAJ CAT, or MAJ CAT × the level), company-wide. <b>AUTO-GRC-Q / -V, OTB-MAP, OTB-VAL, OPT-CNT, AUTO-OTB-VAL, AUTO-OPT-CNT, DC-SHORT-QTY / -VAL, DC-SH-OPT-CNT</b> are 0 placeholders for now. <b>Months · vertical</b> shows the same numbers a row per group × delivery month. Plan repeats on every row of its key — the TOTAL row sums the distinct keys. Gen-Art × Colour (Auto PR only) carries the whole category's budget on each key.</p>
               </div>
             )}
           </div>

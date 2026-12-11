@@ -55,6 +55,8 @@ SPEC: list[tuple[str, str, str, list | str | None]] = [
     ("sfwg_mis_ceo", "delete", "Command Center: delete a saved report.", [["sfwg_mis_ceo:manage"]]),
     ("sfwg_mis_ceo", "run",    "Command Center / mobile Ask: send a question, new conversation, download the answer file.", [["sfwg_mis_ceo:view"]]),
     ("sfwg_mis_ceo", "upload", "Command Center Ask: attach an .xlsx template to a question.", [["sfwg_mis_ceo:view"]]),
+    # 11-Dec-2026: employee pay in Ask (ask_hr_pay.py). Granted to no existing role; the FULL_ACCESS role holds it.
+    ("sfwg_mis_ceo", "confidential", "Ask: employee pay (CTC, gross, basic) per employee and by department / location. Bank, ID and contact details stay hidden.", []),
 
     # ── Report builders ─────────────────────────────────────────────────────
     *_family("sfwg_mis_reports", "MIS Reports", [
