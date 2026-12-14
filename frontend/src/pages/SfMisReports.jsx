@@ -177,6 +177,12 @@ const isGndCol = (c) => c.startsWith('J_') && c.includes('__');
 /* An ALLOCATION column: Q_ALC__<measure> - the LATEST ARS run (BRONZE.ARS_ST_GEN_CLR, newest
    session) at store x gen article x NEW_COLOR_CODE, the row's own quantities summed. Units, never K/L. */
 const isAlcCol = (c) => c.startsWith('Q_') && c.includes('__');
+/* An ALLOC DISP column: Q_ADP__<measure> - VW_ALLOC_DESP (Planning > Open Stock > Alloc Disp), the
+   latest month, per store x MAJ_CAT. Shares the Q_ family (plain numbers, never K/L). */
+const isAdpCol = (c) => c.startsWith('Q_ADP__');
+const ADP_LABEL = { DISP_Q: 'DISP Q', DISP_V: 'DISP V', FIXTURE: 'FIXTURE',
+                    DISP_CONSIDERATION: 'DISP CONSIDERATION %', ACC_DENSITY: 'ACC DENSITY' };
+const adpLabel = (m) => ADP_LABEL[m] || m;
 /* A STORE FLOOR FAMILY column: Z_<window>__<kpi> - what the ST-FLR-TR day trend report
    (VW_DT_ST_FLR_TR, store x floor) shows for the floor the row sits on, repeated on every row of
    that floor. Like W_: _Q / _V averages meet the K/L divisor; area, PSF, STR and the NOW snapshot
@@ -638,6 +644,7 @@ function headLabel(c) {
   const tag = c.slice(2, i), meas = c.slice(i + 2);
   // The measure's own name and nothing else - "MTD SALE ACH QTY%" already says MTD.
   if (isAchCol(c) || isGndCol(c)) return MEAS_LABEL[meas] || meas;
+  if (isAdpCol(c)) return adpLabel(meas);
   if (isAlcCol(c)) return `ALC · ${meas}`;
   if (isFlfCol(c) && MEAS_LABEL[c.slice(2)]) return MEAS_LABEL[c.slice(2)];
   if (isFlfCol(c)) return `FLR · ${tag} · ${MEAS_LABEL[meas] || meas}`;
@@ -997,6 +1004,11 @@ function ResultGrid({ res, busy, scaled, onSort, sortCol, sortDir, conds, onCond
                       + '≤170% H, ≤200% HH, >200% G; otherwise NA. With ST_CD grouped: the generic in that store '
                       + 'vs that store’s category; without: across all stores. Blank unless grouped by '
                       + 'GEN_ART_NUMBER or ARTICLE_NUMBER (plus article / store attributes only).'
+                    : isAdpCol(c)
+                      ? `${headLabel(c)}  —  Alloc Disp (VW_ALLOC_DESP, Planning > Open Stock > Alloc Disp), `
+                      + 'the latest month, per store × MAJ_CAT. DISP Q / DISP V / FIXTURE are summed; DISP '
+                      + 'CONSIDERATION and ACC DENSITY are averaged above store × category. The same on every '
+                      + 'DATE row; blank when grouped below the category (article, colour, size …).'
                     : isAlcCol(c)
                       ? `${headLabel(c)}  —  the LATEST ARS allocation run (BRONZE.ARS_ST_GEN_CLR, newest `
                       + 'session), this row’s store × gen article × NEW_COLOR_CODE quantities summed. The same '
@@ -1603,7 +1615,7 @@ export function SfMisReportManager() {
                   vnd_measures: [], vnd_months: [],
                   yrn_measures: [], yrn_months: [],
                   fit_measures: [], fit_months: [],
-                  clr_measures: [], clr_months: [], gsd_measures: [], gsd_months: [], gsd_levels: [], asa_measures: [], asa_months: [], asa_levels: [], rxl_measures: [], ach_measures: [], gnd_measures: [], ahv_measures: [], alc_measures: [],
+                  clr_measures: [], clr_months: [], gsd_measures: [], gsd_months: [], gsd_levels: [], asa_measures: [], asa_months: [], asa_levels: [], rxl_measures: [], ach_measures: [], gnd_measures: [], ahv_measures: [], alc_measures: [], adp_measures: [],
                   filters: {},
                   col_filters: [], dim_filters: [], tag_plants: {}, family_plants: {},
                   layout: 'horizontal' },
@@ -1887,6 +1899,7 @@ export function SfMisReportManager() {
     [(def.flf_measures || []).length, 'Store Floor Family'],
     [(def.ahv_measures || []).length, 'Article H/V · C-ART'],
     [(def.alc_measures || []).length, 'Allocation (ARS)'],
+    [(def.adp_measures || []).length, 'Alloc Disp'],
   ].filter(([n]) => n).map(([n, l]) => `${l} ${n}`).join(' · ') || 'none';
   return (
     <div className="p-4 md:p-6 space-y-5">
@@ -2062,6 +2075,8 @@ export function SfMisReportManager() {
     if ((d.ahv_measures || []).length) measGroups['Article H/V'] = d.ahv_measures.map(m => `E_NOW__${m}`);
     // Allocation (latest ARS run) last, as the engine's _alc_cols.
     if ((d.alc_measures || []).length) measGroups['Allocation (ARS)'] = d.alc_measures.map(m => `Q_ALC__${m}`);
+    // Alloc Disp after it, as the engine's _adp_cols.
+    if ((d.adp_measures || []).length) measGroups['Alloc Disp'] = d.adp_measures.map(m => `Q_ADP__${m}`);
     const meas = Object.values(measGroups).flat();
     return { dims, off, offBy, meas, measGroups,
              isDim: (c) => dims.includes(c) || off.includes(c) };
@@ -2347,6 +2362,11 @@ export function SfMisReportManager() {
       body: <PickList title="Allocation KPIs (latest ARS run)" groups={cat.alcMeasures || {}} labelOf={(o) => o}
               value={d.alc_measures || []} onChange={v => setDef('alc_measures', v)}
               height="max-h-[30rem]" cols={WIDE} /> },
+    { id: 'adp', label: 'Alloc Disp', icon: Truck, count: (d.adp_measures || []).length,
+      hint: cat.adpNote || 'Alloc Disp (VW_ALLOC_DESP), the latest month per store x MAJ_CAT. Fills rows other measures produce.',
+      body: <PickList title="Alloc Disp KPIs (latest month)" groups={cat.adpMeasures || {}} labelOf={adpLabel}
+              value={d.adp_measures || []} onChange={v => setDef('adp_measures', v)}
+              height="max-h-[30rem]" cols={WIDE} /> },
     { id: 'pv', label: 'PO / GRC', icon: Truck, count: (d.pv_measures || []).length,
       hint: cat.pvNote || 'Pending PO by delivery month and GRC by window, from the PO Variant Article tables, as at the To date.',
       body: <PickList title="PO / GRC (PO Variant)" groups={{ '': cat.pvMeasures || [] }}
@@ -2511,6 +2531,7 @@ export function SfMisReportManager() {
     { key: 'gnd_measures', sec: 'gnd', title: 'GND', items: d.gnd_measures || [], labelOf: optLabel, remove: drop('gnd_measures') },
     { key: 'ahv_measures', sec: 'ahv', title: 'Article H/V · C-ART', items: d.ahv_measures || [], labelOf: ahvLabel, remove: drop('ahv_measures') },
     { key: 'alc_measures', sec: 'alc', title: 'Allocation (ARS)', items: d.alc_measures || [], labelOf: (o) => o, remove: drop('alc_measures') },
+    { key: 'adp_measures', sec: 'adp', title: 'Alloc Disp', items: d.adp_measures || [], labelOf: adpLabel, remove: drop('adp_measures') },
     { key: 'pv_measures', sec: 'pv', title: 'PO / GRC', items: d.pv_measures || [], labelOf: (o) => o, remove: drop('pv_measures') },
     { key: 'live_measures', sec: 'live', title: 'Plan Store Live', items: d.live_measures || [], labelOf: optLabel, remove: drop('live_measures') },
     { key: 'live_months', sec: 'live', title: 'Plan Store Live months', items: d.live_months || [], labelOf: liveMonthLabel, remove: drop('live_months') },

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { usePageModal } from '../../lib/pageModal';
 import { ArrowUpRight, Boxes, RotateCcw } from 'lucide-react';
 import { getCcOps } from '../../services/commandCenterApi';
 import { inr, count, qty, pct, signedPct, prettyDate } from '../../lib/commandCenterFormat';
@@ -34,6 +35,7 @@ function fmt(kind, v) {
 }
 
 function OpsCard({ c }) {
+  const { openPage } = usePageModal();
   const st = STATUS[c.status] || STATUS.info;
   if (c.loading) {
     return (
@@ -86,7 +88,14 @@ function OpsCard({ c }) {
       <div className="mt-auto flex items-center justify-between gap-2 pt-1 text-[11px] text-content-muted">
         <span className="min-w-0 truncate">{c.asOf ? (/^\d{4}-\d{2}-\d{2}$/.test(c.asOf) ? `As of ${prettyDate(c.asOf)}` : c.asOf) : c.group}</span>
         {c.to && (
-          <Link to={c.to} className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-brand hover:underline">
+          <Link to={c.to} className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-brand hover:underline"
+                onClick={(e) => {
+                  // Open the page in a pop-up over Command Center (owner, 14-Dec); Ctrl/middle-click
+                  // still opens it the usual way.
+                  if (!openPage || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+                  e.preventDefault();
+                  openPage(c.to, c.title);
+                }}>
             Open <ArrowUpRight size={12} aria-hidden="true" />
           </Link>
         )}

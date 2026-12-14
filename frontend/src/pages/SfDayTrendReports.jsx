@@ -15,6 +15,7 @@ import { dayTrendMeasConds } from '../lib/dayTrendConds';
 import { pageCan, pageDenyTitle } from '../services/permGate';
 import { PickList, V2rPlantPicker } from './SfMisReports';
 import SfMisDayTrend, { FilterPanel } from './SfMisDayTrend';
+import SfDayRxlSummary, { RXL_SLUG, RXL_TITLE } from './SfDayRxlSummary';
 import { currentUsername, isMine } from '../services/api';
 
 /* Snowflake MIS — DAY WISE TREND REPORTS. The Inventory Reports card list and builder
@@ -202,6 +203,7 @@ export function SfDayTrendReportManager() {
   if (!editing) {
     const q = query.trim().toLowerCase();
     const shown = q ? reports.filter(r => `${r.name} ${r.slug} ${r.description || ''}`.toLowerCase().includes(q)) : reports;
+    const rxlHit = !q || `${RXL_TITLE} ${RXL_SLUG} rxl td mtd sales summary`.toLowerCase().includes(q);
     return (
       <div className="p-4 md:p-6 space-y-5">
         <ReportListHeader icon={CalendarRange} title="Day Wise Trend Reports"
@@ -212,9 +214,31 @@ export function SfDayTrendReportManager() {
           query={query} onQuery={setQuery} count={reports.length} />
 
         {!reports.length && <ReportListEmpty>No day wise trend reports yet. <b>New report</b> starts one.</ReportListEmpty>}
-        {reports.length > 0 && !shown.length && <ReportListEmpty>No report matches “{query}”.</ReportListEmpty>}
+        {reports.length > 0 && !shown.length && !rxlHit && <ReportListEmpty>No report matches “{query}”.</ReportListEmpty>}
 
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {/* Built-in (14-Dec-2026): the user's workbook DAY-WISE-RXL-TD-MTD-SALES-SUMMARY, in its own
+              layout - one row per store per day, TD + MTD (ml-engine sf_day_rxl.py). Not a saved
+              definition, so it has no edit / delete; it always shows unless the search hides it. */}
+          {rxlHit && (
+            <ReportCard report={{ name: RXL_TITLE, slug: RXL_SLUG, isShared: true, createdBy: 'built-in',
+                                  description: 'Store x day, TD + MTD: LYSP, INC BGT, sale, GM, PSF, STR, fill rate, growth and achievement % - the DAY-WISE-RXL-TD-MTD-SALES-SUMMARY workbook.' }}
+              href={`/sf-mis-day-trend-reports/${RXL_SLUG}`} icon={CalendarRange}
+              chips={{ title: 'Rows', items: ['ST_CD', 'DATE'] }}
+              facts={[['Window', 'report date\'s month (TD + MTD)'], ['Stock tags', '0001, 0006'],
+                      ['Values', 'lakhs'], ['Layout', 'the Excel workbook']]}
+              mine={false} canManage={false} denyTitle="Built-in report - it cannot be duplicated"
+              onOpen={() => nav(`/sf-mis-day-trend-reports/${RXL_SLUG}`)}
+              extraActions={(
+                <button type="button" onClick={() => nav(`/sf-mis-day-trend-reports/${RXL_SLUG}?edit=1`)}
+                  disabled={!pageCan('edit')} title={pageCan('edit') ? 'Edit - columns and fixed filters' : pageDenyTitle('edit')}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800 disabled:opacity-40">
+                  <Pencil size={11} />
+                </button>
+              )}
+              view="V2RETAIL.SILVER.VW_DT_DAY_WISE_RXL_SUMMARY"
+              viewTitle="Published as V2RETAIL.SILVER.VW_DT_DAY_WISE_RXL_SUMMARY - the month of the latest loaded sale day. Click to copy" />
+          )}
           {shown.map(r => {
             const def = r.definition || {};
             const nf = Object.keys(def.filters || {}).length;
@@ -465,6 +489,11 @@ export function SfDayTrendReportManager() {
 /* A saved report, opened: the Day Wise Trend page locked to its definition. */
 export function SfDayTrendReportView() {
   const { slug } = useParams();
+  if (slug === RXL_SLUG) return <SfDayRxlSummary />;
+  return <SavedDayTrendReportView slug={slug} />;
+}
+
+function SavedDayTrendReportView({ slug }) {
   const me = currentUser();
   const [rep, setRep] = useState(undefined);
   useEffect(() => {

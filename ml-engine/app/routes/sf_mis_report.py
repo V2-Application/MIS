@@ -2138,7 +2138,92 @@ def _alc_block(defn, dims):
     return sql, [], once_by
 
 
-RXL_TBL = "V2RETAIL.AKS_GOLD.VW_STORE_DAY_RXL_SALE"
+# ── ALLOC DISP: the display norm per store x category (asked 14-Dec-2026 for ST-MJ) ─────────────
+#
+# V2RETAIL.AKS_GOLD.VW_ALLOC_DESP (live over AKS_OPS.ALLOC_DESP, Planning > Open Stock > Alloc
+# Disp uploads): one row per ST_CD x MAJ_CAT x MONTH_YEAR. Measured 14-Dec-2026: one month
+# (DEC-2026), 233,382 rows, 516 stores x 453 categories, no duplicate keys. Always the LATEST
+# MONTH_YEAR in the view - a norm as it stands now, like the ARS run, so a by-DATE report repeats it
+# on every day.
+#
+# ENRICH ONLY, as Allocation: LEFT JOINed onto the rows the other measures produce. Resolves the
+# store (ST_CD, its master attributes, ST_TYP, plant) and the category with its master SEG / DIV /
+# SUB_DIV / SSN. Grouping finer (article, colour, size, vendor ...) blanks the columns; a FILTER on
+# such a column (ST-MJ's ART_TYPE list) is skipped inside the block - see _adp_block.
+# DISP Q / DISP V / FIXTURE add up; DISP CONSIDERATION (a %) and ACC DENSITY are norms, so above
+# store x category they read the simple AVERAGE of the store x category rows under the row.
+ADP_VIEW = "V2RETAIL.AKS_GOLD.VW_ALLOC_DESP"
+ADP_PERIOD = "ADP"
+ADP_SUM = ["DISP_Q", "DISP_V", "FIXTURE"]
+ADP_AVG = ["DISP_CONSIDERATION", "ACC_DENSITY"]
+ADP_MEASURES = ADP_SUM + ADP_AVG
+ADP_MEASURE_GROUPS = {"Display (summed)": ADP_SUM,
+                      "Norms (average above store x category)": ADP_AVG}
+ADP_DIMS = ({"ST_CD", "MAJ_CAT", "DT"} | set(base.STORE_ATTRS) | {base.PLANT_COL}
+            | set(LIVE_HIER_DIMS))
+ADP_NOTE = ("Alloc Disp is VW_ALLOC_DESP (Planning > Open Stock > Alloc Disp), the latest month, per "
+            "store x MAJ_CAT - the same on every DATE row. DISP Q, DISP V and FIXTURE add up; DISP "
+            "CONSIDERATION and ACC DENSITY are averaged above store x category. It fills the rows "
+            "other measures produce: pick at least one other measure. Store, category and its "
+            "SEG / DIV / SUB_DIV / SSN only - grouping on an article, colour, size, vendor ... blanks "
+            "these columns; a filter on one (ART_TYPE ...) narrows the rows but not the norm.")
+
+
+def _adp_cols(defn):
+    return [f"Q_{ADP_PERIOD}__{m}" for m in (defn.get("adp_measures") or [])]
+
+
+def _adp_block(defn, dims):
+    """(sql | None, null_sel): the latest Alloc Disp month grouped to the dims (never DT), or NULL
+    columns when the report groups / filters on something it cannot resolve."""
+    cols = _adp_cols(defn)
+    if not cols:
+        return None, []
+    dconds = defn.get("dim_filters") or []
+    if set(dims) - ADP_DIMS:
+        return None, [f'CAST(NULL AS FLOAT) AS "{c}"' for c in cols]
+    # A filter on a column the view cannot resolve (ST-MJ's ART_TYPE list ...) is not re-applied
+    # inside the block: it only fills rows the other measures produced, already narrowed by it.
+    used = (set(dims) | set(defn["filters"]) | {f["col"] for f in dconds}) & ADP_DIMS
+
+    def e(c):
+        if c in ("ST_CD", "MAJ_CAT") or c in LIVE_HIER_DIMS:
+            return f"f.{c}"
+        if c == base.PLANT_COL:
+            return base.PLANT_FILT_EXPR
+        return f"sm.{c}"
+
+    w = []
+    for k, vals in defn["filters"].items():
+        if k == "DT" or k not in ADP_DIMS:
+            continue
+        if not vals:
+            w.append("FALSE")
+        else:
+            lits = ", ".join(base._q(str(v).strip().upper()) for v in vals)
+            w.append(f"UPPER(TRIM(TO_VARCHAR({e(k)}))) IN ({lits})")
+    w += _dim_where([f for f in dconds if f["col"] != "DT" and f["col"] in ADP_DIMS], e,
+                    ADP_DIMS - {"DT"})
+    meas = defn.get("adp_measures") or []
+    hier = ", ".join(f"cm.{c}" for c in LIVE_HIER_DIMS)
+    src = (f"(SELECT UPPER(TRIM(a.ST_CD)) AS ST_CD, COALESCE(cm.MAJ_CAT, a.MAJ_CAT) AS MAJ_CAT, "
+           f"{hier}, " + ", ".join(f'CAST(a."{m}" AS FLOAT) AS "{m}"' for m in meas)
+           + f" FROM {ADP_VIEW} a LEFT JOIN {_gnd_cat_map(False)} cm "
+           f"ON cm.K = UPPER(TRIM(a.MAJ_CAT)) "
+           f"WHERE a.MONTH_YEAR = (SELECT MONTH_YEAR FROM {ADP_VIEW} "
+           f"ORDER BY TRY_TO_DATE(MONTH_YEAR, 'MON-YYYY') DESC NULLS LAST LIMIT 1))")
+    sel_d = ", ".join(f"{e(c)} AS {c}" for c in dims)
+    grp_d = ", ".join(e(c) for c in dims)
+    agg = lambda m: "AVG" if m in ADP_AVG else "SUM"
+    sql = (f"SELECT {sel_d + ', ' if dims else ''}"
+           + ", ".join(f'ROUND({agg(m)}(f."{m}"),4) AS "Q_{ADP_PERIOD}__{m}"' for m in meas)
+           + f" FROM {src} f{_plan_joins(used)}"
+           + ((" WHERE " + " AND ".join(w)) if w else "")
+           + (f" GROUP BY {grp_d}" if dims else ""))
+    return sql, []
+
+
+RXL_TBL ="V2RETAIL.AKS_GOLD.VW_STORE_DAY_RXL_SALE"
 RXL_WIN_MEASURES = ["RXL_SALE_V", "RXL_PSF"]
 RXL_CM_MEASURES = ["RXL_FM_V", "RXL_REM_V"]
 RXL_MEASURES = RXL_WIN_MEASURES + RXL_CM_MEASURES
@@ -2515,6 +2600,8 @@ def _clean_def(d):
     ahv = [m for m in AHV_MEASURES if m in want_e]
     want_q = {str(x).strip().upper() for x in (d.get("alc_measures") or [])}
     alc = [m for m in ALC_MEASURES if m in want_q]
+    want_dp = {str(x).strip().upper() for x in (d.get("adp_measures") or [])}
+    adp = [m for m in ADP_MEASURES if m in want_dp]
     if rxl_win and not wins:
         raise HTTPException(400, "RXL Sale V and RXL PSF need at least one window - each is summed "
                                  "over one window's days. Full Month and Remaining Month need none.")
@@ -2613,7 +2700,7 @@ def _clean_def(d):
         raise HTTPException(400, "Windows and Measures go together - a sale column is one measure "
                                  "of one window. Pick at least one of each, or clear both for a "
                                  "stock-only report.")
-    if not wins and not meas and not tags and not ref and not plan and not mmeas and not po and not pvm             and not live and not dvs and not dtw and not asg and not aus and not vnd and not yrn and not fit and not clr and not gsd and not asa and not rxl and not ach and not gnd and not flf and not ahv and not alc:
+    if not wins and not meas and not tags and not ref and not plan and not mmeas and not po and not pvm             and not live and not dvs and not dtw and not asg and not aus and not vnd and not yrn and not fit and not clr and not gsd and not asa and not rxl and not ach and not gnd and not flf and not ahv and not alc and not adp:
         raise HTTPException(400, "This report would have no measures at all. Pick some windows and "
                                  "measures, some stock tags, some Day Ref measures, some Sale "
                                  "Plan measures, some GRC measures, a Month Plan month and "
@@ -2763,6 +2850,7 @@ def _clean_def(d):
             "flf_measures": flf,
             "ahv_measures": ahv,
             "alc_measures": alc,
+            "adp_measures": adp,
             "v2r_rdc_split": bool(d.get("v2r_rdc_split")),
             # Only tags the report also picks - a split of a column the report does not show
             # would be an orphan.
@@ -2847,6 +2935,8 @@ def _cols_for(defn):
     cols += _ahv_cols(defn)
     # Allocation (latest ARS run) last of all, same rule.
     cols += _alc_cols(defn)
+    # Alloc Disp after it, same rule.
+    cols += _adp_cols(defn)
     # Budget Grid sale + display (colour) after it, same rule.
     for k in GSD_KEYS:
         cols += _mv_cols(defn, k)
@@ -3822,7 +3912,7 @@ def _lift_plan(defn, anchor_sql):
     gb = list(defn["group_by"])
     if "ST_CD" not in gb or "ARTICLE_NUMBER" not in gb:
         return []
-    if _flf_cols(defn) or _gnd_cols(defn) or _alc_cols(defn) or _ahv_cols(defn):
+    if _flf_cols(defn) or _gnd_cols(defn) or _alc_cols(defn) or _adp_cols(defn) or _ahv_cols(defn):
         return []
     lift = [c for c in gb if c not in FACT_DIMS and c not in base.PROD_KEY_MAP
             and _dim_expr(c).startswith(("sm.", "pv."))]
@@ -4951,6 +5041,12 @@ def _build_sql_core(defn, from_date, to_date, anchor_sql=None, saved_conds=None)
         raise HTTPException(400, "The Allocation columns fill the rows other measures produce - pick "
                                  "at least one other measure (a sale window, a stock tag ...) beside them.")
     alc_sel = [f'alc."{c}" AS "{c}"' for c in _alc_cols(defn)] if alc_blk else []
+    # ALLOC DISP - enrich only, like Allocation (see ADP_MEASURES): latest month, store x category.
+    adp_blk, adp_null = _adp_block(defn, dims)
+    if not parts and _adp_cols(defn):
+        raise HTTPException(400, "The Alloc Disp columns fill the rows other measures produce - pick "
+                                 "at least one other measure (a sale window, a stock tag ...) beside them.")
+    adp_sel = [f'adp."{c}" AS "{c}"' for c in _adp_cols(defn)] if adp_blk else []
     if not parts:
         raise HTTPException(400, "Every column in this report is a plan column the plan cannot "
                                  "resolve at this grouping, so there is nothing to read. "
@@ -4982,12 +5078,13 @@ def _build_sql_core(defn, from_date, to_date, anchor_sql=None, saved_conds=None)
         sel = ", ".join([f'{a}."{c}"' for a, _s, cs in parts for c in cs]
                         + plan_null + mplan_null + po_null + live_null + dvs_null + dtw_null
                         + pv_null + asg_null + aus_null + vnd_null + yrn_null + fit_null + clr_null + gsd_null + rxl_null + ach_null + [f'gd."V_{PV_PERIOD}__{m}"' for m in gd_meas]
-                        + gnd_sel + gnd_null + flf_null + ahv_null + alc_sel + alc_null)
+                        + gnd_sel + gnd_null + flf_null + ahv_null + alc_sel + alc_null + adp_sel + adp_null)
         frm = ", ".join([f"({s}) {a}" for a, s, _cs in parts]
                         + ([f"({gd_block}) gd"] if gd_block else [])
                         + ([f"({gnd_g}) jg"] if gnd_g else [])
                         + ([f"({gnd_f}) jf"] if gnd_f else [])
-                        + ([f"({alc_blk}) alc"] if alc_blk else []))
+                        + ([f"({alc_blk}) alc"] if alc_blk else [])
+                        + ([f"({adp_blk}) adp"] if adp_blk else []))
         return _finish(f"{with_sql}SELECT {sel} FROM {frm}", keys, cols, defn, saved_conds, d1)
 
     # FULL OUTER, not LEFT: only ~30% of keys carry both sale and stock, so either side alone would
@@ -5086,6 +5183,14 @@ def _build_sql_core(defn, from_date, to_date, anchor_sql=None, saved_conds=None)
             order = ", ".join(f"{_coal(prior, c)} NULLS LAST" for c in alc_once)
             first = f"ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {order}) = 1"
             alc_sel = [f'CASE WHEN {first} THEN alc."{c}" END AS "{c}"' for c in _alc_cols(defn)]
+    # ALLOC DISP, LEFT JOINed the same way: text keys UPPER / TRIM, never DT (one month).
+    if adp_blk:
+        if dims:
+            on = " AND ".join(f"EQUAL_NULL(UPPER(TRIM(TO_VARCHAR({_coal(prior, c)}))), "
+                              f"UPPER(TRIM(TO_VARCHAR(adp.{c}))))" for c in dims)
+            frm += f" LEFT JOIN ({adp_blk}) adp ON {on}"
+        else:
+            frm += f" CROSS JOIN ({adp_blk}) adp"
     # ARTICLE H/V on (generic[, store][, day]) - hv_sql is one row per key, so it only adds columns.
     # A variant row finds its generic through the product master.
     if ahv_on:
@@ -5165,7 +5270,7 @@ def _build_sql_core(defn, from_date, to_date, anchor_sql=None, saved_conds=None)
                     + dtw_sel + dtw_null + pv_null + asg_null + aus_null + vnd_null + yrn_null + fit_null + clr_null + gsd_null
                     + rxl_null + ach_null
                     + [f'gd."V_{PV_PERIOD}__{m}"' for m in gd_meas]
-                    + gnd_sel + gnd_null + flf_sel + flf_null + ahv_sel + alc_sel + alc_null)
+                    + gnd_sel + gnd_null + flf_sel + flf_null + ahv_sel + alc_sel + alc_null + adp_sel + adp_null)
     return _finish(f"{with_sql}SELECT {sel} FROM {frm}", keys, cols, defn, saved_conds, d1)
 
 
@@ -5302,6 +5407,9 @@ def _mis_catalogue_body():
         # ALLOCATION - the latest ARS run, store x gen article x colour, enrich-only.
         "alcMeasures": ALC_MEASURE_GROUPS,
         "alcNote": ALC_NOTE,
+        # ALLOC DISP - VW_ALLOC_DESP, latest month, store x category, enrich-only.
+        "adpMeasures": ADP_MEASURE_GROUPS,
+        "adpNote": ADP_NOTE,
     }
 
 
@@ -5789,6 +5897,7 @@ def _resolve(cur, req):
                             "flf_measures": defn.get("flf_measures") or [],
                             "ahv_measures": defn.get("ahv_measures") or [],
                             "alc_measures": defn.get("alc_measures") or [],
+                            "adp_measures": defn.get("adp_measures") or [],
                             "filters": req.filters})["filters"]
         # A saved filter and a run filter on the same column INTERSECT rather than replace: the
         # report's own scope is part of what it means, and a viewer must not be able to widen it.
@@ -6314,16 +6423,19 @@ GEN_COL = "GEN_ART_NUMBER"
 GEN_MAX = 50000
 _GEN_HDR = ("GEN_ART_NUMBER", "GEN_ART_NO", "GEN_ART", "GENERIC_ARTICLE", "GENERIC", "GEN_ARTICLE",
             "GEN ART NUMBER", "GEN ART", "GENERIC ARTICLE")
-# An optional colour column next to it switches the filter to GEN_ART_NUMBER + colour pairs.
+# 14-Dec-2026 (user): every row needs ST_CD + GEN_ART_NUMBER; CLR is optional per row (blank = every
+# colour of that store x generic article). Pasted text follows the same column order.
+_ST_HDR = ("ST_CD", "STORE", "STORE_CODE", "STORE_CD", "ST", "SITE", "SITE_CODE", "ST_CODE", "STORE CODE")
 _CLR_HDR = ("CLR", "COLOR", "COLOUR", "NEW_COLOR_CODE", "COLOR_CODE", "COLOUR_CODE", "CLR_CODE",
             "NEW_CLR", "NEW_COLOR")
 _VIEW_CLR_COLS = ("NEW_COLOR_CODE", "CLR", "COLOR", "COLOR_CODE")
+ST_COL = "ST_CD"
 
 
 class GenExportReq(BaseModel):
     slug: str
     user: Optional[str] = None
-    gen_arts: Optional[List[str]] = None
+    paste: Optional[str] = None
     file_b64: Optional[str] = None
     file_name: Optional[str] = None
 
@@ -6335,44 +6447,64 @@ def _gen_norm(v):
     return s if re.fullmatch(r"\d{1,18}", s) else None
 
 
+def _st_norm(v):
+    s = str(v if v is not None else "").strip().upper()
+    if re.fullmatch(r"\d+\.0+", s):
+        s = s.split(".")[0]
+    return s if re.fullmatch(r"[A-Z0-9_\-]{1,20}", s) else None
+
+
 def _clr_norm(v):
     s = str(v if v is not None else "").strip().upper()
     return s if s and len(s) <= 60 else None
 
 
-def _gen_from_rows(rows):
-    """Pick the generic-article column (and, if present, a colour column) from a 2-D list.
-
-    Returns (gens, pairs): `gens` the numeric generic articles; `pairs` the (gen, colour) tuples
-    when the file has a CLR / COLOR column, else []. A colour column is only recognised by header."""
-    rows = [r for r in rows if r and any(c not in (None, "") for c in r)]
-    if not rows:
-        return [], []
-    col, start, ccol = 0, 0, None
-    hdr = [str(c or "").strip().upper() for c in rows[0]]
+def _hdr_idx(hdr, names):
     for i, h in enumerate(hdr):
-        if h in _GEN_HDR or h.replace(" ", "_") in _GEN_HDR:
-            col, start = i, 1
-            break
+        if h in names or h.replace(" ", "_") in names:
+            return i
+    return None
+
+
+def _gen_from_rows(rows, what="file"):
+    """(ST_CD, GEN_ART_NUMBER, CLR or None) keys from a 2-D list.
+
+    Columns by header (ST_CD / GEN_ART_NUMBER / CLR); without a recognised header the order is
+    ST_CD, GEN_ART_NUMBER, CLR. ST_CD and GEN_ART_NUMBER are mandatory on every row - a row
+    missing either is an error (row numbers given), CLR blank means every colour."""
+    rows = [list(r) for r in rows if r and any(str(c if c is not None else "").strip() for c in r)]
+    if not rows:
+        return []
+    hdr = [str(c or "").strip().upper() for c in rows[0]]
+    gcol = _hdr_idx(hdr, _GEN_HDR)
+    scol = _hdr_idx(hdr, _ST_HDR)
+    if gcol is not None or scol is not None:
+        if gcol is None or scol is None:
+            raise HTTPException(400, f"The {what} needs both an ST_CD and a GEN_ART_NUMBER column "
+                                     "(CLR is optional)")
+        ccol, start = _hdr_idx(hdr, _CLR_HDR), 1
     else:
-        if _gen_norm(rows[0][0] if rows[0] else None) is None:
-            start = 1          # a header we do not recognise - still skip it
-    if start:
-        for i, h in enumerate(hdr):
-            if i != col and h.replace(" ", "_") in _CLR_HDR:
-                ccol = i
-                break
-    gens, pairs = [], []
-    for r in rows[start:]:
-        if len(r) <= col:
+        scol, gcol, ccol = 0, 1, 2
+        start = 1 if (_gen_norm(rows[0][1] if len(rows[0]) > 1 else None) is None) else 0
+    keys, bad = [], []
+    for n, r in enumerate(rows[start:], start=start + 1):
+        st = _st_norm(r[scol] if len(r) > scol else None)
+        g = _gen_norm(r[gcol] if len(r) > gcol else None)
+        if not st or not g:
+            bad.append(n)
             continue
-        g = _gen_norm(r[col])
-        gens.append(g)
-        if ccol is not None and g:
-            c = _clr_norm(r[ccol] if len(r) > ccol else None)
-            if c:
-                pairs.append((g, c))
-    return gens, pairs
+        c = _clr_norm(r[ccol]) if ccol is not None and len(r) > ccol else None
+        keys.append((st, g, c))
+    if bad:
+        shown = ", ".join(str(x) for x in bad[:10]) + (" ..." if len(bad) > 10 else "")
+        raise HTTPException(400, f"{len(bad)} row(s) of the {what} have no valid ST_CD or "
+                                 f"GEN_ART_NUMBER (both are mandatory) - row {shown}")
+    return keys
+
+
+def _gen_from_paste(text):
+    rows = [re.split(r"\t|,|;|\s+", ln.strip()) for ln in str(text or "").splitlines() if ln.strip()]
+    return _gen_from_rows(rows, "pasted text")
 
 
 def _gen_from_file(b64, name):
@@ -6566,20 +6698,21 @@ def mis_gen_export_prepare(req: GenPrepReq):
 
 @router.post("/gen-export")
 def mis_gen_export(req: GenExportReq):
-    vals = [_gen_norm(v) for v in (req.gen_arts or [])]
-    pairs = []
+    keys = []
     if req.file_b64:
-        fg, pairs = _gen_from_file(req.file_b64, req.file_name)
-        vals += fg
-    gens = list(dict.fromkeys(v for v in vals if v))
-    pairs = list(dict.fromkeys(pairs))
-    # Pasted numbers have no colour - with a colour file they still come in as "every colour".
-    pasted_only = [g for g in dict.fromkeys(_gen_norm(v) for v in (req.gen_arts or [])) if g]
-    if not gens:
-        raise HTTPException(400, "No generic article numbers found - put them in a column headed "
-                                 "GEN_ART_NUMBER (or the first column), one per row")
-    if len(gens) > GEN_MAX:
-        raise HTTPException(400, f"{len(gens)} generic articles - the limit is {GEN_MAX}")
+        keys += _gen_from_file(req.file_b64, req.file_name)
+    if (req.paste or "").strip():
+        keys += _gen_from_paste(req.paste)
+    keys = list(dict.fromkeys(keys))
+    if not keys:
+        raise HTTPException(400, "Nothing to export - upload a file (or paste rows) with ST_CD and "
+                                 "GEN_ART_NUMBER, CLR optional")
+    if len(keys) > GEN_MAX:
+        raise HTTPException(400, f"{len(keys)} rows - the limit is {GEN_MAX}")
+    gens = list(dict.fromkeys(g for _, g, _ in keys))
+    stores = list(dict.fromkeys(st for st, _, _ in keys))
+    sg = [[st, int(g)] for st, g, c in keys if not c]          # every colour
+    sgc = [[st, int(g), c] for st, g, c in keys if c]          # that colour only
 
     me = _who(req.user)
     conn = base._conn()
@@ -6599,44 +6732,44 @@ def mis_gen_export(req: GenExportReq):
         vcols = [c[0] for c in cur.description]
         if GEN_COL not in vcols:
             raise HTTPException(400, f"{view} has no {GEN_COL} column - group the report by it first")
+        if ST_COL not in vcols:
+            raise HTTPException(400, f"{view} has no {ST_COL} column - pick a store-level report")
         vclr = next((c for c in _VIEW_CLR_COLS if c in vcols), None)
-        if pairs and not vclr:
-            raise HTTPException(400, f"The file has a colour column but {view} has no colour column "
+        if sgc and not vclr:
+            raise HTTPException(400, f"Rows have a CLR but {view} has no colour column "
                                      f"({' / '.join(_VIEW_CLR_COLS)}) - pick a GEN + colour report, "
-                                     "or remove the colour column to export every colour")
+                                     "or leave CLR blank to export every colour")
         try:
             cur.execute(f"ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = {MIS_EXPORT_TIMEOUT_S}")
         except Exception as e:
             logger.warning("[mis-gen-export] could not set statement timeout: %s", e)
-        # Both lists reach SQL as JSON strings only; digits / colour codes are never interpolated.
-        # The GEN list is also applied as a plain IN so Snowflake can prune before the pair match.
-        arr = json.dumps([int(g) for g in gens])
-        gen_in = (f"v.{GEN_COL} IN (SELECT f.VALUE::NUMBER(38,0) "
-                  f"FROM TABLE(FLATTEN(INPUT => PARSE_JSON({base._q(arr)}))) f)")
-        if pairs:
-            parr = json.dumps([[int(g), c] for g, c in pairs])
+        # Every list reaches SQL as a JSON string only; store / article / colour codes are never
+        # interpolated. The plain GEN and store INs let Snowflake prune before the key match.
+        def _flat(lst):
+            return f"TABLE(FLATTEN(INPUT => PARSE_JSON({base._q(json.dumps(lst))}))) f"
+        st_v = f"UPPER(TRIM(v.{ST_COL}))"
+        where = (f"v.{GEN_COL} IN (SELECT f.VALUE::NUMBER(38,0) FROM {_flat([int(g) for g in gens])}) "
+                 f"AND {st_v} IN (SELECT f.VALUE::STRING FROM {_flat(stores)})")
+        ors = []
+        if sg:
+            ors.append(f"({st_v}, v.{GEN_COL}) IN (SELECT f.VALUE[0]::STRING, "
+                       f"f.VALUE[1]::NUMBER(38,0) FROM {_flat(sg)})")
+        if sgc:
             # Exports write a NULL colour as "NA" (_stream_csv), so a file built from one says NA
             # where Snowflake has NULL - match the two as the same colour.
-            pair_in = (f"(v.{GEN_COL}, UPPER(TRIM(COALESCE(v.{vclr}, 'NA')))) IN ("
-                       f"SELECT f.VALUE[0]::NUMBER(38,0), f.VALUE[1]::STRING "
-                       f"FROM TABLE(FLATTEN(INPUT => PARSE_JSON({base._q(parr)}))) f)")
-            where = f"{gen_in} AND ({pair_in}"
-            if pasted_only:
-                pin = json.dumps([int(g) for g in pasted_only])
-                where += (f" OR v.{GEN_COL} IN (SELECT f.VALUE::NUMBER(38,0) "
-                          f"FROM TABLE(FLATTEN(INPUT => PARSE_JSON({base._q(pin)}))) f)")
-            where += ")"
-        else:
-            where = gen_in
+            ors.append(f"({st_v}, v.{GEN_COL}, UPPER(TRIM(COALESCE(v.{vclr}, 'NA')))) IN ("
+                       f"SELECT f.VALUE[0]::STRING, f.VALUE[1]::NUMBER(38,0), f.VALUE[2]::STRING "
+                       f"FROM {_flat(sgc)})")
+        where += " AND (" + " OR ".join(ors) + ")"
         src = _gen_snapshot(cur, view, row[1]) or view
         try:
             cur.execute(f"ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = {MIS_EXPORT_TIMEOUT_S}")
         except Exception:  # noqa: BLE001 - best effort, as above
             pass
-        tag = f"GEN_CLR_{len(pairs)}" if pairs else f"GEN_{len(gens)}"
+        tag = f"ST_GEN_{len(keys)}"
         fname = f"{_slugify(row[1])}_{tag}_{date.today().isoformat()}.csv"
-        logger.info("[mis-gen-export] %s (from %s): %d generic articles, %d gen+colour pairs",
-                    view, src, len(gens), len(pairs))
+        logger.info("[mis-gen-export] %s (from %s): %d store x gen rows (%d with a colour)",
+                    view, src, len(keys), len(sgc))
         if GEN_UNLOAD:
             try:
                 return _gen_unload_csv(conn, cur, src, where, fname)

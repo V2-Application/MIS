@@ -2,9 +2,9 @@
    MIS report's published SILVER view (VW_MIS_<slug>). The view is what the scheduled dumps read -
    anchored on the previous month-end - so this export matches them.
 
-   Only reports grouped by GEN_ART_NUMBER are offered. The file is sent whole (base64) and parsed
-   server-side (xlsx / csv / txt): the column headed GEN_ART_NUMBER is used, otherwise the first
-   column. Pasted numbers are added to it. */
+   Only ST-MJ-GEN-CLR is offered (14-Dec-2026). Every row needs ST_CD + GEN_ART_NUMBER; CLR is
+   optional (blank = every colour). The file is sent whole (base64) and parsed server-side
+   (xlsx / csv / txt); pasted rows use the same column order. */
 import React, { useEffect, useState } from 'react';
 import { Loader2, Upload, X, Download, Database, FileUp } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -26,9 +26,11 @@ const readB64 = (file) => new Promise((res, rej) => {
 
 const blobText = async (b) => { try { return await b.text(); } catch { return ''; } };
 
-// Upload template: GEN_ART_NUMBER + CLR. Leave CLR blank (or drop the column) for every colour.
+const GEN_EXPORT_SLUG = 'st-mj-gen-clr';
+
+// Upload template: ST_CD + GEN_ART_NUMBER mandatory, CLR optional (blank = every colour).
 const downloadTemplate = () => {
-  const csv = 'GEN_ART_NUMBER,CLR\r\n1241093127,A_MIX\r\n1210054449,JET_BLK\r\n';
+  const csv = 'ST_CD,GEN_ART_NUMBER,CLR\r\nHB05,1241093127,A_MIX\r\nHB05,1210054449,\r\n';
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
   const a = document.createElement('a');
   a.href = url; a.download = 'GEN_ART_CLR_TEMPLATE.csv';
@@ -43,15 +45,15 @@ export default function MisGenExport() {
   const [file, setFile] = useState(null);
   const [paste, setPaste] = useState('');
   const [busy, setBusy] = useState(false);
-  const pasted = paste.split(/[^0-9]+/).filter(Boolean);
+  const pasted = paste.split(/\r?\n/).filter(l => l.trim());
   const report = (reports || []).find(r => r.slug === slug);
 
   useEffect(() => {
     listSfMisReports(me)
       .then(({ data }) => {
-        const gen = (data?.reports || []).filter(r => (r.definition?.group_by || []).includes('GEN_ART_NUMBER'));
+        const gen = (data?.reports || []).filter(r => r.slug === GEN_EXPORT_SLUG);
         setReports(gen);
-        setSlug((gen.find(r => r.slug === 'st-mj-gen-clr') || gen[0])?.slug || '');
+        setSlug(gen[0]?.slug || '');
       })
       .catch(e => { setReports([]); toast.error(e?.message || 'Could not load reports'); });
   }, [me]);
@@ -77,11 +79,11 @@ export default function MisGenExport() {
 
   const run = async () => {
     if (!report) { toast.error('Pick a report'); return; }
-    if (!file && !pasted.length) { toast.error('Upload a file or paste generic article numbers'); return; }
+    if (!file && !pasted.length) { toast.error('Upload a file or paste rows: ST_CD, GEN_ART_NUMBER, CLR (optional)'); return; }
     setBusy(true);
     const t = toast.loading(`Exporting from ${report.view}…`);
     try {
-      const body = { slug: report.slug, user: me, gen_arts: pasted };
+      const body = { slug: report.slug, user: me, paste: pasted.length ? paste : undefined };
       if (file) { body.file_b64 = await readB64(file); body.file_name = file.name; }
       const resp = await exportSfMisGenArts(body);
       const cd = resp.headers?.['content-disposition'] || '';
@@ -111,7 +113,7 @@ export default function MisGenExport() {
         <div>
           <h1 className="text-2xl font-semibold text-gray-800 dark:text-gray-100">Gen Art Export</h1>
           <p className="text-sm text-gray-500">
-            Upload generic articles and export only those rows from a MIS report's published view.
+            Upload store + generic articles and export only those rows from ST-MJ-GEN-CLR's published view.
           </p>
         </div>
       </div>
@@ -122,7 +124,7 @@ export default function MisGenExport() {
           {reports === null ? (
             <div className="mt-1 flex items-center gap-2 text-sm text-gray-500"><Loader2 size={14} className="animate-spin" /> Loading…</div>
           ) : reports.length === 0 ? (
-            <div className="mt-1 text-sm text-gray-500">No reports grouped by GEN_ART_NUMBER.</div>
+            <div className="mt-1 text-sm text-gray-500">ST-MJ-GEN-CLR is not available to you.</div>
           ) : (
             <select value={slug} onChange={e => setSlug(e.target.value)}
               className="mt-1 w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm dark:border-gray-700 dark:bg-gray-950">
@@ -151,7 +153,7 @@ export default function MisGenExport() {
         <label title={pageCan('upload') ? undefined : pageDenyTitle('upload')}
           className={`${pageCan('upload') ? '' : 'pointer-events-none opacity-50 '}flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-gray-300 px-3 py-5 text-sm text-gray-600 hover:border-sky-400 dark:border-gray-700 dark:text-gray-300`}>
           <Upload size={16} className="shrink-0 text-sky-600" />
-          <span className="truncate">{file ? file.name : 'Choose .xlsx / .csv / .txt — columns GEN_ART_NUMBER + CLR (CLR optional)'}</span>
+          <span className="truncate">{file ? file.name : 'Choose .xlsx / .csv / .txt — columns ST_CD + GEN_ART_NUMBER (mandatory), CLR (optional)'}</span>
           <input type="file" accept=".xlsx,.xlsm,.csv,.txt" className="hidden" disabled={!pageCan('upload')}
             onChange={e => { setFile(e.target.files?.[0] || null); e.target.value = ''; }} />
           {file && (
@@ -168,17 +170,17 @@ export default function MisGenExport() {
         </div>
 
         <div>
-          <span className="text-xs text-gray-500">…or paste numbers (any separator){pasted.length ? ` — ${pasted.length} found` : ''}</span>
+          <span className="text-xs text-gray-500">…or paste rows: ST_CD, GEN_ART_NUMBER, CLR (optional) - one per line, tab / comma / space{pasted.length ? ` — ${pasted.length} rows` : ''}</span>
           <textarea value={paste} onChange={e => setPaste(e.target.value)} rows={5}
-            placeholder={'1100006\n1100008'}
+            placeholder={'HB05\t1241093127\tA_MIX\nHB05\t1210054449'}
             className="mt-1 w-full rounded border border-gray-300 bg-white px-2 py-1 font-mono text-xs dark:border-gray-700 dark:bg-gray-950" />
         </div>
 
         <p className="text-[11px] text-gray-500">
-          Exports every column of the view for these generic articles only, as at the last day of the
-          previous month (the view's own anchor). If the file has a CLR column, only those
-          GEN ART + colour pairs are exported; pasted numbers export every colour. Up to 50,000
-          generic articles.
+          Exports every column of the view for these store + generic article rows only, as at the
+          last day of the previous month (the view's own anchor). ST_CD and GEN_ART_NUMBER are
+          mandatory on every row; a row with a CLR exports only that colour, a blank CLR exports
+          every colour. Up to 50,000 rows.
         </p>
 
         <div className="flex justify-end">

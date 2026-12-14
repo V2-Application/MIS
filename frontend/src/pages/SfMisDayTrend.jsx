@@ -469,6 +469,12 @@ export default function SfMisDayTrend({ report = null }) {
   // first day block.
   const summCols = res?.summaryCols || [];
   const summBands = res?.summaryBands || [];
+  // A SPACE summary band is named after its measure ('TTL-AREA'), its columns 'TTL-AREA 7-DAYS':
+  // the header row shows the window. Every other band's columns show the measure ('SALE-PSF L7D').
+  const summHead = (c) => {
+    const b = summBands.find(x => x.cols.includes(c));
+    return b && c.startsWith(`${b.label} `) ? c.slice(b.label.length + 1) : c.slice(0, c.lastIndexOf(' '));
+  };
   // Hidden columns are picked by MEASURE, not per day: hiding SALE-V hides it in every day block.
   // A day column is '<day> <measure>'; a summary column is hidden by its own full name.
   const daySet = useMemo(() => new Set(resDays), [resDays]);
@@ -984,7 +990,7 @@ export default function SfMisDayTrend({ report = null }) {
                         : 'Average over the days it was above 0'}
                     className="px-2 py-1 border-b border-gray-200 dark:border-gray-700 text-right font-semibold cursor-pointer whitespace-nowrap bg-violet-50/60 dark:bg-violet-900/20">
                     <span className="inline-flex items-center gap-1">
-                      {c.slice(0, c.lastIndexOf(' '))}{sort.col === c && (sort.dir === 'asc' ? <ArrowUp size={10} /> : <ArrowDown size={10} />)}
+                      {summHead(c)}{sort.col === c && (sort.dir === 'asc' ? <ArrowUp size={10} /> : <ArrowDown size={10} />)}
                     </span>
                   </th>
                 ))}

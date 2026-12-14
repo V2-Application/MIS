@@ -340,6 +340,11 @@ export const getSfDayTrendParams = () => api.get('/saleplan/sf-day-trend-params'
 export const getSfDayTrendResult = (d, signal) => api.post('/saleplan/sf-day-trend-result', d, { signal, timeout: 600000 });
 export const exportSfDayTrend = (d, fmt = 'xlsx') => api.post(`/saleplan/sf-day-trend-export?fmt=${fmt}`, d, { responseType: 'blob', timeout: 1800000 });
 export const getSfDayTrendValues = (d, signal) => api.post('/saleplan/sf-day-trend-values', d, { signal, timeout: 300000 });
+// DAY_WISE_RXL_SUMMARY - the built-in Day Wise Trend report in the user's Excel layout (14-Dec-2026).
+export const getSfDayRxlResult = (d, signal) => api.post('/saleplan/sf-day-rxl-result', d, { signal, timeout: 900000 });
+export const exportSfDayRxl = (d) => api.post('/saleplan/sf-day-rxl-export', d, { responseType: 'blob', timeout: 1800000 });
+export const getSfDayRxlConfig = () => api.get('/saleplan/sf-day-rxl-config', { timeout: 120000 });
+export const saveSfDayRxlConfig = (d) => api.post('/saleplan/sf-day-rxl-config', d, { timeout: 600000 });
 // Day Wise Trend REPORTS - saved definitions only; a run goes through the sf-day-trend-* calls above.
 export const listSfDayTrendReports = (user) => api.get(`/saleplan/sf-day-trend-reports?user=${encodeURIComponent(user || '')}`, { timeout: 120000 });
 export const saveSfDayTrendReport = (d) => api.post('/saleplan/sf-day-trend-reports', d, { timeout: 120000 });

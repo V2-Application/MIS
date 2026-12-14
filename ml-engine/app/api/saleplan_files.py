@@ -92,6 +92,8 @@ def _fmt_export(api_path, engine_path, base_name, *, default_fmt="xlsx", on_erro
 
 
 _fmt_export("/sf-day-trend-export", "/sf-day-trend/export", "DAY_WISE_SALE_STOCK_TREND", on_error="mlbad", perm=("sfwg_mis_day_trend", "sfwg_mis_day_trend_reports"))
+_csv_export("/sf-day-rxl-export", "/sf-day-trend-report/rxl/export", "DAY_WISE_RXL_SUMMARY.xlsx", forced_ct=None,
+            on_error="mlbad", perm=("sfwg_mis_day_trend_reports",))
 _fmt_export("/sf-var-po-export", "/sf-var-po/export", "PO_VARIANT", perm=("sfwg_mis_var_po", "sfwg_mis_var_po_reports"))
 _fmt_export("/sf-var-po-pend-export", "/sf-var-po-pend/export", "PO_PENDING", perm=("sfwg_mis_var_po_pend", "sfwg_mis_var_po_pend_reports"))
 _fmt_export("/sf-tna-export", "/sf-tna/export", "TNA_REPORT", perm=("sfwg_mis_tna", "sfwg_mis_tna_reports"))

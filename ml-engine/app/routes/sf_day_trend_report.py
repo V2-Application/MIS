@@ -49,8 +49,12 @@ from pydantic import BaseModel
 from . import sf_var_combined as base
 from . import sf_vert_inv_art as art
 from . import sf_day_trend as trend
+from . import sf_day_rxl as rxl
 
 router = APIRouter()
+# DAY_WISE_RXL_SUMMARY (14-Dec-2026): the built-in report in this list with the user's own Excel layout -
+# one row per store per day, TD + MTD (sf_day_rxl.py). Served from here so it lives with the list.
+router.include_router(rxl.router, prefix="/rxl")
 logger = logging.getLogger(__name__)
 
 DEF_TBL = f"{art.DB}.BRONZE.MIS_DAY_TREND_REPORT_DEF"
@@ -290,6 +294,8 @@ def dt_save(req: SaveReq):
     slug = _slugify(req.slug or name)
     if not _SLUG_RE.match(slug):
         raise HTTPException(400, f"URL '{slug}' must be 2-61 of a-z, 0-9 and '-'")
+    if slug == rxl.SLUG:
+        raise HTTPException(409, f"The URL '{slug}' belongs to the built-in {rxl.TITLE} report - pick another")
     user = _who(req.user)
     defn = _clean_def(req.definition)
     conn = base._conn()

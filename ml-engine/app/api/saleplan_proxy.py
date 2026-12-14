@@ -78,6 +78,8 @@ _SIMPLE = [
     ("GET", "/sf-day-trend-params", "/sf-day-trend/params"),
     ("POST", "/sf-day-trend-result", "/sf-day-trend/result"),
     ("POST", "/sf-day-trend-values", "/sf-day-trend/values"),
+    # DAY_WISE_RXL_SUMMARY, the built-in Day Wise Trend report in the user's Excel layout (14-Dec-2026)
+    ("POST", "/sf-day-rxl-result", "/sf-day-trend-report/rxl/result"),
     ("POST", "/sf-var-po-result", "/sf-var-po/result"),
     ("POST", "/sf-var-po-values", "/sf-var-po/values"),
     ("POST", "/sf-var-po-load", "/sf-var-po/load"),
@@ -137,6 +139,21 @@ async def mis_trend_run(request: Request, user: dict = Depends(require_auth)):
 
 for _m, _p, _e in _SIMPLE:
     router.add_api_route(_p, _simple(_m, _e, _SIMPLE_PERM.get(_p)), methods=[_m])
+
+
+# DAY_WISE_RXL_SUMMARY's own setup (its Edit button, 14-Dec-2026): which columns and fixed filters.
+# Reading it is any signed-in reader; saving it is the Day Wise Trend Reports page's `edit`, and who
+# saved it is the signed-in user, never one the browser names.
+@router.get("/sf-day-rxl-config")
+async def day_rxl_config(user: dict = Depends(require_auth)):
+    return await proxy("/sf-day-trend-report/rxl/config")
+
+
+@router.post("/sf-day-rxl-config")
+async def day_rxl_config_save(request: Request, user: dict = Depends(require_permission("sfwg_mis_day_trend_reports:edit"))):
+    b = await _body(request)
+    b = b if isinstance(b, dict) else {}
+    return await proxy("/sf-day-trend-report/rxl/config", "POST", {**b, "user": _user(user)})
 
 # ── refresh flag only: ?refresh=1|true -> refresh=1 ───────────────────────────
 for _p, _e in (("/sf-prod-master-params", "/sf-prod-master/params"), ("/sf-var-po-params", "/sf-var-po/params"),

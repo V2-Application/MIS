@@ -22,7 +22,7 @@ names). The same report with the same dates and filters on the same data maps to
 so a split dump, its fallbacks, a retry and a second schedule on the same report all reuse one
 build. A new day-wise load changes the fingerprint and therefore the name - a stale copy is never
 picked up, it just ages out. Views cannot be fingerprinted (their LAST_ALTERED is DDL time), so a
-snapshot is also never reused past MIS_SNAP_MAX_AGE_MIN.
+snapshot is also never reused past MIS_SNAP_MAX_AGE_MIN (default one day: one build per IST day).
 """
 import hashlib
 import logging
@@ -40,9 +40,13 @@ logger = logging.getLogger(__name__)
 SNAP_SCHEMA = os.getenv("MIS_SNAP_SCHEMA") or "V2RETAIL.MIS_SNAP"
 _schema_ready = False
 SNAP_PREFIX = "MIS_SNAP_"
-# Reuse window. Dumps run between ~05:30 and ~18:00 IST on "yesterday"; six hours keeps one build
-# serving a morning's worth of schedules without letting an intraday plan change go unseen all day.
-MAX_AGE_MIN = int(os.getenv("MIS_SNAP_MAX_AGE_MIN", "360"))
+# Reuse window. Dumps run between ~05:30 and ~18:00 IST on "yesterday". The name already carries the
+# IST day (and the base tables' load time), so one build serves every schedule of the day - the
+# "build once each morning" rule (14-Dec-2026: the old 6-hour window rebuilt view-based reports for
+# the afternoon dumps, e.g. 10-Dec 06:30 and again 15:01). Trade-off, accepted by the owner: a plan
+# change made during the day shows in the dumps from the next morning. MIS_SNAP_MAX_AGE_MIN=360
+# brings the old window back.
+MAX_AGE_MIN = int(os.getenv("MIS_SNAP_MAX_AGE_MIN", "1440"))
 # Old snapshots are dropped after this many hours (they are transient tables: no fail-safe cost).
 KEEP_H = int(os.getenv("MIS_SNAP_KEEP_H", "36"))
 # The build's own statement limit. One build replaces what used to be hundreds of exports, so it

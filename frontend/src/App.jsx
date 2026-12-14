@@ -53,6 +53,7 @@ const SfAllocGapReport = lazy(() => import('./pages/SfAllocGapReport'));
 const SfStMjGap = lazy(() => import('./pages/SfStMjGap'));
 import ResetPassword from './pages/ResetPassword';
 import { toCss } from './lib/uiZoom';
+import { PageModalProvider } from './lib/pageModal';
 // Ask - the mobile / PWA app (/m). Its own full-screen layout, outside the desktop shell.
 const MobileAsk = lazy(() => import('./pages/MobileAsk'));
 const InstallApp = lazy(() => import('./pages/InstallApp'));
@@ -100,6 +101,140 @@ const Aks = {
 const SIDEBAR_MIN = 180;
 const SIDEBAR_MAX = 400;
 const SIDEBAR_COLLAPSED_W = 56;
+
+/** Every page route of the signed-in app. Rendered by AppLayout, and also inside the page pop-up
+ *  (lib/pageModal.jsx) so a card can show a page without leaving the current one. */
+function MainRoutes() {
+  return (
+          <Routes>
+              <Route path='/'                         element={<HomeRoute><Welcome /></HomeRoute>} />
+              <Route path='/sf-dump-scheduler'        element={<ProtectedRoute perm='dump_sched:view'><DumpScheduler /></ProtectedRoute>} />
+              <Route path='/report-snapshots'         element={<ProtectedRoute perm='report_snap:view'><ReportSnapshots /></ProtectedRoute>} />
+              {/* Snowflake > MIS. The grain is the VARIANT article (ARTICLE_NUMBER — colour AND
+                  size). Reads the SALE and STOCK variant tables (db-scripts/293-294) joined on a
+                  union base, so sale and stock sit on one row. Its own permission because
+                  size-level with GM is finer than what sfwg_dmart_kpi signed off on (db-scripts/291). */}
+              <Route path='/sf-mis-variant-article'   element={<ProtectedRoute perm='sfwg_mis_var_kpi:view'><SfVarKpiReport /></ProtectedRoute>} />
+              {/* The MIS report BUILDER and the saved reports it produces. One generic view serves
+                  every saved report - the slug picks the definition, so a new report needs no route. */}
+              <Route path='/sf-mis'         element={<ProtectedRoute perm='sfwg_mis_reports:view'><SfMisReportManager /></ProtectedRoute>} />
+              {/* ST-MJ line-item GAP dashboard - the MRST dashboard workbook, off the ST-MJ engine. */}
+              <Route path='/sf-stmj-gap'    element={<ProtectedRoute perm='sfwg_mis_stmj_gap:view'><SfStMjGap /></ProtectedRoute>} />
+              <Route path='/sf-mis-gen-export' element={<ProtectedRoute perm='sfwg_mis_gen_export:view'><SfMisGenExport /></ProtectedRoute>} />
+              <Route path='/sf-mis/:slug'   element={<ProtectedRoute perm='sfwg_mis_reports:view'><SfMisReportView /></ProtectedRoute>} />
+              {/* The MODULE MONITOR. Same permission as the reports it guards, deliberately: anyone
+                  who can read an MIS number must be able to see how much of it is actually loaded,
+                  and a separate permission would let the two come apart. */}
+              {/* MIS Monitor + Dependencies were folded into Home (14-Dec-2026); old bookmarks land there. */}
+              <Route path='/sf-mis-monitor' element={<Navigate to='/' replace />} />
+              <Route path='/sf-mis-command-center' element={<ProtectedRoute perm='sfwg_mis_ceo:view'><SfCommandCenter /></ProtectedRoute>} />
+              <Route path='/sf-mis-lineage' element={<Navigate to='/' replace />} />
+              {/* Sale / Stock TREND — the same day-wise facts read along the time axis, in either
+                  layout. Same permission as the reports: it is the same data, differently shaped. */}
+              <Route path='/sf-mis-sale-trend' element={<ProtectedRoute perm='sfwg_mis_sale_trend:view'><SfMisSaleTrend /></ProtectedRoute>} />
+              <Route path='/sf-mis-majcat-month' element={<ProtectedRoute perm='sfwg_mis_majcat_month:view'><SfMisMajcatMonth /></ProtectedRoute>} />
+              <Route path='/sf-mis-stock-trend' element={<ProtectedRoute perm='sfwg_mis_stock_trend:view'><SfMisStockTrend /></ProtectedRoute>} />
+              <Route path='/sf-bin-report' element={<ProtectedRoute perm='sfwg_mis_bin:view'><SfBinReport /></ProtectedRoute>} />
+              {/* The ARS allocation run at all three of its grains — ?level=var_art (store x
+                  variant), gen_clr (store x gen article x colour) or maj_cat (store x major
+                  category), absent = var_art. One route because it is one report zoomed: same
+                  session, same filters, same export, and the level in the query string so a link
+                  to a particular grain is a link. Same MIS permission as the rest of the group: it
+                  is another read of the same warehouse, and gating it separately would mean a
+                  second permission nobody has been granted. */}
+              <Route path='/sf-alloc-report' element={<ProtectedRoute perm='sfwg_mis_alloc:view'><SfAllocReport /></ProtectedRoute>} />
+              {/* ARS Gen × Colour - BRONZE.ARS_ST_GEN_CLR as loaded, latest session first. The same page
+                  locked to that one grain (sf_ars_alloc.py ARS_GEN_CLR), its own Allocation nav entry. */}
+              <Route path='/sf-alloc-gen-clr' element={<ProtectedRoute perm='sfwg_mis_alloc_gen_clr:view'><SfAllocReport fixedLevel='ars_gen_clr' title='ARS Store × Gen × Colour' /></ProtectedRoute>} />
+              {/* The 27 gap workbooks over the SAME run the grid above reads, behind the SAME
+                  permission. Deliberately not its own: it is the identical subject at a different
+                  zoom — anyone who may see what the run decided may see what it left behind — and a
+                  second permission would mean a db-script and a Role Management pass before the
+                  page could be opened by the people it was built for. */}
+              <Route path='/sf-alloc-gap' element={<ProtectedRoute perm='sfwg_mis_alloc_gap:view'><SfAllocGapReport /></ProtectedRoute>} />
+              {/* Store Master, a second time. The SAME component the AKASH module mounts at
+                  /aks/store-master — same grid, same filters, same export — because every MIS
+                  number is sliced by store attributes and sending a reader into another module to
+                  look one up is the whole friction this removes. NOT the same columns: the MIS
+                  master is the MIS team's own 24-column workbook (db-scripts/377), where the AKASH
+                  grid's 31 would match six.
+                  variant='mis', not 'aks': it reads and WRITES AKS_SILVER.SLV_MIS_STORE_MASTER
+                  through the 'mis-store-master' slug, so an MIS reader needs
+                  nothing from the AKASH grants. It carries a full uploader — this is the MIS
+                  module's OWN store master, a separate table from the planning master, and the two
+                  are allowed to differ. The planning master keeps its single uploader at
+                  /aks/store-master behind aks_md_store:view, which is what stops an MIS file from
+                  moving a plan. Until 2026-09-10 this page was read-only, over a view.
+                  ONE permission, matching the server exactly. anyPerm with aks_md_store would let an
+                  AKASH-only user open a page whose every request the API then refuses. */}
+              <Route path='/sf-mis-store-master' element={<ProtectedRoute perm='sfwg_mis_store_master:view'><Aks.MisStoreMaster /></ProtectedRoute>} />
+              {/* Product Master, beside the Store Master and for the same reason: every MIS number
+                  is sliced by article attributes too. READ-ONLY, and not by policy — it is a view
+                  over SAP (SILVER.VW_PRODUCT_MASTER), the master this module already enriches every
+                  report from, so there is no file to upload and no delete to guard. Its own page
+                  rather than the AKASH master grid: that grid is built around an uploaded table's
+                  Bronze/Silver pair, and this object has neither. NOT AKS_SILVER.SLV_DIM_PRODUCT,
+                  the uploaded CATEGORY master at /aks/product-master. Same MIS permission as the
+                  rest of the group — another read of the same warehouse. */}
+              <Route path='/sf-mis-product-master' element={<ProtectedRoute perm='sfwg_mis_prod_master:view'><SfMisProductMaster /></ProtectedRoute>} />
+              <Route path='/sf-mis-vert-inventory-article' element={<ProtectedRoute perm='sfwg_mis_vert_inv_art:view'><SfVertInvArt /></ProtectedRoute>} />
+              <Route path='/sf-mis-inv-dashboard' element={<ProtectedRoute perm='sfwg_mis_inv_dash:view'><SfInvDashboard /></ProtectedRoute>} />
+              <Route path='/sf-mis-inv-reports' element={<ProtectedRoute perm='sfwg_mis_inv_reports:view'><SfInvReportManager /></ProtectedRoute>} />
+              <Route path='/sf-mis-inv-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_inv_reports:view'><SfInvReportView /></ProtectedRoute>} />
+              {/* Day Wise Sale & Stock Trend - the LAST-30-DAYS workbook: one row per store x
+                  variant, seven columns per DAY. Its own page rather than a saved report because
+                  the builder models dimensions x sale WINDOWS and this is days side by side.
+                  Same MIS permission as the rest of the group. */}
+              <Route path='/sf-mis-day-trend' element={<ProtectedRoute perm='sfwg_mis_day_trend:view'><SfMisDayTrend /></ProtectedRoute>} />
+              <Route path='/sf-mis-day-trend-reports' element={<ProtectedRoute perm='sfwg_mis_day_trend_reports:view'><SfDayTrendReportManager /></ProtectedRoute>} />
+              <Route path='/sf-mis-day-trend-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_day_trend_reports:view'><SfDayTrendReportView /></ProtectedRoute>} />
+              {/* TNA Report - BRONZE.SRM_TNA_REPORT, the SRM portal's Time-and-Action extract: one
+                  row per pending PO line, one block of columns per production STAGE. The day-wise
+                  trend's shape with stages on the second axis instead of days. Same MIS permission
+                  as the rest of the group - another read of the same warehouse. */}
+              <Route path='/sf-mis-tna' element={<ProtectedRoute perm='sfwg_mis_tna:view'><SfTnaReport /></ProtectedRoute>} />
+              {/* TNA REPORTS - saved definitions over the TNA Report page (ml-engine sf_tna_report.py);
+                  opening one is that page started on the definition. */}
+              <Route path='/sf-mis-tna-reports' element={<ProtectedRoute perm='sfwg_mis_tna_reports:view'><SfTnaReportManager /></ProtectedRoute>} />
+              <Route path='/sf-mis-tna-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_tna_reports:view'><SfTnaReportView /></ProtectedRoute>} />
+              {/* PO VARIANT ARTICLE - its own tab over BRONZE.ST_VAR_PO (db-scripts/515, ml-engine
+                  sf_var_po.py), mixed into neither the Variant Article page nor the MIS builder; and
+                  its saved reports (sf_var_po_report.py), each opened as that page. */}
+              <Route path='/sf-mis-var-po' element={<ProtectedRoute perm='sfwg_mis_var_po:view'><SfVarPo /></ProtectedRoute>} />
+              <Route path='/sf-mis-var-po-reports' element={<ProtectedRoute perm='sfwg_mis_var_po_reports:view'><SfVarPoReportManager /></ProtectedRoute>} />
+              <Route path='/sf-mis-var-po-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_var_po_reports:view'><SfVarPoReportView /></ProtectedRoute>} />
+              <Route path='/sf-mis-var-po-pend' element={<ProtectedRoute perm='sfwg_mis_var_po_pend:view'><SfVarPoPend /></ProtectedRoute>} />
+              <Route path='/sf-mis-var-po-pend-reports' element={<ProtectedRoute perm='sfwg_mis_var_po_pend_reports:view'><SfVarPoPendReportManager /></ProtectedRoute>} />
+              <Route path='/sf-mis-var-po-pend-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_var_po_pend_reports:view'><SfVarPoPendReportView /></ProtectedRoute>} />
+              <Route path='/sf-alloc-reports' element={<ProtectedRoute perm='sfwg_mis_alloc_reports:view'><SfAllocReportManager /></ProtectedRoute>} />
+              <Route path='/sf-alloc-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_alloc_reports:view'><SfAllocReportView /></ProtectedRoute>} />
+              {/* SCM REPORT - the seven supply-chain views db-scripts/387 publishes in SILVER
+                  (scanning per hours, HU clearance, PRD, inbound in-transit, the Wazirpur dispatch
+                  register, V01 stock, picking vs pending). ONE route with the report chosen on the
+                  page rather than seven: the views are the same shape and differ only in a column
+                  catalogue, which ml-engine publishes. Same MIS permission as the rest of the group -
+                  another read of the same warehouse, and no uploader, since these are views over SAP
+                  with no file behind them. */}
+              <Route path='/sf-mis-scm' element={<ProtectedRoute perm='sfwg_mis_scm:view'><SfScmReport /></ProtectedRoute>} />
+              {/* DISP VS SALE - BGT vs auto display and BGT vs auto sale gap (db-scripts/509) */}
+              <Route path='/sf-mis-disp-vs-sale' element={<ProtectedRoute perm='sfwg_mis_disp_sale:view'><MisDispVsSale /></ProtectedRoute>} />
+              <Route path='/admin/users'              element={<ProtectedRoute perm='admin_users:view'><UserManagement /></ProtectedRoute>} />
+              <Route path='/admin/roles'              element={<ProtectedRoute perm='admin_roles:view'><RoleManagement /></ProtectedRoute>} />
+              {/* Who is signed in, where - V2Pulse's Access console > Sessions, for MIS. Sign out needs admin:manage (server-checked). */}
+              <Route path='/admin/sessions'           element={<ProtectedRoute perm='admin_sessions:view'><SessionManagement /></ProtectedRoute>} />
+              <Route path='/aks/plan-live-360'          element={<ProtectedRoute perm='aks_plan360:view'><Aks.AksPlanLive360 /></ProtectedRoute>} />
+              <Route path='/aks/plan-store-live'        element={<ProtectedRoute perm='aks_plan_store_live:view'><Aks.AksPlanStoreLive /></ProtectedRoute>} />
+              {/* DAY WISE FESTIVAL SPLIT - V2Pulse PLN_FEST_SPLIT (PULSE.PLN_FEST_SPLIT), Plans folder permission */}
+              <Route path='/mis/fest-split'             element={<ProtectedRoute perm='sfwg_mis_fest_split:view'><MisFestSplit /></ProtectedRoute>} />
+              {/* CATCH-ALL, and it must stay LAST. Without it an unmatched path rendered an
+                  empty <main> inside a working shell: no message, nothing to click, and
+                  indistinguishable from a render crash. */}
+              {V2PULSE_ON && <Route path='/v2pulse/*' element={<ProtectedRoute perm='v2pulse:view'><V2PulseModule /></ProtectedRoute>} />}
+              <Route path='/design-system' element={<ProtectedRoute><DesignSystem /></ProtectedRoute>} />
+              <Route path='*' element={<NotFound />} />
+            </Routes>
+  );
+}
 
 function AppLayout() {
   // Drives the page ErrorBoundary's resetKey - see below.
@@ -176,6 +311,7 @@ function AppLayout() {
   const effectiveWidth = sidebarCollapsed ? SIDEBAR_COLLAPSED_W : sidebarWidth;
 
   return (
+    <PageModalProvider routes={MainRoutes}>
     <div className="flex h-screen overflow-hidden bg-base transition-colors">
 
       {/* Ambient animated backdrop — dark mode only, sits behind everything.
@@ -240,133 +376,7 @@ function AppLayout() {
               it the boundary latches and every subsequent page looks broken too. */}
           <ErrorBoundary label="this page" resetKey={pathname}>
           <Suspense fallback={<RouteFallback />}>
-          <Routes>
-            <Route path='/'                         element={<HomeRoute><Welcome /></HomeRoute>} />
-            <Route path='/sf-dump-scheduler'        element={<ProtectedRoute perm='dump_sched:view'><DumpScheduler /></ProtectedRoute>} />
-            <Route path='/report-snapshots'         element={<ProtectedRoute perm='report_snap:view'><ReportSnapshots /></ProtectedRoute>} />
-            {/* Snowflake > MIS. The grain is the VARIANT article (ARTICLE_NUMBER — colour AND
-                size). Reads the SALE and STOCK variant tables (db-scripts/293-294) joined on a
-                union base, so sale and stock sit on one row. Its own permission because
-                size-level with GM is finer than what sfwg_dmart_kpi signed off on (db-scripts/291). */}
-            <Route path='/sf-mis-variant-article'   element={<ProtectedRoute perm='sfwg_mis_var_kpi:view'><SfVarKpiReport /></ProtectedRoute>} />
-            {/* The MIS report BUILDER and the saved reports it produces. One generic view serves
-                every saved report - the slug picks the definition, so a new report needs no route. */}
-            <Route path='/sf-mis'         element={<ProtectedRoute perm='sfwg_mis_reports:view'><SfMisReportManager /></ProtectedRoute>} />
-            {/* ST-MJ line-item GAP dashboard - the MRST dashboard workbook, off the ST-MJ engine. */}
-            <Route path='/sf-stmj-gap'    element={<ProtectedRoute perm='sfwg_mis_stmj_gap:view'><SfStMjGap /></ProtectedRoute>} />
-            <Route path='/sf-mis-gen-export' element={<ProtectedRoute perm='sfwg_mis_gen_export:view'><SfMisGenExport /></ProtectedRoute>} />
-            <Route path='/sf-mis/:slug'   element={<ProtectedRoute perm='sfwg_mis_reports:view'><SfMisReportView /></ProtectedRoute>} />
-            {/* The MODULE MONITOR. Same permission as the reports it guards, deliberately: anyone
-                who can read an MIS number must be able to see how much of it is actually loaded,
-                and a separate permission would let the two come apart. */}
-            {/* MIS Monitor + Dependencies were folded into Home (14-Dec-2026); old bookmarks land there. */}
-            <Route path='/sf-mis-monitor' element={<Navigate to='/' replace />} />
-            <Route path='/sf-mis-command-center' element={<ProtectedRoute perm='sfwg_mis_ceo:view'><SfCommandCenter /></ProtectedRoute>} />
-            <Route path='/sf-mis-lineage' element={<Navigate to='/' replace />} />
-            {/* Sale / Stock TREND — the same day-wise facts read along the time axis, in either
-                layout. Same permission as the reports: it is the same data, differently shaped. */}
-            <Route path='/sf-mis-sale-trend' element={<ProtectedRoute perm='sfwg_mis_sale_trend:view'><SfMisSaleTrend /></ProtectedRoute>} />
-            <Route path='/sf-mis-majcat-month' element={<ProtectedRoute perm='sfwg_mis_majcat_month:view'><SfMisMajcatMonth /></ProtectedRoute>} />
-            <Route path='/sf-mis-stock-trend' element={<ProtectedRoute perm='sfwg_mis_stock_trend:view'><SfMisStockTrend /></ProtectedRoute>} />
-            <Route path='/sf-bin-report' element={<ProtectedRoute perm='sfwg_mis_bin:view'><SfBinReport /></ProtectedRoute>} />
-            {/* The ARS allocation run at all three of its grains — ?level=var_art (store x
-                variant), gen_clr (store x gen article x colour) or maj_cat (store x major
-                category), absent = var_art. One route because it is one report zoomed: same
-                session, same filters, same export, and the level in the query string so a link
-                to a particular grain is a link. Same MIS permission as the rest of the group: it
-                is another read of the same warehouse, and gating it separately would mean a
-                second permission nobody has been granted. */}
-            <Route path='/sf-alloc-report' element={<ProtectedRoute perm='sfwg_mis_alloc:view'><SfAllocReport /></ProtectedRoute>} />
-            {/* ARS Gen × Colour - BRONZE.ARS_ST_GEN_CLR as loaded, latest session first. The same page
-                locked to that one grain (sf_ars_alloc.py ARS_GEN_CLR), its own Allocation nav entry. */}
-            <Route path='/sf-alloc-gen-clr' element={<ProtectedRoute perm='sfwg_mis_alloc_gen_clr:view'><SfAllocReport fixedLevel='ars_gen_clr' title='ARS Store × Gen × Colour' /></ProtectedRoute>} />
-            {/* The 27 gap workbooks over the SAME run the grid above reads, behind the SAME
-                permission. Deliberately not its own: it is the identical subject at a different
-                zoom — anyone who may see what the run decided may see what it left behind — and a
-                second permission would mean a db-script and a Role Management pass before the
-                page could be opened by the people it was built for. */}
-            <Route path='/sf-alloc-gap' element={<ProtectedRoute perm='sfwg_mis_alloc_gap:view'><SfAllocGapReport /></ProtectedRoute>} />
-            {/* Store Master, a second time. The SAME component the AKASH module mounts at
-                /aks/store-master — same grid, same filters, same export — because every MIS
-                number is sliced by store attributes and sending a reader into another module to
-                look one up is the whole friction this removes. NOT the same columns: the MIS
-                master is the MIS team's own 24-column workbook (db-scripts/377), where the AKASH
-                grid's 31 would match six.
-                variant='mis', not 'aks': it reads and WRITES AKS_SILVER.SLV_MIS_STORE_MASTER
-                through the 'mis-store-master' slug, so an MIS reader needs
-                nothing from the AKASH grants. It carries a full uploader — this is the MIS
-                module's OWN store master, a separate table from the planning master, and the two
-                are allowed to differ. The planning master keeps its single uploader at
-                /aks/store-master behind aks_md_store:view, which is what stops an MIS file from
-                moving a plan. Until 2026-09-10 this page was read-only, over a view.
-                ONE permission, matching the server exactly. anyPerm with aks_md_store would let an
-                AKASH-only user open a page whose every request the API then refuses. */}
-            <Route path='/sf-mis-store-master' element={<ProtectedRoute perm='sfwg_mis_store_master:view'><Aks.MisStoreMaster /></ProtectedRoute>} />
-            {/* Product Master, beside the Store Master and for the same reason: every MIS number
-                is sliced by article attributes too. READ-ONLY, and not by policy — it is a view
-                over SAP (SILVER.VW_PRODUCT_MASTER), the master this module already enriches every
-                report from, so there is no file to upload and no delete to guard. Its own page
-                rather than the AKASH master grid: that grid is built around an uploaded table's
-                Bronze/Silver pair, and this object has neither. NOT AKS_SILVER.SLV_DIM_PRODUCT,
-                the uploaded CATEGORY master at /aks/product-master. Same MIS permission as the
-                rest of the group — another read of the same warehouse. */}
-            <Route path='/sf-mis-product-master' element={<ProtectedRoute perm='sfwg_mis_prod_master:view'><SfMisProductMaster /></ProtectedRoute>} />
-            <Route path='/sf-mis-vert-inventory-article' element={<ProtectedRoute perm='sfwg_mis_vert_inv_art:view'><SfVertInvArt /></ProtectedRoute>} />
-            <Route path='/sf-mis-inv-dashboard' element={<ProtectedRoute perm='sfwg_mis_inv_dash:view'><SfInvDashboard /></ProtectedRoute>} />
-            <Route path='/sf-mis-inv-reports' element={<ProtectedRoute perm='sfwg_mis_inv_reports:view'><SfInvReportManager /></ProtectedRoute>} />
-            <Route path='/sf-mis-inv-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_inv_reports:view'><SfInvReportView /></ProtectedRoute>} />
-            {/* Day Wise Sale & Stock Trend - the LAST-30-DAYS workbook: one row per store x
-                variant, seven columns per DAY. Its own page rather than a saved report because
-                the builder models dimensions x sale WINDOWS and this is days side by side.
-                Same MIS permission as the rest of the group. */}
-            <Route path='/sf-mis-day-trend' element={<ProtectedRoute perm='sfwg_mis_day_trend:view'><SfMisDayTrend /></ProtectedRoute>} />
-            <Route path='/sf-mis-day-trend-reports' element={<ProtectedRoute perm='sfwg_mis_day_trend_reports:view'><SfDayTrendReportManager /></ProtectedRoute>} />
-            <Route path='/sf-mis-day-trend-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_day_trend_reports:view'><SfDayTrendReportView /></ProtectedRoute>} />
-            {/* TNA Report - BRONZE.SRM_TNA_REPORT, the SRM portal's Time-and-Action extract: one
-                row per pending PO line, one block of columns per production STAGE. The day-wise
-                trend's shape with stages on the second axis instead of days. Same MIS permission
-                as the rest of the group - another read of the same warehouse. */}
-            <Route path='/sf-mis-tna' element={<ProtectedRoute perm='sfwg_mis_tna:view'><SfTnaReport /></ProtectedRoute>} />
-            {/* TNA REPORTS - saved definitions over the TNA Report page (ml-engine sf_tna_report.py);
-                opening one is that page started on the definition. */}
-            <Route path='/sf-mis-tna-reports' element={<ProtectedRoute perm='sfwg_mis_tna_reports:view'><SfTnaReportManager /></ProtectedRoute>} />
-            <Route path='/sf-mis-tna-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_tna_reports:view'><SfTnaReportView /></ProtectedRoute>} />
-            {/* PO VARIANT ARTICLE - its own tab over BRONZE.ST_VAR_PO (db-scripts/515, ml-engine
-                sf_var_po.py), mixed into neither the Variant Article page nor the MIS builder; and
-                its saved reports (sf_var_po_report.py), each opened as that page. */}
-            <Route path='/sf-mis-var-po' element={<ProtectedRoute perm='sfwg_mis_var_po:view'><SfVarPo /></ProtectedRoute>} />
-            <Route path='/sf-mis-var-po-reports' element={<ProtectedRoute perm='sfwg_mis_var_po_reports:view'><SfVarPoReportManager /></ProtectedRoute>} />
-            <Route path='/sf-mis-var-po-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_var_po_reports:view'><SfVarPoReportView /></ProtectedRoute>} />
-            <Route path='/sf-mis-var-po-pend' element={<ProtectedRoute perm='sfwg_mis_var_po_pend:view'><SfVarPoPend /></ProtectedRoute>} />
-            <Route path='/sf-mis-var-po-pend-reports' element={<ProtectedRoute perm='sfwg_mis_var_po_pend_reports:view'><SfVarPoPendReportManager /></ProtectedRoute>} />
-            <Route path='/sf-mis-var-po-pend-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_var_po_pend_reports:view'><SfVarPoPendReportView /></ProtectedRoute>} />
-            <Route path='/sf-alloc-reports' element={<ProtectedRoute perm='sfwg_mis_alloc_reports:view'><SfAllocReportManager /></ProtectedRoute>} />
-            <Route path='/sf-alloc-reports/:slug' element={<ProtectedRoute perm='sfwg_mis_alloc_reports:view'><SfAllocReportView /></ProtectedRoute>} />
-            {/* SCM REPORT - the seven supply-chain views db-scripts/387 publishes in SILVER
-                (scanning per hours, HU clearance, PRD, inbound in-transit, the Wazirpur dispatch
-                register, V01 stock, picking vs pending). ONE route with the report chosen on the
-                page rather than seven: the views are the same shape and differ only in a column
-                catalogue, which ml-engine publishes. Same MIS permission as the rest of the group -
-                another read of the same warehouse, and no uploader, since these are views over SAP
-                with no file behind them. */}
-            <Route path='/sf-mis-scm' element={<ProtectedRoute perm='sfwg_mis_scm:view'><SfScmReport /></ProtectedRoute>} />
-            {/* DISP VS SALE - BGT vs auto display and BGT vs auto sale gap (db-scripts/509) */}
-            <Route path='/sf-mis-disp-vs-sale' element={<ProtectedRoute perm='sfwg_mis_disp_sale:view'><MisDispVsSale /></ProtectedRoute>} />
-            <Route path='/admin/users'              element={<ProtectedRoute perm='admin_users:view'><UserManagement /></ProtectedRoute>} />
-            <Route path='/admin/roles'              element={<ProtectedRoute perm='admin_roles:view'><RoleManagement /></ProtectedRoute>} />
-            {/* Who is signed in, where - V2Pulse's Access console > Sessions, for MIS. Sign out needs admin:manage (server-checked). */}
-            <Route path='/admin/sessions'           element={<ProtectedRoute perm='admin_sessions:view'><SessionManagement /></ProtectedRoute>} />
-            <Route path='/aks/plan-live-360'          element={<ProtectedRoute perm='aks_plan360:view'><Aks.AksPlanLive360 /></ProtectedRoute>} />
-            <Route path='/aks/plan-store-live'        element={<ProtectedRoute perm='aks_plan_store_live:view'><Aks.AksPlanStoreLive /></ProtectedRoute>} />
-            {/* DAY WISE FESTIVAL SPLIT - V2Pulse PLN_FEST_SPLIT (PULSE.PLN_FEST_SPLIT), Plans folder permission */}
-            <Route path='/mis/fest-split'             element={<ProtectedRoute perm='sfwg_mis_fest_split:view'><MisFestSplit /></ProtectedRoute>} />
-            {/* CATCH-ALL, and it must stay LAST. Without it an unmatched path rendered an
-                empty <main> inside a working shell: no message, nothing to click, and
-                indistinguishable from a render crash. */}
-            {V2PULSE_ON && <Route path='/v2pulse/*' element={<ProtectedRoute perm='v2pulse:view'><V2PulseModule /></ProtectedRoute>} />}
-            <Route path='/design-system' element={<ProtectedRoute><DesignSystem /></ProtectedRoute>} />
-            <Route path='*' element={<NotFound />} />
-          </Routes>
+          <MainRoutes />
           </Suspense>
           </ErrorBoundary>
           </div>
@@ -380,6 +390,7 @@ function AppLayout() {
       {/* Command HUD toasts (Phase 2): same position, duration and icon colours as before. */}
       <HudToaster />
     </div>
+    </PageModalProvider>
   );
 }
 

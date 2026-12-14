@@ -164,7 +164,61 @@ SPACE_ROW = [("SP_AVG_FIXTURE", "AVG-FIXTURE", "AVG_FIXTURE"),
 SPACE_ROW_KEYS = [k for k, _l, _v in SPACE_ROW]
 SPACE_DAY = {f"SP_{c}": c for c in SPACE_DAY_COLS}
 SPACE_DAY_KEYS = list(SPACE_DAY)
-SPACE_KEYS = SPACE_ROW_KEYS + SPACE_DAY_KEYS
+# SPACE SUMMARY - the owner's workbook columns T..BP (MRDC_MJ-PSF_09.xlsx, row 3 DRAG_2,
+# 2026-12-14): one band per measure, right after the SPACE band, each with TD / 7-DAYS / 30-DAYS /
+# MTD (AVG-FIX-PER-PC: one 30-DAYS column). Built on the same per-day numbers as the day blocks -
+# SALE-Q / SALE-V / GM-V and the picked tags' TOTAL stock - and the day's
+# AREA = (SALE-Q + TOTAL STOCK Q) x PER-PC-AREA. With "avg>0" = the average over the days it was
+# above 0 (AVERAGEIFS ">0") and every IFERROR reading 0:
+#   0001-AVG-STK-Q / -V    TD the day's stock;  window avg>0 of the daily stock
+#   AVG-FIX-PER-PC         30-day avg>0 stock qty / AVG DENSITY
+#   TTL-AREA               TD the day's area;   window avg>0 of the daily area
+#   TTL-GM-V / TTL-SALES-V / TTL-SALES-Q   TD the day's;  window the sum
+#   AVG-GP-PSF / AVG-SALE-PSF   TD value / area;  window sum / sum of the area on days it was > 0
+#   PER-AVG-SALE-V / -Q    TD the day's;  window sum / count of days with area > 0
+#   0001-AVG-STK-PSF       avg>0 stock value / avg>0 area (TD: the day's)
+#   0001-AVG-STR           TD the day's STR_K; window K when avg>0 stock V > 0 and no day sold,
+#                          else avg>0 stock V / ((sum SALE-V - sum GM-V) / days with area > 0).
+#                          The workbook divides by MIN(those days, MAX(N - store closed days, ...));
+#                          with no closed-days source (its ST_CL_DAYS columns read 0) that is
+#                          exactly the days with area.
+# "0001" is the workbook's name; the number is the picked tags' TOTAL (0001 + 0006 there too).
+# 30-DAYS is the L30D window (30 days to the To date), MTD the 1st of its month to it.
+SPACE_SUM = [("SP_X_STK_Q", "0001-AVG-STK-Q"), ("SP_X_STK_V", "0001-AVG-STK-V"),
+             ("SP_X_FIX", "AVG-FIX-PER-PC"), ("SP_X_AREA", "TTL-AREA"),
+             ("SP_X_GM_V", "TTL-GM-V"), ("SP_X_GP_PSF", "AVG-GP-PSF"),
+             ("SP_X_SALE_V", "TTL-SALES-V"), ("SP_X_SALE_PSF", "AVG-SALE-PSF"),
+             ("SP_X_PA_SALE_V", "PER-AVG-SALE-V"), ("SP_X_SALE_Q", "TTL-SALES-Q"),
+             ("SP_X_PA_SALE_Q", "PER-AVG-SALE-Q"), ("SP_X_STK_PSF", "0001-AVG-STK-PSF"),
+             ("SP_X_STR", "0001-AVG-STR")]
+SPACE_SUM_LABEL = dict(SPACE_SUM)
+SPACE_SUM_KEYS = list(SPACE_SUM_LABEL)
+SPACE_SUM_WIN = {"TD": "TD", "L7D": "7-DAYS", "L30D": "30-DAYS", "MTD": "MTD"}
+SPACE_KEYS = SPACE_ROW_KEYS + SPACE_DAY_KEYS + SPACE_SUM_KEYS
+
+
+def space_sum_cols(meas):
+    """[(key, band label, [(window, page / export name '0001-AVG-STK-Q 7-DAYS')])], picked only."""
+    have = set(meas)
+    out = []
+    for k, lab in SPACE_SUM:
+        if k in have:
+            ws = ["L30D"] if k == "SP_X_FIX" else list(SPACE_SUM_WIN)
+            out.append((k, lab, [(w, f"{lab} {SPACE_SUM_WIN[w]}") for w in ws]))
+    return out
+
+
+def summ_short(label, col):
+    """A summary column's header-row text: the window under a SPACE SUMMARY band, else win_short."""
+    return col[len(label) + 1:] if col.startswith(f"{label} ") else win_short(col)
+
+
+def k_index(dims, sbands, days, blocks):
+    """Positions of the text STR columns (a number or 'K'), so Excel gets the numbers as numbers."""
+    full = (list(dims) + [c for _l, cs, _s in sbands for c in cs]
+            + [c for _d in days for c in blocks])
+    pre = f"{SPACE_SUM_LABEL['SP_X_STR']} "
+    return {j for j, h in enumerate(full) if h == STR_K_COL or h.startswith(pre)}
 
 
 def expand_space(keys):
@@ -181,7 +235,8 @@ MEAS_LABEL = {**RAW_LABEL,
               "FLR_INSTALLED_FIX": "FLR-INSTALLED_FIX", "FLR_FL_AREA": "FLR-FL_AREA",
               FINAL_MEAS: "FINAL-AREA",
               **{k: v.replace("_", " ") for k, _l, v in SPACE_ROW},
-              **{k: c for k, c in SPACE_DAY.items()}}
+              **{k: c for k, c in SPACE_DAY.items()},
+              **SPACE_SUM_LABEL}
 
 
 def avg_fixture(v):
@@ -394,6 +449,13 @@ def summary_bands(meas, to_date):
     row = [n for _k, n, _v in space_cols(meas)]
     if row:
         out.append(("SPACE", row, "master"))
+    ssum = space_sum_cols(meas)
+    if ssum:
+        wd = window_days(to_date)
+        # The span the widest window reads (30-DAYS); each column's own header names its window.
+        span = f"{_fmt_day(wd['L30D'][-1])} to {_fmt_day(wd['TD'][0])}"
+        for k, lab, cs in ssum:
+            out.append((lab, [c for _w, c in cs], span))
     if picked:
         wd = window_days(to_date)
         for w in WINDOWS:
@@ -744,6 +806,88 @@ def _area_join():
             f"ON sp.ST_CD = TRIM(f.ST_CD) AND sp.MK = UPPER(TRIM(f.MAJ_CAT))")
 
 
+# The SPACE SUMMARY windows besides TD (TD is the day's own value, from the per-day columns).
+XW_WINDOWS = ("L7D", "L30D", "MTD")
+
+
+def space_sum_exprs(xl, fix, den, key, wd, in_mtd):
+    """{column: SQL} for the SPACE SUMMARY bands (see SPACE_SUM). TD reads the hidden per-day
+    __XSQ / __XSV / __XGM (sale side) and __XTQ / __XTV (the picked tags' TOTAL, stock side); a
+    window reads its stage-side totals __XW_* - except the day's AREA, which needs both sides on
+    the same day, so its count / sum over the window's days is spelled out here. AREA > 0 is
+    (SALE-Q + TOTAL STOCK Q) > 0 times PER-PC-AREA, so with no PER-PC-AREA no day has area."""
+    ppc = f"NVL(DIV0({fix}, {den}), 0)"
+
+    def v(x):
+        al = "sa" if x in ("SQ", "SV", "GM") else "st"
+        return lambda d: f'NVL({al}."__X{x}_{key[d]}",0)'
+    SQ, SV, GM, TQ, TV = (v(x) for x in ("SQ", "SV", "GM", "TQ", "TV"))
+    U = lambda d: f"({SQ(d)} + {TQ(d)})"                  # the day's AREA / PER-PC-AREA
+
+    def g(w, d, e):                     # a view's MTD keeps only the days in D0's month
+        return in_mtd(d, e) if w == "MTD" else e
+
+    def cnt_u(w):
+        return "(" + " + ".join(f"IFF({g(w, d, U(d))} > 0, 1, 0)" for d in wd[w]) + ")"
+
+    def sum_u(w):
+        return "(" + " + ".join(f"IFF({g(w, d, U(d))} > 0, {U(d)}, 0)" for d in wd[w]) + ")"
+
+    def tot(side, k, w):
+        return f'NVL({side}."__XW_{k}_{w}",0)'
+
+    def avg_stk(k, w):
+        return f"DIV0({tot('st', f'T{k}S', w)}, {tot('st', f'T{k}C', w)})"
+
+    num = lambda e: f"ROUND({e}, 4)"
+    d0 = wd["TD"][0]
+    out = {}
+    for k, _lab, cs in xl:
+        for w, col in cs:
+            if w == "TD":
+                area = f"({U(d0)} * {ppc})"
+                e = {"SP_X_STK_Q": TQ(d0), "SP_X_STK_V": TV(d0), "SP_X_AREA": area,
+                     "SP_X_GM_V": GM(d0), "SP_X_SALE_V": SV(d0), "SP_X_SALE_Q": SQ(d0),
+                     "SP_X_GP_PSF": f"DIV0({GM(d0)}, {area})",
+                     "SP_X_SALE_PSF": f"DIV0({SV(d0)}, {area})",
+                     "SP_X_PA_SALE_V": SV(d0), "SP_X_PA_SALE_Q": SQ(d0),
+                     "SP_X_STK_PSF": f"DIV0({TV(d0)}, {area})"}.get(k)
+                if k == "SP_X_STR":
+                    tv, sv, gm = TV(d0), SV(d0), GM(d0)
+                    out[col] = (f"IFF({tv} <= 0, '0', IFF({sv} <= 0, 'K', "
+                                f"TO_VARCHAR(ROUND(DIV0({tv}, {sv} - {gm}), 4))))")
+                else:
+                    out[col] = num(e)
+                continue
+            n_area = f"IFF({ppc} > 0, {cnt_u(w)}, 0)"          # days with area > 0
+            avg_area = f"({ppc} * DIV0({sum_u(w)}, {cnt_u(w)}))"
+            sum_area = f"({ppc} * {sum_u(w)})"
+            if k == "SP_X_STK_Q":
+                e = avg_stk("Q", w)
+            elif k == "SP_X_STK_V":
+                e = avg_stk("V", w)
+            elif k == "SP_X_FIX":
+                e = f"DIV0({avg_stk('Q', w)}, NVL({den},0))"
+            elif k == "SP_X_AREA":
+                e = avg_area
+            elif k in ("SP_X_GM_V", "SP_X_SALE_V", "SP_X_SALE_Q"):
+                e = tot("sa", {"SP_X_GM_V": "GM", "SP_X_SALE_V": "SV", "SP_X_SALE_Q": "SQ"}[k], w)
+            elif k in ("SP_X_GP_PSF", "SP_X_SALE_PSF"):
+                e = f"DIV0({tot('sa', 'GM' if k == 'SP_X_GP_PSF' else 'SV', w)}, {sum_area})"
+            elif k in ("SP_X_PA_SALE_V", "SP_X_PA_SALE_Q"):
+                e = f"DIV0({tot('sa', 'SV' if k == 'SP_X_PA_SALE_V' else 'SQ', w)}, {n_area})"
+            elif k == "SP_X_STK_PSF":
+                e = f"DIV0({avg_stk('V', w)}, {avg_area})"
+            else:                       # SP_X_STR
+                atv = avg_stk("V", w)
+                out[col] = (f"IFF({atv} > 0 AND {tot('sa', 'SVC', w)} = 0, 'K', "
+                            f"TO_VARCHAR(ROUND(DIV0({atv}, DIV0({tot('sa', 'SV', w)} - "
+                            f"{tot('sa', 'GM', w)}, {n_area})), 4)))")
+                continue
+            out[col] = num(e)
+    return out
+
+
 def _build(req, view=False, stage1=None):
     """(sql, count_sql, columns, days, dims, tags, measures).
 
@@ -786,13 +930,15 @@ def _build(req, view=False, stage1=None):
     want_str = STR_MEAS in meas
     need_area = bool(psf) or "AVG_AREA" in avgs
     space_day = any(k in meas for k in SPACE_DAY_KEYS) and not month
+    xl = [] if month else space_sum_cols(meas)          # SPACE SUMMARY bands (workbook T..BP)
+    need_x = space_day or bool(xl)
     store_only = bool(getattr(req, "store_only", False))
     dc_only = bool(getattr(req, "dc_only", False))
     v2r = getattr(req, "v2r_plants", None)
     # The windows end on the To date and read their whole span, so the hidden per-day columns cover
     # the shown days AND every window day (at most 31 - MTD on the 31st), and the facts are read
     # from the earliest of them.
-    wd = window_days(b) if wins else {}
+    wd = window_days(b) if (wins or xl) else {}
     hid_days = sorted(set(days).union(*wd.values()), reverse=True)
     a = min(a, hid_days[-1])
     key = {d: d.replace("-", "") for d in hid_days}
@@ -921,7 +1067,7 @@ def _build(req, view=False, stage1=None):
     # SHOWN range, as before - the facts may now be read further back for the windows.
     shown = f'g."__DT" BETWEEN {dq(days[-1])} AND {dq(b)}'
     s_cols = list(dict.fromkeys([*raw, *(c for c, _al in mc_sale),
-                                 *(["SALE_Q", "SALE_V", "GM_V"] if space_day else []),
+                                 *(["SALE_Q", "SALE_V", "GM_V"] if need_x else []),
                                  *(AVG_MEAS[m][0] for m in avgs if AVG_MEAS[m][1] == "sale")]))
     s1 = [f'SUM(f.{c}) AS "__S_{c}"' for c in s_cols]
     s1 += [f'SUM(CASE WHEN sp.HAS_AREA = 1 THEN f.{PSF_MEAS[m][0]} END) AS "__H_{m}"'
@@ -935,10 +1081,12 @@ def _build(req, view=False, stage1=None):
                 f'AS "{day_col(lab(d), MEAS_LABEL[m])}"'
                 for d in days for m in raw]
     sale_sel += [f'SUM(CASE WHEN {shown} THEN g."__S_{c}" END) AS "{al}"' for c, al in mc_sale]
-    if space_day:
-        # The SPACE day columns' inputs, per shown day: sale qty, sale value, GM.
+    x_days = hid_days if xl else days
+    if need_x:
+        # The SPACE day columns' inputs, per shown day (and every window day for the SPACE
+        # SUMMARY bands): sale qty, sale value, GM.
         sale_sel += [f'SUM(CASE WHEN {on_day(d)} THEN g."__S_{c}" END) AS "__X{k}_{key[d]}"'
-                     for d in days for c, k in (("SALE_Q", "SQ"), ("SALE_V", "SV"), ("GM_V", "GM"))]
+                     for d in x_days for c, k in (("SALE_Q", "SQ"), ("SALE_V", "SV"), ("GM_V", "GM"))]
     # Hidden, per shown-or-window day: the PSF numerators (only where the row has area) and the cost
     # of sale STR divides; per window: the AVG_* sale totals.
     sale_sel += [f'SUM(CASE WHEN {on_day(d)} THEN g."__H_{m}" END) AS "__PSF_{m}_{key[d]}"'
@@ -954,6 +1102,18 @@ def _build(req, view=False, stage1=None):
         span = f'g."__DT" BETWEEN {lo} AND {dq(b)}'
         sale_sel += [f'SUM(CASE WHEN {span} THEN g."__S_{AVG_MEAS[m][0]}" END) AS "__W_{m}_{w}"'
                      for m in avgs if AVG_MEAS[m][1] == "sale"]
+
+    def xw_span(w):
+        lo = (f"DATE_TRUNC('MONTH', {anchor})" if view and w == "MTD" else dq(wd[w][-1]))
+        return f'g."__DT" BETWEEN {lo} AND {dq(b)}'
+    # SPACE SUMMARY, per window, aggregated here over the grain x day rows (one row per day) so the
+    # projection does not spell out 30 days per column: the sale / GM / qty totals and how many
+    # days sold (the K test).
+    for w in XW_WINDOWS if xl else ():
+        sp_ = xw_span(w)
+        sale_sel += [f'SUM(CASE WHEN {sp_} THEN g."__S_{c}" END) AS "__XW_{k}_{w}"'
+                     for c, k in (("SALE_Q", "SQ"), ("SALE_V", "SV"), ("GM_V", "GM"))]
+        sale_sel.append(f'COUNT_IF({sp_} AND g."__S_SALE_V" > 0) AS "__XW_SVC_{w}"')
     if not s1:
         s1 = ['COUNT(*) AS "__N"']
     if not sale_sel:
@@ -1011,11 +1171,18 @@ def _build(req, view=False, stage1=None):
             if mode in ("add", "only") and len(tags) > 1:
                 stk_sel.append(f'{total_day(m, d)} AS "{day_col(lab(d), f"{STK_TOTAL}-STK-{m}")}"')
     # The measure conditions' hidden stock columns: the tag (or the total) on the LAST day.
-    if space_day:
-        # ... and the picked tags' TOTAL stock qty / value, per shown day.
-        for d in days:
+    if need_x:
+        # ... and the picked tags' TOTAL stock qty / value, per shown (or window) day.
+        for d in x_days:
             stk_sel.append(f'{total_day("Q", d)} AS "__XTQ_{key[d]}"')
             stk_sel.append(f'{total_day("V", d)} AS "__XTV_{key[d]}"')
+    for w in XW_WINDOWS if xl else ():
+        # ... and the TOTAL stock's average over the days it was above 0, as its sum and count.
+        sp_ = xw_span(w)
+        for k in ("Q", "V"):
+            tot = " + ".join(f'NVL(g."__{k}_{i}",0)' for i in range(len(tags)))
+            stk_sel.append(f'SUM(IFF({sp_} AND ({tot}) > 0, {tot}, 0)) AS "__XW_T{k}S_{w}"')
+            stk_sel.append(f'COUNT_IF({sp_} AND ({tot}) > 0) AS "__XW_T{k}C_{w}"')
     for cid, al in mc_stk:
         kind, t = cid.split(":", 1)
         idx = range(len(tags)) if t == STK_TOTAL else [tags.index(t)]
@@ -1058,6 +1225,8 @@ def _build(req, view=False, stage1=None):
                     "SP_PER_PC_AREA": f"IFF(NVL({den},0) = 0, 0, ROUND({fix} / {den}, 6))"}
         for k, n, _v in space_cols(meas):
             expr_of[n] = row_expr[k]
+        if xl:
+            expr_of.update(space_sum_exprs(xl, fix, den, key, wd, in_mtd))
     expr_of.update({win_col(m, w): avg_expr[f"{m}@{w}"]
                     for w in (WINDOWS if wins else ()) for m in wins})
     # FINAL AREA, then GND, after the windows and before the day blocks - summary_bands' order.
@@ -1102,6 +1271,7 @@ def _build(req, view=False, stage1=None):
     if view:
         if space:
             vname.update({n: v for _k, n, v in space_cols(meas)})
+            vname.update({c: f"{w} {lab}" for _k, lab, cs in xl for w, c in cs})
         vname.update({win_col(m, w): f"{w} {MEAS_LABEL[m]}" for w in (WINDOWS if wins else ())
                       for m in wins})
         vname.update({day_col(lab(d), c): f"{'M' if month else 'D'}{off(d)} {c}"
@@ -1570,7 +1740,8 @@ def _trend_params_body():
             "spaceMeasure": SPACE_MEAS, "spaceDayMeasure": SPACE_DAY_MEAS,
             "spaceDayCols": SPACE_DAY_COLS, "defaultAvgFixture": DEFAULT_AVG_FIXTURE,
             # One pick per SPACE column: once per row, and per day.
-            "spaceRowKeys": SPACE_ROW_KEYS, "spaceDayKeys": SPACE_DAY_KEYS}
+            "spaceRowKeys": SPACE_ROW_KEYS, "spaceDayKeys": SPACE_DAY_KEYS,
+            "spaceSumKeys": SPACE_SUM_KEYS}
 
 
 @router.post("/result")
@@ -1854,7 +2025,7 @@ def trend_export(req: TrendReq, fmt: str = "xlsx"):
     sql, count_sql, cols, days, dims, tags, meas = _build(req)
     blocks = day_cols(tags, meas, _stock_total_mode(req))
     sbands = summary_bands(meas, days[0])
-    summ = [win_short(c) for _l, cs, _s in sbands for c in cs]
+    summ = [summ_short(_l, c) for _l, cs, _s in sbands for c in cs]
     band = [""] * len(dims)
     for label, cs, _s in sbands:
         band += [label] + [""] * (len(cs) - 1)
@@ -1884,7 +2055,7 @@ def trend_export(req: TrendReq, fmt: str = "xlsx"):
                 400, f"{total:,} rows is past Excel's own limit of {XLSX_MAX_ROWS:,} - narrow the "
                      f"stores or the categories, or take it as CSV.")
         cur.execute(sql)
-        k_idx = {j for j, h in enumerate(head) if h == STR_K_COL}
+        k_idx = k_index(dims, sbands, days, blocks)
         fd, path = tempfile.mkstemp(suffix=".xlsx", prefix="day_trend_")
         os.close(fd)
         wb = xlsxwriter.Workbook(path, {"constant_memory": True, "use_zip64": True})
@@ -2082,7 +2253,7 @@ class _XlsxSheet:
         ws.set_column(0, len(head) - 1, 12)
         ws.freeze_panes(2, len(dims))
         self.width = len(head)
-        self.k_idx = {j for j, h in enumerate(head) if h == STR_K_COL}
+        self.k_idx = k_index(dims, sbands, days, blocks)
         self.r = 2
 
     def add(self, row):
@@ -2266,7 +2437,7 @@ def trend_export_split(req: TrendReq, fmt: str = "xlsx"):
     sql, _count_sql, cols, days, dims, tags, meas = _build(req)
     blocks = day_cols(tags, meas, _stock_total_mode(req))
     sbands = summary_bands(meas, days[0])
-    summ = [win_short(c) for _l, cs, _s in sbands for c in cs]
+    summ = [summ_short(_l, c) for _l, cs, _s in sbands for c in cs]
     band = [""] * len(dims)
     for label, cs, _s in sbands:
         band += [label] + [""] * (len(cs) - 1)
