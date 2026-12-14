@@ -214,6 +214,20 @@ def users(user: dict = Depends(require_auth)):
         return []
 
 
+# ── GET /mail-users ────────────────────────────────────────────────────────────────────────────
+@router.get("/mail-users")
+def mail_users(user: dict = Depends(require_auth)):
+    """Active logins that have an email address, for the To / CC pickers of the jobs that send mail
+    (14-Dec-2026). Name + address only; anyone who can open the scheduler may pick from them."""
+    try:
+        rows = sfdb.query(f"""SELECT username, full_name, email FROM {authstore.T['USERS']}
+                               WHERE is_active = TRUE AND email IS NOT NULL AND TRIM(email) <> ''
+                               ORDER BY COALESCE(full_name, username)""", warehouse=sfdb.READ_WH)
+        return out([{k.lower(): v for k, v in r.items()} for r in rows])
+    except Exception:  # noqa: BLE001
+        return []
+
+
 # ── GET /schedules ─────────────────────────────────────────────────────────────────────────────
 def _scope(user, owner_q):
     scope = trim(js_str(owner_q) if truthy(owner_q) else "").lower()

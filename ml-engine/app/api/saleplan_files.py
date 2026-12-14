@@ -99,12 +99,6 @@ _fmt_export("/sf-alloc-report-export", "/sf-alloc-report/export", "ALLOCATION_RE
 _fmt_export("/sf-scm-export", "/sf-scm/export", "SCM_REPORT", default_fmt="csv", perm=("sfwg_mis_scm",))
 
 
-@router.get("/sf-mis-lineage-export")
-async def lineage_export(user: dict = Depends(_x("sfwg_mis_lineage"))):
-    return await stream("GET", "/sf-mis-lineage/export", content_type="text/csv",
-                        default_cd='attachment; filename="MIS_DEPENDENCIES.csv"')
-
-
 @router.get("/sf-mis-majcat-month-export")
 async def majcat_month_export(request: Request, user: dict = Depends(_x("sfwg_mis_majcat_month"))):
     qs = urlencode({"months": str(request.query_params.get("months") or 18)})

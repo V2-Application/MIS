@@ -80,7 +80,7 @@ function CcYesterdayStrip({ data, loading }) {
       <div className="grid gap-3 lg:grid-cols-[1.1fr_1.3fr_1.2fr]">
         <div className={CELL}>
           <Head icon={CalendarCheck2}>D-1 · {prettyDate(data.asOf)}</Head>
-          <div className="hud-num mt-1 font-hud text-[28px] font-semibold leading-tight text-content">{inr(day.saleV, { digits: 2 })}</div>
+          <div className="hm-big hud-num mt-1 font-hud text-[28px] font-semibold leading-tight text-content">{inr(day.saleV, { digits: 2 })}</div>
           <div className="mt-2 flex flex-wrap gap-1.5">
             <Chip label="vs LYSP" value={signedPct(day.vsLysp)} good={day.vsLysp >= 0} />
             <Chip label="vs same weekday LW" value={day.vsLw === null ? null : signedPct(day.vsLw)} good={day.vsLw >= 0} />
@@ -92,7 +92,7 @@ function CcYesterdayStrip({ data, loading }) {
         <div className={CELL}>
           <Head icon={Target}>Month pace</Head>
           <div className="mt-1 flex flex-wrap items-baseline gap-x-3">
-            <span className="hud-num font-hud text-[22px] font-semibold text-content">{inr(month.mtdV)}</span>
+            <span className="hm-big hud-num font-hud text-[22px] font-semibold text-content">{inr(month.mtdV)}</span>
             <span className="hud-num text-[12.5px] text-content-secondary">
               MTD{month.achievement !== null ? ` · ${pct(month.achievement)} of plan to date` : ''}
             </span>

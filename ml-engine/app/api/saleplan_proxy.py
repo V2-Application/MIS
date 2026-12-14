@@ -92,7 +92,6 @@ _SIMPLE = [
     ("GET", "/sf-scm-reports", "/sf-scm/reports"),
     ("POST", "/sf-scm-result", "/sf-scm/result"),
     ("POST", "/sf-scm-values", "/sf-scm/values"),
-    ("GET", "/sf-mis-lineage", "/sf-mis-lineage/objects"),
     ("POST", "/sf-var-kpi-result", "/sf-var-combined/result"),
     ("POST", "/sf-var-kpi-totals", "/sf-var-combined/totals"),
     ("POST", "/sf-var-kpi-summary", "/sf-var-combined/summary"),
@@ -255,39 +254,11 @@ async def alloc_params(request: Request, user: dict = Depends(require_auth)):
     return await proxy(f"/sf-ars-alloc/params{'?' + '&'.join(qs) if qs else ''}")
 
 
-# ── MIS Monitor ───────────────────────────────────────────────────────────────
-@router.get("/sf-mis-monitor-overview")
-async def mon_overview(request: Request, user: dict = Depends(require_auth)):
-    days = _int_clamp(request.query_params.get("days"), 60, 7, 400)
-    return await proxy(f"/sf-mis-monitor/overview?days={days}&refresh={_rf(request)}")
-
-
-@router.get("/sf-mis-monitor-coverage")
-async def mon_coverage(request: Request, user: dict = Depends(require_auth)):
-    qp = request.query_params
-    return await proxy(f"/sf-mis-monitor/coverage?from={_enc(qp.get('from') or '')}&to={_enc(qp.get('to') or '')}"
-                       f"&kind={_enc(qp.get('kind', 'both'))}&refresh={_rf(request)}")
-
-
+# ── MIS Monitor (14-Dec-2026: the page was folded into Home; Home reads /home/freshness) ──────────
 @router.get("/sf-mis-monitor-range-health")
 async def mon_range_health(request: Request, user: dict = Depends(require_auth)):
     qp = request.query_params
     return await proxy(f"/sf-mis-monitor/range-health?from={_enc(qp.get('from') or '')}&to={_enc(qp.get('to') or '')}")
-
-
-@router.get("/sf-mis-monitor-gaps")
-async def mon_gaps(request: Request, user: dict = Depends(require_auth)):
-    qp = request.query_params
-    return await proxy(f"/sf-mis-monitor/gaps?from={_enc(qp.get('from') or '')}&to={_enc(qp.get('to') or '')}"
-                       f"&kind={_enc(qp.get('kind', 'both'))}")
-
-
-@router.get("/sf-mis-monitor-runs")
-async def mon_runs(request: Request, user: dict = Depends(require_auth)):
-    qp = request.query_params
-    days = _int_clamp(qp.get("days"), 30, 1, 365)
-    limit = _int_clamp(qp.get("limit"), 200, 1, 1000)
-    return await proxy(f"/sf-mis-monitor/runs?days={days}&limit={limit}")
 
 
 @router.get("/sf-mis-monitor-health")
@@ -296,26 +267,10 @@ async def mon_health(request: Request, user: dict = Depends(require_auth)):
     return await proxy(f"/sf-mis-monitor/health?days={days}")
 
 
-@router.post("/sf-mis-monitor-cache-clear")
-async def mon_cache_clear(user: dict = Depends(require_permission("sfwg_mis_monitor:manage"))):
-    return await proxy("/sf-mis-monitor/cache/clear", "POST", {})
-
-
-@router.post("/sf-mis-monitor-load-gap")
-async def mon_load_gap(request: Request, user: dict = Depends(require_permission("sfwg_mis_monitor:sync"))):
-    b = await _body(request)
-    b = b if isinstance(b, dict) else {}
-    stores = b.get("stores")
-    body = {"from_date": b.get("from"), "to_date": b.get("to"), "stores": stores if isinstance(stores, list) else [],
-            "triggered_by": "monitor", "operator": user.get("username") or None}
-    # JSON.stringify drops undefined keys: a missing from/to is not sent at all.
-    body = {k: v for k, v in body.items() if not (k in ("from_date", "to_date") and k[:-5] not in b)}
-    return await proxy("/sf-var-combined/load", "POST", body)
-
-
-@router.post("/sf-mis-lineage-drop-orphans")
-async def lineage_drop(user: dict = Depends(require_permission("sfwg_mis_lineage:delete"))):
-    return await proxy("/sf-mis-lineage/drop-orphans", "POST", {})
+@router.post("/mis-freshness-email")
+async def mon_freshness_email(user: dict = Depends(require_permission("sfwg_mis_monitor:manage"))):
+    # No list configured on this server -> the signed-in user's own address (from the token).
+    return await proxy("/mis-freshness/email", "POST", {"fallbackTo": user.get("email") or ""})
 
 
 @router.get("/sf-var-kpi-params")

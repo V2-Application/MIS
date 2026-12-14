@@ -1,8 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Search, Lock, CornerDownLeft, Compass, Sparkles, ArrowRight, Star, History,
-         TrendingUp, TrendingDown, Crown, LayoutGrid } from 'lucide-react';
+import { Search, Lock, CornerDownLeft, Compass, ArrowRight, Star, History, TrendingUp, TrendingDown,
+         Crown, LayoutGrid, CheckCircle2, AlertTriangle, Loader2, IndianRupee, Percent, Store, CalendarRange,
+         Target, MapPin } from 'lucide-react';
 import TodayBar from '../components/home/TodayBar';
+import DataHealth from '../components/home/DataHealth';
+import OpsToday, { RunTimePanel, useHomeOps } from '../components/home/OpsToday';
 import { FOCUS } from '../components/home/CollectionCard';
 import V2Mark from '../components/brand/V2Mark';
 import GlassModal from '../components/hud/GlassModal';
@@ -13,21 +16,25 @@ import { gateOk, kids, pagesUnder, accessiblePages, searchPages } from '../lib/n
 import { readRecent } from '../lib/recentPages';
 import { usePins } from '../lib/pins';
 import { getCcPulse, getCcYesterday } from '../services/commandCenterApi';
+import { getHomeFreshness } from '../services/api';
 import '../components/home/storefloor.css';
 
-/* Home — COMPACT (02-Dec-2026). One screen of useful information instead of a campaign banner:
- *   1. a one-line header: greeting, date / week, page search
- *   2. Today at a glance (week, data feed freshness, month-end, events) - TodayBar
- *   3. Business pulse - yesterday's sale vs LY / last week, GM%, stores, month projection, best and
- *      worst regions - from the Command Center snapshot, ONLY for holders of sfwg_mis_ceo:view
- *   4. every menu section as a dense card of page links, with pinned + recently viewed beside them
- * Everything is derived from the nav tree filtered by the user's permissions, so nobody sees a
- * page or a number they cannot open. */
+/* Home — the MIS control room (14-Dec-2026, replaces the 02-Dec compact Home, the MIS Monitor page
+ * and Dependencies). One screen, top to bottom:
+ *   1. header: greeting, date, ONE overall light (all data fresh / N need attention), page search
+ *   2. Today at a glance: week, month-end, events (TodayBar)
+ *   3. Business pulse: yesterday's sale, GM%, MTD vs plan, projection, regions - Command Center
+ *      snapshot, ONLY for holders of sfwg_mis_ceo:view
+ *   4. Data health (every source the reports read, sale/stock per day) | Operations today (Dump
+ *      Scheduler) - shown to EVERY signed-in user (owner's choice)
+ *   5. Quick access: pinned, recently viewed, and every page the user can open as a compact list
+ * Each panel loads on its own, so a slow source never holds up the page. */
 
-const CARD_ROWS = 8;                 // links shown per section card before "+N more"
+const LIST_ROWS = 6;                 // links shown per menu section before "+N more"
+const FRESH_EVERY_MS = 10 * 60 * 1000;
 
-/** One card per menu folder that holds pages. A folder with sub-folders is opened up one level
- *  (each sub-folder its own card; its loose pages share a card under the folder's own name). The
+/** One block per menu folder that holds pages. A folder with sub-folders is opened up one level
+ *  (each sub-folder its own block; its loose pages share a block under the folder's own name). The
  *  unnamed top-level groups are walked through, so MIS - which sits inside one - is not lost. */
 function buildSections(has) {
   const out = [];
@@ -36,7 +43,6 @@ function buildSections(has) {
     const items = kids(node);
     if (!items.length) return;
     if (!node.label) {                                                      // unnamed top-level group
-      // Its loose pages (Command Center, Dump Scheduler ...) share one card; its folders get their own.
       const loose = pagesUnder(items.filter(i => i.to), has, trail);
       if (loose.length) out.push({ key: 'general', title: 'MIS', icon: node.icon || LayoutGrid, pages: loose });
       items.filter(i => !i.to).forEach(i => visit(i, trail));
@@ -79,18 +85,24 @@ function Delta({ v, label }) {
   const up = v >= 0;
   const Icon = up ? TrendingUp : TrendingDown;
   return (
-    <span className={`inline-flex items-center gap-1 ${up ? 'text-success' : 'text-danger'}`}>
-      <Icon size={12} aria-hidden="true" />{pct(v)} <span className="text-content-muted">{label}</span>
+    <span className={`inline-flex items-center gap-1 rounded-full px-1.5 py-px font-semibold ${up ? 'bg-success/10 text-success' : 'bg-danger/10 text-danger'}`}>
+      <Icon size={11} aria-hidden="true" />{pct(v)} <span className="font-normal opacity-80">{label}</span>
     </span>
   );
 }
 
-function Tile({ label, value, children, title }) {
+/** A KPI card: small label, big number, pills under it. `hero` = the day's lead number. */
+function Tile({ label, value, children, title, icon: Icon, hero = false }) {
   return (
-    <div className="min-w-0 rounded-lg border border-line bg-card px-3 py-2" title={title}>
-      <p className="truncate font-hud text-[10px] font-medium uppercase tracking-[0.16em] text-content-muted">{label}</p>
-      <p className="hm-num mt-0.5 truncate text-lg font-semibold leading-tight text-content">{value}</p>
-      {children && <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] leading-tight">{children}</div>}
+    <div title={title}
+         className={`relative min-w-0 overflow-hidden rounded-xl border px-3.5 py-3 shadow-sm transition hover:shadow-md ${
+           hero ? 'border-brand/30 bg-gradient-to-br from-brand/[0.10] via-card to-card' : 'border-line bg-card'}`}>
+      <span className={`absolute inset-x-0 top-0 h-[3px] ${hero ? 'bg-brand' : 'bg-gradient-to-r from-brand/50 to-transparent'}`} aria-hidden="true" />
+      <p className="flex items-center gap-1.5 truncate font-hud text-[10px] font-medium uppercase tracking-[0.16em] text-content-muted">
+        {Icon && <Icon size={12} aria-hidden="true" className="text-brand" />}{label}
+      </p>
+      <p className={`hm-num hm-big mt-1 truncate leading-tight ${hero ? 'text-brand' : 'text-content'}`}>{value}</p>
+      {children && <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] leading-tight">{children}</div>}
     </div>
   );
 }
@@ -124,68 +136,37 @@ function BusinessPulse() {
           Command Center <ArrowRight size={12} aria-hidden="true" />
         </Link>
       </div>
-      <div className={`grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6 ${state === 'loading' ? 'animate-pulse opacity-60' : ''}`}>
-        <Tile label="Net sale (day)" value={crore(day.saleV)}>
+      <div className={`grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 ${state === 'loading' ? 'animate-pulse opacity-60' : ''}`}>
+        <Tile hero icon={IndianRupee} label="Net sale (day)" value={crore(day.saleV)}>
           <Delta v={day.vsLysp} label="vs LY" />
           <Delta v={day.vsLw} label="vs LW" />
         </Tile>
-        <Tile label="Gross margin" value={pct(day.gmPct, false)} />
-        <Tile label="Stores trading" value={day.stores != null ? day.stores.toLocaleString('en-IN') : '–'} />
-        <Tile label="Month to date" value={crore(month.mtdV)}>
+        <Tile icon={Percent} label="Gross margin" value={pct(day.gmPct, false)} />
+        <Tile icon={Store} label="Stores trading" value={day.stores != null ? day.stores.toLocaleString('en-IN') : '–'} />
+        <Tile icon={CalendarRange} label="Month to date" value={crore(month.mtdV)}>
           {month.achievement != null && <span className="text-content-muted">{pct(month.achievement, false)} of plan</span>}
         </Tile>
-        <Tile label="Month projection" value={crore(month.projectedV)}
+        <Tile icon={Target} label="Month projection" value={crore(month.projectedV)}
               title={month.projectedBasis ? `Projected on the ${month.projectedBasis.toUpperCase()} run-rate` : undefined}>
           <span className="text-content-muted">{month.daysLeft != null ? `${month.daysLeft} days left` : ''}</span>
         </Tile>
-        <Tile label="Regions" value={best ? best.label : '–'}>
+        <Tile icon={MapPin} label="Regions" value={best ? best.label : '–'}>
           {best && <Delta v={best.growth} label="best" />}
-          {worst && <span className="inline-flex items-center gap-1 text-danger"><TrendingDown size={12} aria-hidden="true" />{worst.label} {pct(worst.growth)}</span>}
+          {worst && <span className="inline-flex items-center gap-1 rounded-full bg-danger/10 px-1.5 py-px font-semibold text-danger"><TrendingDown size={11} aria-hidden="true" />{worst.label} {pct(worst.growth)}</span>}
         </Tile>
       </div>
     </section>
   );
 }
 
-function SectionCard({ s, onMore, onPinned }) {
-  const Icon = s.icon || LayoutGrid;
-  const shown = s.pages.slice(0, CARD_ROWS);
-  const rest = s.pages.length - shown.length;
-  return (
-    <li className="hm-panel flex min-w-0 flex-col p-3">
-      <div className="mb-1.5 flex items-center gap-2">
-        <Icon size={14} aria-hidden="true" className="shrink-0 text-brand" />
-        <h3 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-content">
-          {s.title}{s.eyebrow && <span className="ml-1.5 font-normal text-content-muted">· {s.eyebrow}</span>}
-        </h3>
-        <span className="hm-num font-hud text-[10px] text-content-muted">{s.pages.length}</span>
-      </div>
-      <ul className="flex-1">
-        {shown.map(p => (
-          <li key={p.to} className="group/row flex items-center gap-1">
-            <Link to={p.to} className={`min-w-0 flex-1 truncate rounded-sm px-1 py-[3px] text-[13px] text-content-secondary transition-colors hover:bg-raised hover:text-content ${FOCUS}`}>
-              {p.label}
-            </Link>
-            <PinStar path={p.to} size={11} onPinned={onPinned} />
-          </li>
-        ))}
-      </ul>
-      {rest > 0 && (
-        <button type="button" onClick={() => onMore(s)} className={`mt-1 self-start px-1 text-xs font-medium text-brand hover:underline ${FOCUS}`}>
-          +{rest} more
-        </button>
-      )}
-    </li>
-  );
-}
-
-function SideList({ id, icon: Icon, title, empty, pages, onPinned, showAgo }) {
+function SideList({ id, icon: Icon, title, empty, pages, onPinned, showAgo, note }) {
   return (
     <section className="hm-panel p-3" aria-labelledby={id}>
       <h2 id={id} className="hud-title mb-1.5 flex items-center gap-2 text-[0.72rem] tracking-[0.2em]">
         <Icon size={13} aria-hidden="true" className="text-neon-cyan" />{title}
         {pages.length > 0 && <span className="ml-auto font-hud text-[10px] text-content-muted">{pages.length}</span>}
       </h2>
+      {note && <p className="mb-1 text-[11px] leading-relaxed text-content-muted">{note}</p>}
       {pages.length === 0 ? <p className="text-xs leading-relaxed text-content-muted">{empty}</p> : (
         <ol>
           {pages.map(p => (
@@ -203,6 +184,62 @@ function SideList({ id, icon: Icon, title, empty, pages, onPinned, showAgo }) {
   );
 }
 
+/** Every page the user can open, as compact columns of links (the sidebar, flattened). */
+function AllPages({ sections, total, onMore, onPinned }) {
+  return (
+    <section className="hm-panel min-w-0 p-3" aria-labelledby="hm-pages">
+      <h2 id="hm-pages" className="hud-title mb-2 flex items-center gap-2 text-[0.72rem] tracking-[0.2em]">
+        <LayoutGrid size={13} aria-hidden="true" className="text-neon-cyan" />All pages
+        <span className="ml-auto font-hud text-[10px] text-content-muted">{sections.length} sections · {total} pages</span>
+      </h2>
+      <div style={{ columnWidth: 200, columnGap: 20 }}>
+        {sections.map(s => {
+          const Icon = s.icon || LayoutGrid;
+          const rest = s.pages.length - LIST_ROWS;
+          return (
+            <div key={s.key} className="mb-2.5 break-inside-avoid">
+              <p className="mb-0.5 flex items-center gap-1.5 text-[12px] font-semibold text-content">
+                <Icon size={12} aria-hidden="true" className="shrink-0 text-brand" />
+                <span className="truncate">{s.title}</span>
+              </p>
+              <ul>
+                {s.pages.slice(0, LIST_ROWS).map(p => (
+                  <li key={p.to} className="group/row flex items-center gap-1">
+                    <Link to={p.to} className={`min-w-0 flex-1 truncate rounded-sm px-1 py-[2px] text-[12.5px] text-content-secondary hover:bg-raised hover:text-content ${FOCUS}`}>{p.label}</Link>
+                    <PinStar path={p.to} size={11} onPinned={onPinned} />
+                  </li>
+                ))}
+              </ul>
+              {rest > 0 && (
+                <button type="button" onClick={() => onMore(s)} className={`px-1 text-[11.5px] font-medium text-brand hover:underline ${FOCUS}`}>+{rest} more</button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/** The one light in the header: every source fresh, or how many are not. */
+function OverallStatus({ fresh, loading }) {
+  const src = fresh?.sources;
+  if (loading && !src) {
+    return <span className="inline-flex items-center gap-1.5 text-xs text-content-muted"><Loader2 size={13} className="animate-spin" aria-hidden="true" />Checking data…</span>;
+  }
+  if (!src) return null;
+  const n = src.problems || 0;
+  const red = (src.tally?.STALE || 0) + (src.tally?.ERROR || 0) > 0;
+  const cls = !n ? 'border-success/40 bg-success/10 text-success' : red ? 'border-danger/40 bg-danger/10 text-danger' : 'border-warning/40 bg-warning/10 text-warning';
+  const Icon = n ? AlertTriangle : CheckCircle2;
+  return (
+    <a href="#data-health" className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold ${cls} ${FOCUS}`}>
+      <Icon size={14} aria-hidden="true" />
+      {n ? `${n} data source${n > 1 ? 's' : ''} need attention` : `All ${src.total} data sources fresh`}
+    </a>
+  );
+}
+
 export default function Welcome() {
   const { user, hasPermission } = useAuth();
   const navigate = useNavigate();
@@ -215,6 +252,36 @@ export default function Welcome() {
     recent: readRecent().filter(r => allPages.has(r.path) && !pins.includes(r.path)).slice(0, 8)
       .map(r => ({ ...allPages.get(r.path), at: r.at })),
   }), [allPages, pins]);
+  // Nothing pinned yet: offer the first page of each menu section (not already in Recently viewed),
+  // each with its ☆, instead of an empty box.
+  const suggested = useMemo(() => {
+    if (quick.pinned.length) return [];
+    const seen = new Set(quick.recent.map(r => r.to));
+    return sections.map(sec => sec.pages.find(p => !seen.has(p.to))).filter(Boolean).slice(0, 8);
+  }, [sections, quick]);
+
+  const ops = useHomeOps();
+
+  // ── data health (one read shared by the header light and the panel) ──
+  const [fresh, setFresh] = useState(null);
+  const [freshLoading, setFreshLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const loadFresh = useCallback((refresh = false) => {
+    if (refresh) setRefreshing(true);
+    return getHomeFreshness(refresh)
+      .then(r => setFresh(r.data))
+      .catch(() => {})
+      .finally(() => { setFreshLoading(false); setRefreshing(false); });
+  }, []);
+  useEffect(() => {
+    loadFresh(false);
+    const t = setInterval(() => loadFresh(false), FRESH_EVERY_MS);
+    return () => clearInterval(t);
+  }, [loadFresh]);
+  // A link to /#data-health (old Monitor bookmarks, report banners) lands on the panel once it exists.
+  useEffect(() => {
+    if (window.location.hash === '#data-health' && fresh) document.getElementById('data-health')?.scrollIntoView({ block: 'start' });
+  }, [fresh]);
 
   // ── page search ───────────────────────────────────────────────
   const [q, setQ] = useState('');
@@ -253,21 +320,25 @@ export default function Welcome() {
   const dateText = now.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 
   return (
-    <div className="w-full max-w-[2000px] mx-auto flex flex-col gap-4 pb-4">
+    <div className="hm-root w-full max-w-[2000px] mx-auto flex flex-col gap-4 pb-4">
 
-      {/* ── 1. Header: greeting · date · search ── */}
-      <section className="hm-panel relative z-30 flex flex-wrap items-center gap-x-5 gap-y-3 px-4 py-3">
+      {/* ── 1. Header: greeting · overall light · search ── */}
+      <section className="hm-panel relative z-30 flex flex-wrap items-center gap-x-5 gap-y-3 overflow-visible bg-gradient-to-r from-brand/[0.08] via-card to-card px-5 py-4">
         <div className="flex min-w-0 items-center gap-3">
-          <V2Mark size={28} title="" />
+          <V2Mark size={36} title="" />
           <div className="min-w-0 leading-tight">
-            <h1 className="truncate text-lg font-semibold text-content">{greeting}, {name}</h1>
+            <h1 className="truncate text-xl font-bold text-content">{greeting}, {name}</h1>
             <p className="truncate font-hud text-[11px] uppercase tracking-[0.16em] text-content-muted">
               {dateText} · {allPages.size} pages{quick.pinned.length ? ` · ${quick.pinned.length} pinned` : ''}
             </p>
           </div>
         </div>
+        <OverallStatus fresh={fresh} loading={freshLoading} />
 
-        <div className="relative ml-auto w-full max-w-xl flex-1 basis-72">
+        {/* week · month-end · events, in the header line instead of a row of their own */}
+        <div className="min-w-0 flex-1 basis-[420px]" aria-label="Today at a glance"><TodayBar /></div>
+
+        <div className="relative w-full flex-1 basis-64 xl:max-w-sm">
           <label htmlFor="hm-search" className="sr-only">Search pages</label>
           <div className="hm-search relative flex h-10 items-center rounded-full">
             <Search size={16} aria-hidden="true" className="pointer-events-none absolute left-4 text-content-secondary" />
@@ -302,13 +373,32 @@ export default function Welcome() {
         </div>
       </section>
 
-      {/* ── 2. Today at a glance ── */}
-      <section aria-label="Today at a glance"><TodayBar /></section>
-
       {/* ── 3. Business pulse (Command Center readers only) ── */}
       {hasPermission('sfwg_mis_ceo:view') && <BusinessPulse />}
 
-      {/* ── 4. Pages + shortlist ── */}
+      {/* ── 4. Two columns: Data health + Pinned/Recent (wide) | Operations + Run time (narrow) ── */}
+      {/* Below xl (laptop narrow, tablet, phone) the two column wrappers dissolve (display: contents)
+          and the panels stack in reading order: data health, operations, run time, shortlist. */}
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_400px] xl:items-start">
+        <div className="contents xl:flex xl:min-w-0 xl:flex-col xl:gap-4 xl:self-stretch">
+          <div className="order-1 min-w-0 xl:order-none"><DataHealth data={fresh} loading={freshLoading} refreshing={refreshing} onRecheck={() => loadFresh(true)} /></div>
+          {sections.length > 0 && (
+            <div className="order-4 grid gap-4 sm:grid-cols-2 xl:order-none xl:flex-1">
+              <SideList id="hm-pinned" icon={Star} title="Pinned" pages={quick.pinned.length ? quick.pinned : suggested}
+                note={quick.pinned.length ? null : 'Nothing pinned yet. Suggestions below: tap ☆ to keep a page here.'}
+                empty="Tap the ☆ next to any page to keep it here." />
+              <SideList id="hm-recent" icon={History} title="Recently viewed" pages={quick.recent} showAgo
+                empty="Pages you open line up here, newest first." />
+            </div>
+          )}
+        </div>
+        <div className="contents xl:flex xl:min-w-0 xl:flex-col xl:gap-4">
+          <div className="order-2 min-w-0 xl:order-none"><OpsToday ops={ops} /></div>
+          <div className="order-3 min-w-0 xl:order-none"><RunTimePanel ops={ops} /></div>
+        </div>
+      </div>
+
+      {/* ── 5. Every page, full width ── */}
       {sections.length === 0 ? (
         <div className="hm-panel flex flex-col items-center justify-center gap-2 py-8 text-center">
           <Lock size={16} aria-hidden="true" className="text-danger" />
@@ -316,23 +406,7 @@ export default function Welcome() {
           <p className="max-w-sm text-sm text-content-muted">Your account is active but has no page permissions. Ask your administrator to assign a role.</p>
         </div>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px] lg:items-start">
-          <section aria-labelledby="hm-pages" className="min-w-0">
-            <h2 id="hm-pages" className="hud-title mb-2 flex items-center gap-2 text-[0.75rem] tracking-[0.22em]">
-              <Sparkles size={13} aria-hidden="true" className="text-neon-cyan" />All pages
-              <span className="ml-auto font-hud text-[10px] font-medium text-content-muted">{sections.length} sections · {allPages.size} pages</span>
-            </h2>
-            <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-              {sections.map(s => <SectionCard key={s.key} s={s} onMore={setMore} />)}
-            </ul>
-          </section>
-          <div className="flex min-w-0 flex-col gap-3 lg:sticky lg:top-4">
-            <SideList id="hm-pinned" icon={Star} title="Pinned" pages={quick.pinned}
-              empty="Tap the ☆ next to any page to keep it here." />
-            <SideList id="hm-recent" icon={History} title="Recently viewed" pages={quick.recent} showAgo
-              empty="Pages you open line up here, newest first." />
-          </div>
-        </div>
+        <AllPages sections={sections} total={allPages.size} onMore={setMore} />
       )}
 
       <GlassModal open={!!more} onClose={() => setMore(null)} size="xl"

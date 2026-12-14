@@ -156,7 +156,7 @@ function CcKpiTile({ tile, hero = false, onWhy }) {
       </div>
 
       <div className="mt-1 flex items-center justify-between gap-3">
-        <div className={`min-w-0 font-hud font-medium tabular-nums leading-tight tracking-tight text-content ${hero ? 'text-[36px]' : 'text-[30px]'}`}>
+        <div className={`hm-big min-w-0 font-hud font-medium tabular-nums leading-tight tracking-tight text-content ${hero ? 'text-[36px]' : 'text-[30px]'}`}>
           <span className="sr-only">{finalText}</span>
           <span aria-hidden="true">{shown}</span>
         </div>

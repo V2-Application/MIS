@@ -1,18 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarDays, Database, CalendarPlus } from 'lucide-react';
-import { useAuth } from '../../contexts/useAuth';
-import { getHomeFreshness, getHomeEvents } from '../../services/api';
+import { CalendarDays, CalendarPlus } from 'lucide-react';
+import { getHomeEvents } from '../../services/api';
 import { EVENT_KINDS } from './eventKinds';
 import EventsManager from './EventsManager';
 import ProgressRing from '../hud/ProgressRing';
 
 /* "Today at a glance" row on Home — minimal stat cards, most useful first:
  *   calendar  (ISO week · month · fiscal year)
- *   data freshness — is yesterday's sale / stock in? (MIS Monitor verdicts)
  *   event countdowns — sale events, plan freezes, deadlines (admin-kept, per role)
  *   month-end countdown (amber in the last 3 days)
- * Freshness re-checks every 10 min (server caches 5). */
+ * Data freshness moved to Home's Data health panel on 14-Dec-2026. */
 
 function isoWeek(d) {
   const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
@@ -20,13 +18,6 @@ function isoWeek(d) {
   t.setUTCDate(t.getUTCDate() + 4 - day);
   const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
   return Math.ceil(((t - y0) / 86400000 + 1) / 7);
-}
-function ago(ts) {
-  const m = Math.floor((Date.now() - new Date(ts).getTime()) / 60000);
-  if (m < 1) return 'just now';
-  if (m < 60) return `${m}m ago`;
-  const h = Math.floor(m / 60);
-  return h < 24 ? `${h}h ago` : `${Math.floor(h / 24)}d ago`;
 }
 const ymdLocal = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 /** Whole days from today to a YYYY-MM-DD (negative = past). */
@@ -36,7 +27,6 @@ const inDays = n => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n}d`);
 
 /* Tones: only real status (green / amber / red) gets colour — a thin top rule on the card
  * (storefloor.css .hm-stat.is-*); gray / blue / pink stay neutral. */
-const WORST = { green: 0, amber: 1, red: 2 };
 const FOCUS = 'focus:outline-none focus-visible:ring-2 focus-visible:ring-neon-cyan';
 
 /** One stat card: a Link, a button or a plain readout; `tone` marks real status only. */
@@ -80,8 +70,6 @@ function EventChip({ e, style }) {
 const MAX_EVENTS = 3;
 
 export default function TodayBar() {
-  const { hasPermission } = useAuth();
-  const [fresh, setFresh] = useState(null);
   const [events, setEvents] = useState([]);
   const [canEdit, setCanEdit] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -92,15 +80,7 @@ export default function TodayBar() {
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
-    loadEvents();
-    const loadFresh = () => getHomeFreshness()
-      .then(r => setFresh(r.data?.kinds?.length ? r.data : null))
-      .catch(() => {});
-    loadFresh();
-    const t = setInterval(loadFresh, 10 * 60 * 1000);
-    return () => clearInterval(t);
-  }, [loadEvents]);
+  useEffect(() => { loadEvents(); }, [loadEvents]);
 
   const now = new Date();
   const wk = isoWeek(now);
@@ -110,11 +90,9 @@ export default function TodayBar() {
   const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   const left = lastDay - now.getDate();
 
-  const worst = fresh ? fresh.kinds.reduce((w, k) => (WORST[k.level] > WORST[w] ? k.level : w), 'green') : 'green';
 
   let d = 0;
   const delay = () => ({ '--d': `${(d++) * 60 + 120}ms` });
-  const LEVEL_TEXT = { green: 'on time', amber: 'late', red: 'missing' };
 
   return (
     <div className="flex flex-wrap items-stretch gap-2.5">
@@ -123,25 +101,6 @@ export default function TodayBar() {
         <KV k={`${monthName} · ${fy}`}><span className="hm-num">WK {wk}</span></KV>
       </Pod>
 
-      {fresh && (
-        <Pod style={delay()} tone={worst}
-              to={hasPermission('sfwg_mis_monitor:view') ? '/sf-mis-monitor' : undefined}
-              title={fresh.kinds.map(k => `${k.kind === 'sale' ? 'Sale' : 'Stock'}: loaded up to ${short(k.upTo)} — ${k.note}${
-                k.lastLoadedAt ? ` (last load ${ago(k.lastLoadedAt)})` : ''}`).join('\n')}>
-          <Database size={16} aria-hidden="true" strokeWidth={1.6} className={worst === 'red' ? 'text-danger today-shake' : 'text-neon-cyan'} />
-          <KV k="Data feed">
-            <span className="inline-flex flex-wrap items-center gap-x-3">
-              {fresh.kinds.map(k => (
-                <span key={k.kind} className="inline-flex items-center gap-1.5">
-                  <span className={`hm-led is-${k.level}`} aria-hidden="true" />
-                  {k.kind === 'sale' ? 'Sale' : 'Stock'} {short(k.upTo)}
-                  <span className="sr-only"> ({LEVEL_TEXT[k.level] || k.level})</span>
-                </span>
-              ))}
-            </span>
-          </KV>
-        </Pod>
-      )}
 
       <Pod style={delay()} tone={left <= 3 ? 'amber' : 'gray'} title="Days until month end">
         <ProgressRing value={now.getDate()} max={lastDay} size={32} stroke={3} tone={left <= 3 ? 'warning' : 'cyan'}

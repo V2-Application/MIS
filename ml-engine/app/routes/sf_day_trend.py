@@ -138,17 +138,22 @@ SPACE_COLS = [("AVG-FIXTURE", "AVG_FIXTURE"), ("AVG-DENSITY", "AVG_DENSITY"),
               ("PER-PC-AREA", "PER_PC_AREA")]
 CO_DENSITY_TBL = "V2RETAIL.BRONZE.BUDGET_AVG_DENST_CO_DENST"
 DEFAULT_AVG_FIXTURE = 22
-# SPACE DAY COLUMNS (user 2026-12-10) - five more columns at the END of every day's block, on the
+# SPACE DAY COLUMNS (user 2026-12-10) - five more columns at the START of every day's block, on the
 # SPACE band's PER-PC-AREA (so picking them turns the SPACE band on). Day mode only. TOTAL STOCK =
 # the picked stock tags added up (0001 + 0006 on DC-MJ-CLR-TR). Every "isnull(..., 0)" reads 0:
 #   SALE_AREA   = (SALE-Q + TOTAL STOCK Q) x PER-PC-AREA
 #   SALE_PSF    = SALE-V / SALE_AREA          GP_PSF = GM-V / SALE_AREA
 #   TTL_STK_PSF = TOTAL STOCK V / SALE_AREA
-#   STR_K       = 'K' when TOTAL STOCK V > 0 and SALE-V <= 0, else TOTAL STOCK V / (SALE-V - GM-V)
+#   STR_K       = 0 when TOTAL STOCK V <= 0, else 'K' when SALE-V <= 0, else
+#                 TOTAL STOCK V / (SALE-V - GM-V), 0 when that divides by 0
 #                 (text, because of the K; the Excel export writes the numbers as numbers)
+# THE OWNER'S WORKBOOK IS THE SPEC (MRDC_MJ-PSF_09.xlsx, 2026-12-14, the row-3 DRAG / DRAG1
+# columns): each day block opens STR (DAY-WISE), SALE-PSF, 0001-PSF, GP-PSF, 1+6-STK+SALE AREA -
+# so SPACE_DAY_COLS is in that order and day_cols() puts them first. STR there is
+# =IF(STK<=0,0,IF(SALE<=0,"K",IFERROR(STK/(SALE-GM),0))).
 # Underscored names so they never collide with the store-space-plan SALE-PSF / GP-PSF / STR.
 SPACE_DAY_MEAS = "SPACE_DAY"
-SPACE_DAY_COLS = ["SALE_AREA", "SALE_PSF", "GP_PSF", "TTL_STK_PSF", "STR_K"]
+SPACE_DAY_COLS = ["STR_K", "SALE_PSF", "TTL_STK_PSF", "GP_PSF", "SALE_AREA"]
 STR_K_COL = "STR_K"
 # EACH SPACE COLUMN IS ITS OWN PICK (user 2026-12-10: "separate radio button"). SP_ keys, because
 # SALE_PSF / GP_PSF are already the store-space-plan measures' keys. SPACE_MST / SPACE_DAY above are
@@ -358,10 +363,11 @@ def day_cols(tags, meas, stock_total="add"):
         stk = []
     if stock_total in ("add", "only") and len(tags) > 1:
         stk += [f"{STK_TOTAL}-STK-Q", f"{STK_TOTAL}-STK-V"]
-    return (stk + [MEAS_LABEL[m] for m in meas
-                   if m not in AVG_MEAS and m not in GND_MEAS
-                   and m not in (FINAL_MEAS, SPACE_MEAS, SPACE_DAY_MEAS) and m not in SPACE_KEYS]
-            + [c for k, c in SPACE_DAY.items() if k in meas])
+    # The space day columns OPEN the block, as in the owner's workbook (see SPACE_DAY_COLS).
+    return ([c for k, c in SPACE_DAY.items() if k in meas] + stk
+            + [MEAS_LABEL[m] for m in meas
+               if m not in AVG_MEAS and m not in GND_MEAS
+               and m not in (FINAL_MEAS, SPACE_MEAS, SPACE_DAY_MEAS) and m not in SPACE_KEYS])
 
 
 def window_days(to_date):
@@ -1077,8 +1083,8 @@ def _build(req, view=False, stage1=None):
         if c == "SALE_AREA":
             return f"ROUND({area}, 4)"
         if c == STR_K_COL:
-            return (f"IFF({tv} > 0 AND {sv} <= 0, 'K', "
-                    f"TO_VARCHAR(ROUND(DIV0({tv}, {sv} - {gm}), 4)))")
+            return (f"IFF({tv} <= 0, '0', IFF({sv} <= 0, 'K', "
+                    f"TO_VARCHAR(ROUND(DIV0({tv}, {sv} - {gm}), 4))))")
         num = {"SALE_PSF": sv, "GP_PSF": gm, "TTL_STK_PSF": tv}[c]
         return f"IFF({area} > 0, ROUND({num} / {area}, 4), 0)"
 

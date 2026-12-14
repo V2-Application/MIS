@@ -14,7 +14,7 @@ import {
   getDumpSchedules, createDumpSchedule, updateDumpSchedule, deleteDumpSchedule, moveDumpSchedulesToFolder,
   toggleDumpSchedule, runDumpScheduleNow, stopDumpSchedule, getDumpScheduleRuns,
   getDumpRecentRuns, getDumpDayStatus, previewDumpSchedule, getDumpFys, getSfReportSplitLevels, getSfGandolaParams,
-  getDumpInstance, getAdminRoleNames, getDumpUsers,
+  getDumpInstance, getAdminRoleNames, getDumpUsers, getDumpMailUsers,
   listSfMisReports, listSfInvReports, getSfVarKpiParams, getSfBinParams, getAksPpParams,
   misColumnValues, misMasterValues, sfInvReportColValues, sfInvReportValues, getSfBinValues,
   getScmValues, getSfVarPoValues, getSfVarPoPendValues,
@@ -54,6 +54,7 @@ const WEEK_OPTS = Array.from({ length: 53 }, (_, i) => ({ value: String(i + 1), 
 // period picker offers these instead of week numbers.
 import { ownsViewKind, DEFAULT_VIEW_KIND } from '../config/appModule';
 import { currentUsername } from '../services/api';
+import RecipientPicker from '../components/RecipientPicker';
 const FY_MONTHS = ['APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC', 'JAN', 'FEB', 'MAR'];
 const MONTH_OPTS = FY_MONTHS.map(m => ({ value: m, label: m }));
 // The report kinds a schedule can dump. 'plan'/'gap' are the D-Report / D-Gap dump and
@@ -102,6 +103,9 @@ const VIEW_LABELS = {
   // both day-wise facts against their sources and FAILS this run when they are short, so the
   // alert is the red row in the history below rather than a notification system of its own.
   mis_health_check: 'MIS Health Check (no files)',
+  // MIS Monitor > Data Freshness on a cron (14-Dec-2026): every source the reports read, a red run
+  // when one is late / stale, and an optional summary email to the recipients kept in the schedule.
+  mis_freshness_check: 'MIS Data Freshness Check (no files)',
   // The PO Variant Article "Load from proc" on a cron: PO + GRC procs over a rolling N-month
   // window (default 12), which is also what refreshes PENDING. Writes no files.
   mis_var_po_load: 'MIS PO Variant Load (no files)',
@@ -181,6 +185,7 @@ const INV_DATE_RULES = [
 const VIB_VIEW = 'vert_inv_build';
 const MIS_LOAD_VIEW = 'mis_day_load';
 const MIS_HEALTH_VIEW = 'mis_health_check';
+const FRESH_VIEW = 'mis_freshness_check';
 const VAR_PO_LOAD_VIEW = 'mis_var_po_load';
 /* Day Wise Trend's Month mode stock: rebuilds BRONZE.MONTH_WISE_ST_VAR_STOCK for the running month
    and `monthsBack` months before it (db-scripts/525). Writes no files. */
@@ -203,7 +208,7 @@ const AUTO_SALE_DAILY_VIEW = 'aks_auto_sale_daily';
 // They have no format list and no period axis, so the Dumps column gives them their own summary
 // rather than the general one's "— · WK —" (two em-dashes that read as unset settings instead of
 // settings this kind does not have).
-const NO_FILE_VIEWS = new Set(['report_snapshot', KPI_LOAD_VIEW, ART_KPI_LOAD_VIEW, MIS_LOAD_VIEW, MIS_HEALTH_VIEW, VAR_PO_LOAD_VIEW, MONTH_STK_LOAD_VIEW, DAY_VAR_REF_LOAD_VIEW, CC_REBUILD_VIEW, OPEN_STOCK_LOAD_VIEW, DAY_REF_LOAD_VIEW, AUTO_SALE_DAILY_VIEW, AJAY_PIPE_VIEW, 'vert_inv_build']);
+const NO_FILE_VIEWS = new Set(['report_snapshot', KPI_LOAD_VIEW, ART_KPI_LOAD_VIEW, MIS_LOAD_VIEW, MIS_HEALTH_VIEW, FRESH_VIEW, VAR_PO_LOAD_VIEW, MONTH_STK_LOAD_VIEW, DAY_VAR_REF_LOAD_VIEW, CC_REBUILD_VIEW, OPEN_STOCK_LOAD_VIEW, DAY_REF_LOAD_VIEW, AUTO_SALE_DAILY_VIEW, AJAY_PIPE_VIEW, 'vert_inv_build']);
 // The View cell in a narrow column: the "(no files)" half of four of these labels is a whole extra
 // line of wrapping in a table that already says NO FILES in the Dumps column next to it. The full
 // label stays in the modal's kind picker, where it is the only place that fact is stated.
@@ -220,7 +225,7 @@ const PICKER_GROUPS = [
   { title: 'MIS reports', views: ['mis_report', 'inv_report', 'bin_wise', 'day_trend', 'tna', 'var_po_pend', 'var_po_report', 'scm_report', 'alloc_gap', 'stmj_gap', 'alloc_gen_clr'] },
   { title: 'Morning chain · no files', views: ['aks_open_stock_load', 'aks_day_ref_load', 'aks_auto_sale_daily'] },
   { title: 'Loaders & checks · no files', views: ['month_kpi_load', 'month_art_kpi_load', 'mis_day_load',
-    'mis_month_stock_load', 'aks_day_var_ref_load', 'aks_ajay_pipeline', 'mis_cc_rebuild', 'mis_health_check', 'vert_inv_build', 'report_snapshot'] },
+    'mis_month_stock_load', 'aks_day_var_ref_load', 'aks_ajay_pipeline', 'mis_cc_rebuild', 'mis_health_check', 'mis_freshness_check', 'vert_inv_build', 'report_snapshot'] },
 ];
 // Numbered section header for the schedule modal: the form is long, and without these the eye has
 // nothing to tell "what it is" from "what it dumps" from "where and when".
@@ -265,7 +270,7 @@ const TYPE_FAMILY = {
   gandola_report: 'Gandola Report (SP Live)',
   month_kpi_load: 'Loaders & checks (no files)', month_art_kpi_load: 'Loaders & checks (no files)',
   vert_inv_build: 'Loaders & checks (no files)', mis_day_load: 'Loaders & checks (no files)',
-  mis_health_check: 'Loaders & checks (no files)', mis_var_po_load: 'Loaders & checks (no files)', mis_month_stock_load: 'Loaders & checks (no files)',
+  mis_health_check: 'Loaders & checks (no files)', mis_freshness_check: 'Loaders & checks (no files)', mis_var_po_load: 'Loaders & checks (no files)', mis_month_stock_load: 'Loaders & checks (no files)',
   aks_day_var_ref_load: 'Loaders & checks (no files)',
   aks_open_stock_load: 'Morning chain (no files)', aks_day_ref_load: 'Morning chain (no files)',
   aks_auto_sale_daily: 'Morning chain (no files)',
@@ -848,6 +853,7 @@ const FILTER_KEYS_BY_VIEW = {
   [DAY_VAR_REF_LOAD_VIEW]: [],
   [AJAY_PIPE_VIEW]: [],
   [CC_REBUILD_VIEW]: [],
+  [FRESH_VIEW]: [],
   [OPEN_STOCK_LOAD_VIEW]: [],
   [DAY_REF_LOAD_VIEW]: [],
   [AUTO_SALE_DAILY_VIEW]: [],
@@ -1723,6 +1729,8 @@ export default function DumpScheduler() {
         ...(s.VIEW_KIND === 'aks_day_var_ref_load' ? { daysBack: config.daysBack ?? 1, runType: config.runType || 'ACT_SALE' } : {}),
         ...(s.VIEW_KIND === 'aks_ajay_pipeline' ? { monthCount: config.monthCount ?? 5, ajayLevels: Array.isArray(config.levels) ? config.levels : [] } : {}),
         ...(s.VIEW_KIND === 'mis_cc_rebuild' ? { waitMinutes: config.waitMinutes ?? 180 } : {}),
+        ...(s.VIEW_KIND === 'mis_freshness_check'
+          ? { emailTo: config.emailTo || '', emailCc: config.emailCc || '', onlyProblems: !!config.onlyProblems, failOnProblems: config.failOnProblems !== false } : {}),
         ...(s.VIEW_KIND === 'aks_open_stock_load' || s.VIEW_KIND === 'aks_auto_sale_daily' ? { waitMinutes: config.waitMinutes ?? 30 } : {}),
         ...(s.VIEW_KIND === 'aks_day_ref_load' ? { daysBack: config.daysBack ?? 10 } : {}),
         levels: config.levels || [],
@@ -1851,6 +1859,9 @@ export default function DumpScheduler() {
       // to be short, so including it would fail every run by design.
       : form.viewKind === MIS_HEALTH_VIEW
         ? { days: Math.max(2, Math.min(parseInt(restCfg.days, 10) || 7, 90)) }
+      : form.viewKind === FRESH_VIEW
+        ? { emailTo: String(restCfg.emailTo || '').trim(), emailCc: String(restCfg.emailCc || '').trim(), onlyProblems: !!restCfg.onlyProblems,
+            failOnProblems: restCfg.failOnProblems !== false }
       : form.viewKind === VAR_PO_LOAD_VIEW
         ? { monthsBack: Math.max(1, Math.min(parseInt(restCfg.monthsBack, 10) || 12, 26)) }
       : form.viewKind === MONTH_STK_LOAD_VIEW
@@ -2124,6 +2135,8 @@ export default function DumpScheduler() {
         ? `${c.fy || 'current FY'} · ${c.calMonth || 'CURRENT'}`
         : vk === MIS_HEALTH_VIEW
           ? `last ${c.days || 7} days`
+          : vk === FRESH_VIEW
+          ? `every report source${c.emailTo ? ` · email ${c.onlyProblems ? 'on problems ' : 'daily '}to ${c.emailTo}${c.emailCc ? `, cc ${c.emailCc}` : ''}` : ' · no email'}`
           : vk === VAR_PO_LOAD_VIEW
           ? `PO + GRC, last ${c.monthsBack || (typeof c.months === 'number' ? c.months : 12)} months`
           : vk === MONTH_STK_LOAD_VIEW
@@ -2686,6 +2699,12 @@ export default function DumpScheduler() {
     }
     return out;
   }, [schedules, groupOf, orderGroups, subOn, dayCtx]);
+
+  // A status pill hides when its count falls to 0 (a Running job finishes). If that pill was the
+  // active filter the list showed "0 of N" with no visible way out (14-Dec-2026) - fall back to All.
+  useEffect(() => {
+    if (statusFilter !== 'all' && loaded && !counts[statusFilter]) setStatusFilter('all');
+  }, [statusFilter, counts, loaded]);
 
   const visibleSchedules = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -3331,6 +3350,9 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
   const isVib = form.viewKind === VIB_VIEW;
   const isMisLoad = form.viewKind === MIS_LOAD_VIEW;
   const isMisHealth = form.viewKind === MIS_HEALTH_VIEW;
+  const isFresh = form.viewKind === FRESH_VIEW;
+  const [mailUsers, setMailUsers] = useState([]);
+  useEffect(() => { if (isFresh && !mailUsers.length) getDumpMailUsers().then(setMailUsers); }, [isFresh, mailUsers.length]);
   const isVarPoLoad = form.viewKind === VAR_PO_LOAD_VIEW;
   const isMonthStk = form.viewKind === MONTH_STK_LOAD_VIEW;
   const isDayVarRef = form.viewKind === DAY_VAR_REF_LOAD_VIEW;
@@ -4042,6 +4064,29 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
                   POs raised before that keep the pending of their last load.
                 </p>
               </div>
+            ) : isFresh ? (
+              <div className="space-y-2">
+                <div>
+                  <label className={lbl} htmlFor="fresh-to">Email the summary to (To)</label>
+                  <RecipientPicker id="fresh-to" users={mailUsers} value={form.config.emailTo ?? ''}
+                    onChange={v => setCfg('emailTo', v)} placeholder="Pick users or type an email (empty = no email)" />
+                </div>
+                <div>
+                  <label className={lbl} htmlFor="fresh-cc">CC</label>
+                  <RecipientPicker id="fresh-cc" users={mailUsers} value={form.config.emailCc ?? ''}
+                    onChange={v => setCfg('emailCc', v)} placeholder="Pick users or type an email" />
+                </div>
+                <label className="flex items-center gap-2 text-[11px] text-gray-700">
+                  <input type="checkbox" checked={!!form.config.onlyProblems}
+                    onChange={e => setCfg('onlyProblems', e.target.checked)} />
+                  Email only when a source is late, stale or could not be checked (untick to email every day, also when all is OK)
+                </label>
+                <label className="flex items-center gap-2 text-[11px] text-gray-700">
+                  <input type="checkbox" checked={form.config.failOnProblems !== false}
+                    onChange={e => setCfg('failOnProblems', e.target.checked)} />
+                  Mark the run FAILED (red) when a source needs attention
+                </label>
+              </div>
             ) : isMisHealth ? (
               <div>
                 <label className={lbl}>Days to score</label>
@@ -4601,7 +4646,7 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
                 snapshot, and the day trend carries a width resolved at fire time. All three fell
                 through to the general "Weeks" picker, which offered a fiscal-week list that their
                 validate() never reads — a control that looked like a setting and was ignored. */}
-            {isMisHealth || isVarPoLoad || isMonthStk || isDayVarRef || isAjayPipe || isCcRebuild || isChain || isVpp || isTna || isDayTrend || isVib || isStMjGap || isAlcGc ? null : isAllocGap ? (
+            {isMisHealth || isFresh || isVarPoLoad || isMonthStk || isDayVarRef || isAjayPipe || isCcRebuild || isChain || isVpp || isTna || isDayTrend || isVib || isStMjGap || isAlcGc ? null : isAllocGap ? (
               /* WHICH RUN, and normally the answer is "whichever is latest when this fires".
                  Pinning one is for deliberately re-cutting an old run; on a nightly schedule it
                  freezes the job on the session that happened to be current the day it was saved,
@@ -4914,7 +4959,7 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
               tick-list of the store-report's raw/stock/sale. */}
           {/* Day Wise Trend and TNA have their own Format + Split by above (same `levels` field), so
               the store-report Level / Format / Week-wise split / Parallel are hidden for them too. */}
-          {!isKpi && !isMis && !isInv && !isVib && !isMisLoad && !isMisHealth && !isVarPoLoad && !isMonthStk && !isDayVarRef && !isAjayPipe && !isCcRebuild && !isChain && !isVpp && !isBin && !isScm && !isAllocGap && !isStMjGap && !isAlcGc && !isDayTrend && !isTna && (
+          {!isKpi && !isMis && !isInv && !isVib && !isMisLoad && !isMisHealth && !isFresh && !isVarPoLoad && !isMonthStk && !isDayVarRef && !isAjayPipe && !isCcRebuild && !isChain && !isVpp && !isBin && !isScm && !isAllocGap && !isStMjGap && !isAlcGc && !isDayTrend && !isTna && (
           <div className={`grid ${isStorePlan ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'} gap-3`}>
             {!isStorePlan && (
               <div>
@@ -4987,7 +5032,7 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
               nothing. */}
           {/* isScm has neither: no period to split on, and its runner builds no Excel workbooks
               per store, so a thread count would be a control that does nothing. */}
-          {!isStorePlan && !isKpi && !isMis && !isInv && !isVib && !isMisLoad && !isMisHealth && !isVarPoLoad && !isMonthStk && !isDayVarRef && !isAjayPipe && !isCcRebuild && !isChain && !isVpp && !isBin && !isScm && !isAllocGap && !isStMjGap && !isAlcGc && !isDayTrend && !isTna && (
+          {!isStorePlan && !isKpi && !isMis && !isInv && !isVib && !isMisLoad && !isMisHealth && !isFresh && !isVarPoLoad && !isMonthStk && !isDayVarRef && !isAjayPipe && !isCcRebuild && !isChain && !isVpp && !isBin && !isScm && !isAllocGap && !isStMjGap && !isAlcGc && !isDayTrend && !isTna && (
             <div className={`grid ${isPp ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'} gap-3 items-start`}>
               <label className="flex items-start gap-2 text-xs text-gray-600 pt-1">
                 <input type="checkbox" checked={!!form.config.weekSplit}
@@ -5362,6 +5407,16 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
               <span className="font-mono"> GOLD.VW_PO_PENDING_DAILY_SNAP</span> and
               <span className="font-mono"> GOLD.VW_GRC_DAILY_SNAP</span>, refreshed by Snowflake&apos;s own
               tasks (02:15 / 04:00 IST). A run of this schedule does nothing — disable or delete it.
+            </div>
+          ) : isFresh ? (
+            <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] leading-relaxed text-sky-900">
+              <span className="font-semibold">No files, and nothing loaded.</span> This runs the
+              <span className="font-semibold"> MIS Monitor → Data Freshness</span> check: the newest data day and
+              last change of every source the reports read (VBRP, ET_STOCK_DATA, the WH tables, PO / GRC
+              snapshots, TNA, ARS, masters). Each late or stale table is written onto the run, and the run
+              turns red when any needs attention. With recipients set, the same summary is emailed — from this
+              one schedule, so it goes out once however many servers are running. Set it after the morning
+              loads, e.g. 09:30.
             </div>
           ) : isMisHealth ? (
             <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] leading-relaxed text-sky-900">

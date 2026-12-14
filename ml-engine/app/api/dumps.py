@@ -3054,6 +3054,47 @@ def _run_mis_health(job_id, *, days):
     job["current"] = ""
 
 
+def _run_mis_freshness(job_id, *, emailTo, onlyProblems, failOnProblems, emailCc=""):
+    """MIS Monitor > Data Freshness (routes/mis_freshness.py): a fresh check of every source the
+    reports read, an optional email, and a RED run when something is late / stale / unchecked -
+    the same "the red row is the alert" rule as the MIS Health Check above."""
+    job = _job(job_id)
+    job["status"] = "running"
+    job["total"] = 1
+    job["current"] = "checking every source table"
+    out = ml_call("/mis-freshness/scheduled", method="POST", timeout_ms=600_000,
+                  body={"emailTo": emailTo, "emailCc": emailCc, "onlyProblems": onlyProblems}) or {}
+    job["files"] = 1
+    for ln in out.get("lines") or []:
+        job["errors"].append(_clip(js_str(ln)))
+    t = out.get("tally") or {}
+    mail = (f" · emailed {out['emailed']}" if out.get("emailed")
+            else f" · EMAIL FAILED: {out['emailError']}" if out.get("emailError")
+            else " · no email (all OK)" if emailTo and onlyProblems else "")
+    job["note"] = (f"{out.get('total', '?')} sources: {t.get('OK', 0)} OK, {t.get('LATE', 0)} late, "
+                   f"{t.get('STALE', 0)} stale, {t.get('ERROR', 0)} error{mail}")
+    print(f"[mis-freshness] {job['note']}", flush=True)
+    if failOnProblems and out.get("problems"):
+        lines = out.get("lines") or []
+        raise Exception(f"{out['problems']} source(s) need attention: {lines[0] if lines else ''}"
+                        + (f" (+{len(lines) - 1} more)" if len(lines) > 1 else "") + mail)
+    if out.get("emailError"):
+        raise Exception(f"Check passed but the email failed: {out['emailError']}")
+    job["status"] = "done"
+    job["current"] = ""
+
+
+def start_mis_freshness(opts=None):
+    o = opts or {}
+    to = js_str(_opt(o, "emailTo", "") or "")
+    cc = js_str(_opt(o, "emailCc", "") or "")
+    only = truthy(_opt(o, "onlyProblems", False))
+    fail = _opt(o, "failOnProblems", True)
+    fail = True if fail is None or fail is UNDEF else truthy(fail)
+    return start_job("misfreshness", lambda jid: _run_mis_freshness(jid, emailTo=to, onlyProblems=only,
+                                                                    failOnProblems=fail, emailCc=cc))
+
+
 def _clamp_int(v, dflt, lo, hi):
     d = parse_int(v)
     if d is None:

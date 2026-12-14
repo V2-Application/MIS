@@ -25,9 +25,7 @@ import { V2PULSE_ON } from './modules/v2pulse/nav';
 const V2PulseModule = lazy(() => import('./modules/v2pulse'));
 import Login from './pages/Login';
 import Unauthorized from './pages/Unauthorized';
-const SfMisMonitor = lazy(() => import('./pages/SfMisMonitor'));
 const SfCommandCenter = lazy(() => import('./pages/SfCommandCenter'));
-const SfMisLineage = lazy(() => import('./pages/SfMisLineage'));
 const SfBinReport = lazy(() => import('./pages/SfBinReport'));
 const SfMisProductMaster = lazy(() => import('./pages/SfMisProductMaster'));
 const SfVertInvArt = lazy(() => import('./pages/SfVertInvArt'));
@@ -260,9 +258,10 @@ function AppLayout() {
             {/* The MODULE MONITOR. Same permission as the reports it guards, deliberately: anyone
                 who can read an MIS number must be able to see how much of it is actually loaded,
                 and a separate permission would let the two come apart. */}
-            <Route path='/sf-mis-monitor' element={<ProtectedRoute perm='sfwg_mis_monitor:view'><SfMisMonitor /></ProtectedRoute>} />
+            {/* MIS Monitor + Dependencies were folded into Home (14-Dec-2026); old bookmarks land there. */}
+            <Route path='/sf-mis-monitor' element={<Navigate to='/' replace />} />
             <Route path='/sf-mis-command-center' element={<ProtectedRoute perm='sfwg_mis_ceo:view'><SfCommandCenter /></ProtectedRoute>} />
-            <Route path='/sf-mis-lineage' element={<ProtectedRoute perm='sfwg_mis_lineage:view'><SfMisLineage /></ProtectedRoute>} />
+            <Route path='/sf-mis-lineage' element={<Navigate to='/' replace />} />
             {/* Sale / Stock TREND — the same day-wise facts read along the time axis, in either
                 layout. Same permission as the reports: it is the same data, differently shaped. */}
             <Route path='/sf-mis-sale-trend' element={<ProtectedRoute perm='sfwg_mis_sale_trend:view'><SfMisSaleTrend /></ProtectedRoute>} />

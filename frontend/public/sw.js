@@ -8,8 +8,22 @@
      "You are offline" state with the saved conversation instead of the browser's error page.
    - /assets/* (hashed, immutable): cache first.
    - Other same-origin static files (icons, fonts, manifest): stale-while-revalidate.
-   Bump VERSION to drop every old cache on the next activation. */
-const VERSION = 'v1';
+   Bump VERSION to drop every old cache on the next activation.
+   v2 (14-Dec-2026): while a deploy is copying files a hashed asset can be missing for a moment, and
+   the server answers a missing path with index.html (200). v1 cached that HTML under the .css / .js
+   name forever ("Unable to preload CSS for /assets/Welcome-….css" until the cache was cleared).
+   Now an asset is cached only when its body is really that type; v2 drops every v1 cache. */
+const VERSION = 'v2';
+
+/** A real asset, not the SPA's index.html answered for a path that is not there (yet). */
+function isRealAsset(res, pathname) {
+  if (!res.ok) return false;
+  const type = (res.headers.get('content-type') || '').toLowerCase();
+  if (type.includes('text/html')) return false;
+  if (pathname.endsWith('.css')) return type.includes('css');
+  if (pathname.endsWith('.js')) return type.includes('javascript') || type.includes('ecmascript');
+  return true;
+}
 const SHELL = `ask-shell-${VERSION}`;
 const ASSETS = `ask-assets-${VERSION}`;
 const ASSET_MAX = 80;   // hashed names change every deploy: keep the newest, drop the rest
@@ -53,7 +67,7 @@ self.addEventListener('fetch', (e) => {
   if (url.pathname.startsWith('/assets/')) {
     e.respondWith(
       caches.match(req).then((hit) => hit || fetch(req).then((res) => {
-        if (res.ok) {
+        if (isRealAsset(res, url.pathname)) {
           const copy = res.clone();
           caches.open(ASSETS).then((c) => c.put(req, copy).then(() => c.keys())
             .then((keys) => Promise.all(keys.slice(0, Math.max(0, keys.length - ASSET_MAX)).map((k) => c.delete(k)))));

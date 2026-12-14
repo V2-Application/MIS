@@ -37,7 +37,7 @@ import { AlertOctagon, RotateCcw, RefreshCw, Home } from 'lucide-react';
    worth telling apart: the fix is a reload (the deploy moved), not a bug report. */
 const isChunkError = (err) => {
   const m = String((err && (err.message || err.name)) || '');
-  return /Loading chunk|Failed to fetch dynamically imported module|Importing a module script failed|ChunkLoadError/i.test(m);
+  return /Loading chunk|Failed to fetch dynamically imported module|Importing a module script failed|ChunkLoadError|Unable to preload CSS/i.test(m);
 };
 
 export default class ErrorBoundary extends React.Component {

@@ -2,7 +2,8 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import { useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import {
-  Activity, AlertTriangle, BellRing, CheckCircle2, ClipboardList, Filter, Gauge, RotateCcw, Table2, X, XCircle,
+  Activity, AlertTriangle, BellRing, CheckCircle2, ChevronDown, ClipboardList, Filter, Gauge, LayoutDashboard,
+  RotateCcw, Table2, Workflow, X, XCircle,
 } from 'lucide-react';
 import NeonButton from '../components/hud/NeonButton';
 import Badge from '../components/hud/Badge';
@@ -101,6 +102,38 @@ function RowTag({ children }) {
   return <span className="hud-label w-16 shrink-0 !text-[10.5px] text-gold-ink">{children}</span>;
 }
 
+/* 14-Dec-2026 layout: the long scroll became tabs. The choice lives in the URL (?tab=) like every
+   other setting, so a link opens on the same tab. Overview = yesterday, key numbers and alerts side by side. */
+const CC_TABS = [
+  { key: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { key: 'stores', label: 'Stores & regions', icon: Activity },
+  { key: 'breakdown', label: 'Breakdown', icon: Table2 },
+  { key: 'ops', label: 'Operations', icon: Workflow },
+  { key: 'actions', label: 'Action tracker', icon: ClipboardList },
+];
+
+function TabBar({ tabs, value, onChange, badges }) {
+  return (
+    <div role="tablist" aria-label="Command Center sections"
+         className="-mb-px flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
+      {tabs.map(({ key, label, icon: Icon }) => {
+        const on = value === key;
+        return (
+          <button key={key} type="button" role="tab" aria-selected={on} onClick={() => onChange(key)}
+                  className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-[12px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 ${on
+                    ? 'border-brand text-brand' : 'border-transparent text-content-secondary hover:border-line-strong hover:text-content'}`}>
+            <Icon size={14} aria-hidden="true" />
+            {label}
+            {badges?.[key] ? (
+              <span className={`hud-num rounded-full px-1.5 text-[10.5px] ${on ? 'bg-brand text-white' : 'bg-subtle text-content-secondary'}`}>{badges[key]}</span>
+            ) : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function SectionHead({ icon: Icon, title, children }) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -196,7 +229,13 @@ function SfCommandCenter() {
   const canManage = pageCan('manage');
   const canExport = pageCan('export');
   const { motionOK } = useMotionPrefs();
-  const askRef = useRef(null);   // header "Ask" just presses the Ask panel's own launcher button
+  const askRef = useRef(null);
+  const [filtersOpen, setFiltersOpenRaw] = useState(() => { try { return localStorage.getItem('cc.filtersOpen') === '1'; } catch { return false; } });
+  const setFiltersOpen = (f) => setFiltersOpenRaw((o) => {
+    const v = typeof f === 'function' ? f(o) : f;
+    try { localStorage.setItem('cc.filtersOpen', v ? '1' : '0'); } catch { /* private mode */ }
+    return v;
+  });   // header "Ask" just presses the Ask panel's own launcher button
 
   const asOf = sp.get('asof') || pulse?.latest || null;
 
@@ -476,6 +515,17 @@ function SfCommandCenter() {
   };
   const missionFallback = <SkeletonCard lines={6} className="min-h-[320px]" label="Loading stores & regions…" />;
 
+  // Tabs: Stores & regions drops out where it has nothing to show (one store, deep scope), and an
+  // unknown or unavailable ?tab= falls back to Overview, which holds the store / article cards.
+  const tabs = CC_TABS.filter((t) => t.key !== 'stores' || showMap || showBoard);
+  const tab = tabs.some((t) => t.key === sp.get('tab')) ? sp.get('tab') : 'overview';
+  const setTab = (k) => setParams({ tab: k === 'overview' ? null : k });
+  const nFilters = Object.values(node).filter(Boolean).length;
+  const tabBadges = {
+    overview: insights?.insights?.length || 0,
+    actions: actions?.counts?.open || 0,
+  };
+
   return (
     <div className="relative min-h-full min-w-0 space-y-4 overflow-x-hidden p-3 md:p-5">
       <CcPulseBar pulse={pulse} asOf={asOf} onAsOf={(d) => setParams({ asof: d === pulse?.latest ? null : d })}
@@ -485,18 +535,42 @@ function SfCommandCenter() {
                    onBoardPack={() => download('pack', () => exportCcBoardpack({ asof: asOf, ...node, win, cmp, cohort: coh }), `Board_Pack_${asOf}.xlsx`)}
                    onAsk={openAsk} />
 
-      <div className="hud-glass z-20 rounded-xl px-3 py-2.5 shadow-glow-1 md:sticky md:top-0 md:px-4">
+      {/* Pinned toolbar: the three switches, a Filters button and the section tabs - one slim strip.
+          The 30 filter pickers open below it on demand instead of covering the page while scrolling. */}
+      <div className="hud-glass z-20 rounded-xl px-3 pt-2.5 shadow-glow-1 md:sticky md:top-0 md:px-4">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           <Segmented label="Window" options={CC_WINDOWS} value={win} onChange={(v) => setParams({ win: v === 'MTD' ? null : v })} />
           <Segmented label="Compare" options={CC_COMPARES} value={cmp} onChange={(v) => setParams({ cmp: v === 'LYSP' ? null : v })} />
           <Segmented label="Stores" options={CC_COHORTS} value={coh} onChange={(v) => setParams({ coh: v === 'ALL' ? null : v })} />
-          <Badge tone="cyan" className="ml-auto max-w-full normal-case tracking-normal" title="Current scope">
-            <span className="font-hud uppercase tracking-[0.12em] opacity-80">Showing</span>
-            <span className="truncate">{scope}</span>
-          </Badge>
+          <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
+            <Badge tone="cyan" className="max-w-full normal-case tracking-normal" title="Current scope">
+              <span className="font-hud uppercase tracking-[0.12em] opacity-80">Showing</span>
+              <span className="truncate">{scope}</span>
+            </Badge>
+            <button type="button" onClick={() => setFiltersOpen((o) => !o)} aria-expanded={filtersOpen} aria-controls="cc-filters"
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 ${nFilters
+                      ? 'border-brand/70 bg-brand-soft/60 text-brand' : 'border-line-strong text-content-secondary hover:bg-raised hover:text-content'}`}>
+              <Filter size={13} aria-hidden="true" />
+              Filters{nFilters ? ` · ${nFilters}` : ''}
+              <ChevronDown size={13} aria-hidden="true" className={`transition-transform ${filtersOpen ? 'rotate-180' : ''}`} />
+            </button>
+            {filtered && (
+              <NeonButton variant="ghost" size="sm" leftIcon={RotateCcw} className="!h-7 text-gold-ink"
+                          onClick={() => setParams(Object.fromEntries(Object.keys(node).map((k) => [k, null])))}>
+                Clear
+              </NeonButton>
+            )}
+          </div>
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line/70 pt-2">
-          <Filter size={14} className="text-gold-ink" aria-hidden="true" />
+        {filtered && (
+          <div className="mt-2 border-t border-line/70 pt-2">
+            <CcBreadcrumbs trails={trails} onGo={setParams} />
+          </div>
+        )}
+        {filtersOpen && (
+          <div id="cc-filters" className="mt-2 space-y-2 border-t border-line/70 pt-2 md:max-h-[45vh] md:overflow-y-auto">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <span className="w-[14px] shrink-0" aria-hidden="true" />
           <RowTag>Store</RowTag>
           <Pick label="Zone" value={zone} allLabel="All zones" items={options?.zones || []}
                 onChange={(v) => setParams({ zone: v, reg: null, area: null, store: null, state: null })} />
@@ -515,7 +589,7 @@ function SfCommandCenter() {
           <Pick label="Retail zone" value={attrs.zone_retail} allLabel="All" items={fopts?.zoneRetails || []} onChange={(v) => setParams({ zone_retail: v })} />
           <Pick label="Old / New" value={attrs.oldnew} allLabel="All" items={fopts?.oldNew || []} onChange={(v) => setParams({ oldnew: v })} />
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <span className="w-[14px] shrink-0" aria-hidden="true" />
           <RowTag>Product</RowTag>
           <Pick label="Segment" value={seg} allLabel="All segments" items={options?.segs || []}
@@ -536,26 +610,15 @@ function SfCommandCenter() {
           <Pick label="MRP" value={attrs.mrp_band} allLabel="All" items={fopts?.attrs?.mrp_band || []} onChange={(v) => setParams({ mrp_band: v })} />
           <Pick label="Season" value={attrs.season} allLabel="All" items={fopts?.attrs?.season || []} onChange={(v) => setParams({ season: v })} />
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <span className="w-[14px] shrink-0" aria-hidden="true" />
           <RowTag>Grid</RowTag>
           {[['size', 'SZ'], ['range_seg', 'SEG'], ['vendor', 'VND'], ['yarn', 'YRN'], ['fabric', 'WVE'], ['fit', 'FIT'], ['color', 'CLR']].map(([k, l]) => (
             <Pick key={k} label={l} value={attrs[k]} allLabel="All" items={fopts?.attrs?.[k] || []} onChange={(v) => setParams({ [k]: v })} />
           ))}
-          {filtered && (
-            <NeonButton variant="ghost" size="sm" leftIcon={RotateCcw} className="ml-auto !h-7 text-gold-ink"
-                        onClick={() => setParams(Object.fromEntries(Object.keys(node).map((k) => [k, null])))}>
-              Clear filters
-            </NeonButton>
-          )}
         </div>
-        {filtered && (
-          <div className="mt-2 border-t border-line/70 pt-2">
-            <CcBreadcrumbs trails={trails} onGo={setParams} />
-          </div>
-        )}
         {(views.length > 0 || canManage) && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-line/70 pt-2">
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-line/70 pt-2">
             <span className="hud-label mr-1 !text-[10.5px]">My reports</span>
             {views.map((v) => (
               <button key={v.id} type="button" onClick={() => setParams({ rep: repId === v.id ? null : v.id })}
@@ -574,6 +637,11 @@ function SfCommandCenter() {
             )}
           </div>
         )}
+          </div>
+        )}
+        <div className="mt-2 border-t border-line/70">
+          <TabBar tabs={tabs} value={tab} onChange={setTab} badges={tabBadges} />
+        </div>
       </div>
 
       {error && (
@@ -597,14 +665,17 @@ function SfCommandCenter() {
                       onClose={() => setParams({ rep: null })} onDrill={goDrill} />
       )}
 
-      {!deepScope && <CcYesterdayStrip data={yday} loading={loading && !yday} />}
 
-      <section className="space-y-3" aria-label="Key numbers">
+      {tab === 'overview' && (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+          <div className="min-w-0 space-y-4 xl:col-span-8 2xl:col-span-9">
+            {!deepScope && <CcYesterdayStrip data={yday} loading={loading && !yday} />}
+            <section className="space-y-3" aria-label="Key numbers">
         <SectionHead icon={Gauge} title="Key numbers">
           <span className="hud-num text-[11px] text-content-muted">{win} · vs {cmp}{coh !== 'ALL' ? ` · ${coh}` : ''}</span>
         </SectionHead>
         {deepScope && <CcDeepStrip data={drill?.deep ? drill : null} loading={drillLoading} scopeLabel={scope} />}
-        <div className={`grid grid-cols-2 gap-3 lg:grid-cols-4 min-[1800px]:grid-cols-8 ${deepScope ? 'hidden' : ''}`}>
+        <div className={`grid grid-cols-2 gap-3 lg:grid-cols-4 min-[2200px]:grid-cols-8 ${deepScope ? 'hidden' : ''}`}>
           {loading && !tiles.length
             ? Array.from({ length: 8 }, (_, i) => <CcKpiTileSkeleton key={i} />)
             : tiles.map((t, i) => (
@@ -616,16 +687,17 @@ function SfCommandCenter() {
         </div>
         {kpis?.sparkNote && <div className="text-[12px] text-content-muted">{kpis.sparkNote}.</div>}
       </section>
-
-      {!deepScope && (
-        <ErrorBoundary label="operations">
-          <CcOpsBand SectionHead={SectionHead} canManage={canManage} />
-        </ErrorBoundary>
+          </div>
+          <section className="min-w-0 space-y-3 xl:col-span-4 2xl:col-span-3" aria-label="Alerts feed">
+            <div className="xl:sticky xl:top-36 xl:max-h-[calc(100vh-10rem)] xl:overflow-y-auto xl:pr-1">
+              <CcInsightRail data={insights} loading={insLoading} onDrill={goDrill} onAssign={setAssigning} canManage={canManage} />
+            </div>
+          </section>
+        </div>
       )}
 
-      {(showMap || showBoard) && (
+      {tab === 'stores' && (
         <section className="space-y-3" aria-label="Stores & regions">
-          <SectionHead icon={Activity} title="Stores & regions" />
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             {showMap && (
               <div className={`min-w-0 ${showBoard ? 'lg:col-span-8' : 'lg:col-span-12'}`}>
@@ -651,9 +723,8 @@ function SfCommandCenter() {
         </section>
       )}
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        <section className="min-w-0 space-y-3 xl:col-span-8" aria-label="Breakdown">
-          <SectionHead icon={Table2} title="Breakdown" />
+      {tab === 'breakdown' && (
+        <section className="min-w-0 space-y-3" aria-label="Breakdown">
           <CcDrillTable data={drill} by={by} onBy={(b) => setParams({ by: b === 'geo' ? null : b, slice: null, dq: null })}
                         onDrill={goDrill} loading={drillLoading} canExport={canExport} exporting={busyExport === 'drill'}
                         slice={slice} onSlice={(v) => setParams({ slice: v, dq: null, dsort: null, ddesc: null })}
@@ -666,23 +737,24 @@ function SfCommandCenter() {
                           : { kind: 'drill', title: `By ${drill?.childLevel || 'level'} - ${scope}`,
                             params: { asof: asOf, ...node, by, win, cmp, cohort: coh } }), `Breakdown_${scope}_${asOf}.xlsx`)} />
         </section>
-        <section className="min-w-0 space-y-3 xl:col-span-4" aria-label="Alerts feed">
-          <SectionHead icon={BellRing} title="Alerts feed">
-            {!!insights?.insights?.length && <Badge tone="warning" size="sm" dot className="hud-num">{insights.insights.length}</Badge>}
-          </SectionHead>
-          <div className="xl:sticky xl:top-28 xl:max-h-[calc(100vh-8rem)] xl:overflow-y-auto xl:pr-1">
-            <CcInsightRail data={insights} loading={insLoading} onDrill={goDrill} onAssign={setAssigning} canManage={canManage} />
-          </div>
-        </section>
-      </div>
+      )}
 
-      <section className="min-w-0 space-y-3" aria-label="Action tracker">
-        <SectionHead icon={ClipboardList} title="Action tracker" />
-        <CcActionTracker data={actions} status={actStatus} onStatus={setActStatus} canManage={pageCan('edit')}
+      {tab === 'ops' && (
+        <ErrorBoundary label="operations">
+          {deepScope
+            ? <p className="text-[12px] text-content-muted">Operations cover the whole company - clear the style / article and grid filters to see them.</p>
+            : <CcOpsBand SectionHead={SectionHead} canManage={canManage} />}
+        </ErrorBoundary>
+      )}
+
+      {tab === 'actions' && (
+        <section className="min-w-0 space-y-3" aria-label="Action tracker">
+          <CcActionTracker data={actions} status={actStatus} onStatus={setActStatus} canManage={pageCan('edit')}
                          onUpdate={moveAction} loading={!actions} canExport={canExport} exporting={busyExport === 'act'}
                          onExport={() => download('act', () => exportCcTable({ kind: 'actions', params: { status: actStatus } }), `Action_Tracker_${asOf}.xlsx`)}
                          onDrill={(s) => setParams({ ...Object.fromEntries(Object.keys(node).map((k) => [k, s[k] || null])) })} />
-      </section>
+        </section>
+      )}
 
       <CcAssignModal insight={assigning} roles={insights?.roles} scopeLabel={assigning ? scopeLabelOf(assigning.scope) : ''}
                      onSave={saveAction} onClose={() => setAssigning(null)} />

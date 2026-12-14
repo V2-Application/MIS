@@ -48,7 +48,7 @@ log = logging.getLogger("dump-sched")
 APP_MODULE = "planning" if trim(os.getenv("APP_MODULE") or "mis").lower() == "planning" else "mis"
 MIS_VIEW_KINDS = (
     "mis_report", "inv_report", "vert_inv_build",
-    "mis_day_load", "mis_health_check", "mis_var_po_load", "mis_month_stock_load", "mis_cc_rebuild",
+    "mis_day_load", "mis_health_check", "mis_freshness_check", "mis_var_po_load", "mis_month_stock_load", "mis_cc_rebuild",
     "bin_wise", "day_trend", "tna", "var_po_pend", "var_po_report", "scm_report",
     "alloc_gap", "stmj_gap", "alloc_gen_clr",
     "report_snapshot",
@@ -1556,6 +1556,8 @@ def _dispatch(view_kind, config):
         return dm.start_mis_load(config)
     if view_kind == "mis_health_check":
         return dm.start_mis_health(config)
+    if view_kind == "mis_freshness_check":
+        return dm.start_mis_freshness(config)
     if view_kind == "mis_month_stock_load":
         return dm.start_month_stock_load(_defined({"monthsBack": _cfg(config, "monthsBack")}))
     if view_kind == "mis_cc_rebuild":

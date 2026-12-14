@@ -431,6 +431,18 @@ def validate_kind(body, mis_book_plan):
         return done({"monthsBack": _clamp_int(g("monthsBack"), 12, 1, 26)})
     if view_kind == "mis_health_check":
         return done({"days": _clamp_int(g("days"), 7, 2, 90)})
+    if view_kind == "mis_freshness_check":
+        # MIS Monitor > Data Freshness on a cron (14-Dec-2026). Recipients live in the schedule.
+        from ..routes.mis_freshness import parse_recipients
+        try:
+            rcpt = parse_recipients(g("emailTo") or "")
+            cc = [a for a in parse_recipients(g("emailCc") or "") if a.lower() not in {r.lower() for r in rcpt}]
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        if cc and not rcpt:
+            return {"ok": False, "error": "Pick at least one To recipient (CC alone is not enough)"}
+        return done({"emailTo": ", ".join(rcpt), "emailCc": ", ".join(cc), "onlyProblems": truthy(g("onlyProblems")),
+                     "failOnProblems": g("failOnProblems") in (None, UNDEF) or truthy(g("failOnProblems"))})
 
     if view_kind == "vert_inv_build":
         date_rule = trim(or_s(g("dateRule"), "latest"))

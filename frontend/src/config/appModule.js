@@ -9,7 +9,7 @@ export const APP_TITLE = 'V2 MIS';
 
 export const MIS_VIEW_KINDS = [
   'mis_report', 'inv_report', 'vert_inv_build',
-  'mis_day_load', 'mis_health_check', 'mis_var_po_load', 'mis_month_stock_load', 'mis_cc_rebuild',
+  'mis_day_load', 'mis_health_check', 'mis_freshness_check', 'mis_var_po_load', 'mis_month_stock_load', 'mis_cc_rebuild',
   'bin_wise', 'day_trend', 'tna', 'var_po_pend', 'var_po_report', 'scm_report',
   'alloc_gap', 'stmj_gap', 'alloc_gen_clr',
   'report_snapshot',

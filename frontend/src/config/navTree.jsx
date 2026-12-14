@@ -30,7 +30,7 @@ import {
   IndianRupee, TrendingUp, Layers, Settings, Settings2, Warehouse, Layout,
   ShieldCheck, Users,
   UploadCloud, Database, ArrowRightLeft, Gauge, Plus, ListChecks, FileText, Zap,
-  GitCompareArrows, Boxes, Play, Table2, LayoutGrid, LineChart, Activity, Share2,
+  GitCompareArrows, Boxes, Play, Table2, LayoutGrid, LineChart, Share2,
   SlidersHorizontal, ListOrdered, Map as MapIcon,
   ClipboardList, PackageSearch, GraduationCap, Scale, ShoppingCart, PackageOpen, Workflow,
   MonitorSmartphone, Camera,
@@ -154,7 +154,7 @@ export const GROUPS = [
         ] },
         // The 'Allocation' folder (Allocation, ARS Gen × Colour, Allocation Gaps) was taken out of the
         // menu on 08-Dec-2026 at the user's request. The pages, routes, backend and dumps are untouched.
-        { label: 'Masters & Admin', icon: Database, defaultOpen: false, children: [
+        { label: 'Master', icon: Database, defaultOpen: false, children: [
           // Store Master — the SAME page AKASH SIR MODULE mounts at /aks/store-master, because
           // every MIS number is sliced by store attributes and crossing into another module to look
           // one up was pure friction. It is NOT the same data and no longer the same columns: it
@@ -163,8 +163,7 @@ export const GROUPS = [
           // permission. Nothing here reaches the planning master, in either direction.
           { to: '/sf-mis-store-master', label: 'Store Master', icon: Store, perm: 'sfwg_mis_store_master:view' },
           { to: '/sf-mis-product-master', label: 'Product Master', icon: Package, perm: 'sfwg_mis_prod_master:view' },
-          { to: '/sf-mis-lineage', label: 'Dependencies', icon: Database, perm: 'sfwg_mis_lineage:view' },
-          { to: '/sf-mis-monitor', label: 'Monitor', icon: Activity, perm: 'sfwg_mis_monitor:view' },
+          // Dependencies + MIS Monitor left the menu on 14-Dec-2026: their content is the Home dashboard.
         ] },
       ],
       { to: '/sf-dump-scheduler',      label: 'Dump Scheduler',      icon: CalendarClock,

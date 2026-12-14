@@ -413,31 +413,29 @@ def _card_grc():
 
 
 def _card_monitor():
-    from . import sf_mis_monitor as mon
-    ov = mon.overview(days=60, refresh=0)
-    fresh = ov.get("freshestSoundDay") or {}
-    y = (_today() - timedelta(days=1)).isoformat()
-    lag = [k for k in ("sale", "stock") if (fresh.get(k) or "") < y]
-    stale = ov.get("staleRuns") or []
-    runs = ov.get("lastRuns") or {}
-    failed = [k for k, v in runs.items() if str(v.get("status") or "").upper() in ("FAILED", "ERROR")]
-    status = "alert" if lag or failed else ("watch" if stale else "ok")
+    """14-Dec-2026: the 27-source freshness check (Home > Data health) replaced the old two-table
+    monitor page, so the card reads it too - same 15-minute cache, no extra Snowflake work."""
+    from . import mis_freshness as mf
+    v = mf.get_cached(False)
+    t = v.get("tally") or {}
+    items = v.get("items") or []
+    bad = [i for i in items if i.get("status") in ("LATE", "STALE", "ERROR")]
+    day = {i["key"]: i.get("dataDay") for i in items}
+    status = "alert" if t.get("STALE") or t.get("ERROR") else ("watch" if t.get("LATE") else "ok")
     reason = None
-    if lag:
-        reason = f"{' and '.join(lag).capitalize()} not fully loaded for {y}"
-    elif failed:
-        reason = f"Last {', '.join(failed)} load failed"
-    elif stale:
-        reason = f"{len(stale)} load run(s) look stuck"
-    tally = ov.get("tally") or {}
+    if bad:
+        first = bad[0]
+        reason = f"{first['table']}: {(first.get('reasons') or ['needs attention'])[0]}"
+        if len(bad) > 1:
+            reason += f" (+{len(bad) - 1} more)"
     return {
-        "headline": M("Latest complete sale day", fresh.get("sale"), "date"),
-        "lines": [M("Latest complete stock day", fresh.get("stock"), "date"),
-                  M("Incomplete sale days (60 d)", _bad_days(tally.get("sale")), "int"),
-                  M("Incomplete stock days (60 d)", _bad_days(tally.get("stock")), "int"),
-                  M("Stuck load runs", len(stale), "int")],
+        "headline": M("Sources fresh", f"{len(items) - len(bad)} of {len(items)}", "text"),
+        "lines": [M("Late", t.get("LATE", 0), "int"),
+                  M("Stale / could not check", (t.get("STALE") or 0) + (t.get("ERROR") or 0), "int"),
+                  M("Sale (VBRP) up to", day.get("vbrp"), "date"),
+                  M("Stock (ET_STOCK_DATA) up to", day.get("et_stock"), "date")],
         "status": status, "reason": reason,
-        "asOf": ov.get("todayIst"),
+        "asOf": (v.get("checkedAt") or "")[:10] or None,
     }
 
 
@@ -474,8 +472,8 @@ CARDS = [
     ("grc", "Receipts (GRC)", "Sale & Stock", "/sf-mis-majcat-month", "sfwg_mis_majcat_month:view", _card_grc),
     ("scm", "Supply chain", "Purchase & Supply", "/sf-mis-scm", "sfwg_mis_scm:view", _card_scm),
     ("bin", "DC bins", "Sale & Stock", "/sf-bin-report", "sfwg_mis_bin:view", _card_bin),
-    ("monitor", "Data health", "Masters & Admin", "/sf-mis-monitor", "sfwg_mis_monitor:view", _card_monitor),
-    ("masters", "Masters", "Masters & Admin", "/sf-mis-store-master", "sfwg_mis_store_master:view", _card_masters),
+    ("monitor", "Data health", "Home", "/#data-health", None, _card_monitor),
+    ("masters", "Masters", "Master", "/sf-mis-store-master", "sfwg_mis_store_master:view", _card_masters),
 ]
 CARD_META = {k: {"key": k, "title": t, "group": g, "to": to, "perm": p} for k, t, g, to, p, _fn in CARDS}
 

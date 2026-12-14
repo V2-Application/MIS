@@ -29,7 +29,6 @@ from .routes.sf_var_combined import router as sf_var_combined_router
 from .routes.sf_mis_report import router as sf_mis_report_router
 from .routes.sf_mis_trend import router as sf_mis_trend_router
 from .routes.sf_mis_majcat_month import router as sf_mis_majcat_month_router
-from .routes.sf_mis_lineage import router as sf_mis_lineage_router
 from .routes.sf_bin_report import router as sf_bin_report_router
 from .routes.sf_prod_master import router as sf_prod_master_router
 from .routes.sf_vert_inv_art import router as sf_vert_inv_art_router
@@ -49,6 +48,7 @@ from .routes.sf_alloc_report import router as sf_alloc_report_router
 from .routes.sf_alloc_gap import router as sf_alloc_gap_router
 from .routes.sf_stmj_gap import router as sf_stmj_gap_router
 from .routes.sf_mis_monitor import router as sf_mis_monitor_router
+from .routes import mis_freshness as _mis_freshness
 from .routes.sf_ceo import router as sf_ceo_router
 from .routes.sf_ceo_ops import router as sf_ceo_ops_router
 
@@ -125,7 +125,6 @@ app.include_router(sf_mis_report_router, prefix="/sf-mis-report", tags=["sf-mis-
 # Sale Trend / Stock Trend - the same day-wise facts along the time axis.
 app.include_router(sf_mis_trend_router, prefix="/sf-mis-trend", tags=["sf-mis-trend"])
 app.include_router(sf_mis_majcat_month_router, prefix="/sf-mis-majcat-month", tags=["sf-mis-majcat-month"])
-app.include_router(sf_mis_lineage_router, prefix="/sf-mis-lineage", tags=["sf-mis-lineage"])
 app.include_router(sf_bin_report_router, prefix="/sf-bin-report", tags=["sf-bin-report"])
 # PRODUCT MASTER, read-only window onto SILVER.VW_PRODUCT_MASTER.
 app.include_router(sf_prod_master_router, prefix="/sf-prod-master", tags=["sf-prod-master"])
@@ -155,6 +154,8 @@ app.include_router(sf_alloc_gap_router, prefix="/sf-alloc-gap", tags=["sf-alloc-
 # ST-MJ line-item GAP dashboard.
 app.include_router(sf_stmj_gap_router, prefix="/sf-stmj-gap", tags=["sf-stmj-gap"])
 app.include_router(sf_mis_monitor_router, prefix="/sf-mis-monitor", tags=["sf-mis-monitor"])
+# MIS Monitor - Data Freshness: last loaded day / time of every source the reports read (14-Dec-2026).
+app.include_router(_mis_freshness.router, prefix="/mis-freshness", tags=["mis-freshness"])
 # CEO Command Center: reads the nightly MIS_CEO_* snapshot.
 app.include_router(sf_ceo_router, prefix="/sf-ceo", tags=["sf-ceo"])
 # Command Center Operations band (08-Dec-2026): one card per MIS module outside the snapshot.
@@ -263,6 +264,7 @@ async def _sf_keep_warm_startup():
     # (ask_planning_watch.py; ASK_PLANNING_WATCH=false turns it off).
     from .api import ask_planning_watch as _apw
     _apw.start()
+
 
 
 @app.on_event("startup")

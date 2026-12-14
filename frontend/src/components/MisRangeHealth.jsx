@@ -129,10 +129,10 @@ export default function MisRangeHealth({ from, to, showWhenOk = false, className
           )}
 
           <div className="mt-1.5 text-[11px] opacity-80">
-            <Link to="/sf-mis-monitor" className="font-semibold underline underline-offset-2">
-              Open the MIS Monitor
+            <Link to="/#data-health" className="font-semibold underline underline-offset-2">
+              See Data health on Home
             </Link>{' '}
-            to see the full picture and load what is missing.
+            for the full picture of what is loaded.
           </div>
         </div>
 

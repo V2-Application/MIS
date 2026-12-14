@@ -370,6 +370,17 @@ STOCK_TAGS = STOCK_TAGS + [
     "LQ_M58", "LQ_N23", "LQ_N53", "LQ_N80", "LQ_V19", "LQ_V23", "LQ_V24", "LQ_V26", "LQ_W42",
     "LQ_W47", "LQ_W55", "LQ_W57", "LQ_W59", "LQ_X53", "LQ_X55", "LQ_Y05",
 ]
+# ── HUB SIDE OF ZWM_PRD_HUB (db-scripts/624, 14-Dec-2026) ─────────────────────────────────────
+# The same hub-packed HUs as F_HUBPRD / G_HUBPRD, but credited to RWERKS - the HUB that holds them -
+# and INCLUDING the HUs with no receiving store yet, which the *_HUBPRD tags drop. 13-Dec-2026: G HUs
+# with a blank STORE_WERKS were 39.4 L pcs / Rs 88.74 Cr at 21 hubs, missing from this report while
+# the Vertical Inventory (Article) report showed them as HUB_GRT. Same names as that report.
+#   HUB_FRESH   HU_TYPE F        HUB_GRT   HU_TYPE G
+# OVERLAP: HUB_* and *_HUBPRD are the same HUs wherever STORE_WERKS is filled - never add them.
+# At the END for the same reason as every append above: earlier export columns stay put.
+HUB_SIDE_TAGS = ["HUB_FRESH", "HUB_GRT"]
+STOCK_TAGS = STOCK_TAGS + HUB_SIDE_TAGS
+_HUB_SIDE_SET = frozenset(HUB_SIDE_TAGS)
 SALE_MEASURES = ["SALE_V", "SALE_Q", "GM_V", "DISCOUNT_V"]
 # Per window, in the order the month-wise tables emitted them, so an export lines up with one taken
 # before the day-wise switch.
@@ -919,6 +930,8 @@ def tag_family(tag):
         return "LQUA_BIN"
     if kpi.startswith("LQ_"):
         return "LQUA_TYPE"
+    if kpi in _HUB_SIDE_SET:
+        return "HUB"                                 # overlaps HUBPRD - its own family (624)
     if kpi.endswith("_HUBPRD"):
         return "HUBPRD"
     if kpi.endswith("_PRD"):
@@ -963,6 +976,8 @@ def plant_family(tag):
     for pre in ("LQL_", "LQB_", "LQ_"):
         if kpi.startswith(pre):
             return pre[:-1]
+    if kpi in _HUB_SIDE_SET:
+        return "HUB"
     if kpi.endswith("_HUBPRD"):
         return "HUBPRD"
     if kpi.endswith("_PRD"):

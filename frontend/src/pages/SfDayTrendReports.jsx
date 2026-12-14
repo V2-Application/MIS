@@ -301,7 +301,7 @@ export function SfDayTrendReportManager() {
               onChange={v => setDef('measures', [...(isMonth ? allMeas.filter(x => !monthMeas.includes(x) && !isSpace(x)) : []), ...v, ...allMeas.filter(isSpace)])}
               height="max-h-[30rem]" cols={WIDE} /> },
     { id: 'space', label: 'Space', icon: Ruler, count: spaceMeas.length,
-      hint: 'Pick each column on its own: AVG FIXTURE / AVG DENSITY / PER PC AREA once per row after the Group by columns, and five day-wise columns at the end of every day block.',
+      hint: 'Pick each column on its own: AVG FIXTURE / AVG DENSITY / PER PC AREA once per row after the Group by columns, and five day-wise columns at the start of every day block.',
       body: <PickList title="Space columns" groups={spaceGroups(isMonth)} value={spaceMeas} onChange={setSpaceMeas}
               labelOf={measLabel} height="max-h-[30rem]" cols={WIDE} note={SPACE_NOTE}
               footer={(

@@ -7,7 +7,7 @@
     "signed-in user can reach it by typing the URL even when the menu hides it.",
     "inlineGated: permissions a page checks in its own code instead."
   ],
-  "generatedAt": "2026-12-09",
+  "generatedAt": "2026-12-14",
   "routes": {
     "/": [
       "home:view"
@@ -33,15 +33,11 @@
     "/sf-mis/:slug": [
       "sfwg_mis_reports:view"
     ],
-    "/sf-mis-monitor": [
-      "sfwg_mis_monitor:view"
-    ],
+    "/sf-mis-monitor": [],
     "/sf-mis-command-center": [
       "sfwg_mis_ceo:view"
     ],
-    "/sf-mis-lineage": [
-      "sfwg_mis_lineage:view"
-    ],
+    "/sf-mis-lineage": [],
     "/sf-mis-sale-trend": [
       "sfwg_mis_sale_trend:view"
     ],
@@ -151,6 +147,7 @@
       "v2pulse:view"
     ],
     "/design-system": [],
+    "/install": [],
     "/m": [
       "sfwg_mis_ceo:view"
     ]

@@ -163,7 +163,8 @@ export const getSpacePlanSummaryDistinct = (params) =>
 export const getTablePrefs  = (pageId)       => api.get(`/prefs/table/${pageId}`);
 export const saveTablePrefs = (pageId, body) => api.put(`/prefs/table/${pageId}`, body);
 // Home "Today" bar — data freshness light + admin-kept events (planning-service routes/home.js)
-export const getHomeFreshness  = ()         => api.get('/home/freshness', { timeout: 130000 });
+export const getHomeFreshness  = (refresh = false) => api.get('/home/freshness', { params: refresh ? { refresh: 1 } : {}, timeout: 130000 });
+export const getHomeOps        = ()         => api.get('/home/ops', { timeout: 60000 });
 export const getHomeEvents     = (all = false) => api.get('/home/events', { params: all ? { all: 1 } : {} });
 export const createHomeEvent   = (body)     => api.post('/home/events', body);
 export const updateHomeEvent   = (id, body) => api.put(`/home/events/${id}`, body);
@@ -446,18 +447,11 @@ export const getSfAllocColValues = (d, signal) => api.post('/saleplan/sf-alloc-c
 export const getSfAllocFilterValues = (d, signal) => api.post('/saleplan/sf-alloc-filter-values', d, { signal, timeout: 300000 });
 export const exportSfAlloc     = (d, signal) => api.post('/saleplan/sf-alloc-export', d, { responseType: 'blob', signal, timeout: 3600000 });
 // MIS dependencies — the objects behind sale, stock and the KPI windows.
-export const getSfMisLineage    = ()  => api.get('/saleplan/sf-mis-lineage', { timeout: 120000 });
-export const dropSfMisOrphanViews = () => api.post('/saleplan/sf-mis-lineage-drop-orphans', {}, { timeout: 120000 });
-export const exportSfMisLineage = ()  => api.get('/saleplan/sf-mis-lineage-export', { responseType: 'blob', timeout: 120000 });
-export const getSfMisMonitorOverview = (days = 60, refresh = false) => api.get('/saleplan/sf-mis-monitor-overview', { params: { days, refresh: refresh ? 1 : 0 }, timeout: 300000 });
-export const getSfMisMonitorCoverage = (from, to, kind = 'both', refresh = false) => api.get('/saleplan/sf-mis-monitor-coverage', { params: { from, to, kind, refresh: refresh ? 1 : 0 }, timeout: 300000 });
 export const getSfMisRangeHealth     = (from, to)               => api.get('/saleplan/sf-mis-monitor-range-health', { params: { from, to }, timeout: 300000 });
-export const getSfMisMonitorGaps     = (from, to, kind = 'both') => api.get('/saleplan/sf-mis-monitor-gaps', { params: { from, to, kind }, timeout: 300000 });
-export const getSfMisMonitorRuns     = (days = 30, limit = 200) => api.get('/saleplan/sf-mis-monitor-runs', { params: { days, limit }, timeout: 120000 });
-export const clearSfMisMonitorCache  = ()                       => api.post('/saleplan/sf-mis-monitor-cache-clear', {}, { timeout: 30000 });
+// MIS Monitor > Data Freshness: last loaded day / time of every source the reports read.
+export const sendMisFreshnessEmail = () => api.post('/saleplan/mis-freshness-email', {}, { timeout: 180000 });
 /* Loads one gap range through the SAME endpoint the "Load from proc" panel uses — see the
    server-side note. 15 min: the stock proc is ~19.7M rows a day. */
-export const loadSfMisGap = (body) => api.post('/saleplan/sf-mis-monitor-load-gap', body, { timeout: 900000 });
 export const getSyncStoreMasterCount  = () => api.get('/upload/sync-store-master-count');
 export const getSpacePlanResultAgg   = (params)        => api.get('/saleplan/space-plan-result-agg',   { params });
 export const getSpacePlanSavedExport = (params, signal) => api.get('/saleplan/space-plan-saved-export', { params, responseType:'blob', signal });
@@ -570,6 +564,9 @@ export const getDumpInstance      = ()           => api.get('/dump-scheduler/ins
  * answers [] to anyone without admin:manage — who has no Owner picker to fill —
  * so the caller can treat empty as "no picker" without a second permission check.
  */
+/** Active users with an email address, for the To / CC pickers of jobs that send mail. */
+export const getDumpMailUsers     = ()           =>
+  api.get('/dump-scheduler/mail-users').then(r => (Array.isArray(r.data) ? r.data : [])).catch(() => []);
 export const getDumpUsers         = ()           =>
   api.get('/dump-scheduler/users').then(r => (Array.isArray(r.data) ? r.data : [])).catch(() => []);
 /**

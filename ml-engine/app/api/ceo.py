@@ -198,7 +198,8 @@ async def ops_for_user(user, refresh=False, perms=None):
         raise _EngineError(text[:300] or f"HTTP {status}", status)
     data = json.loads(text or "{}")
     have = set(perms if perms is not None else (user.get("permissions") or []))
-    cards = [c for c in data.get("cards") or [] if c.get("perm") in have]
+    # perm None = open to everyone who can open the page (Data health: 14-Dec owner, everyone sees it)
+    cards = [c for c in data.get("cards") or [] if c.get("perm") is None or c.get("perm") in have]
     if "dump_sched:view" in have:
         meta = {"key": "dump", "title": "Dump scheduler", "group": "Dump Scheduler",
                 "to": "/sf-dump-scheduler", "perm": "dump_sched:view"}

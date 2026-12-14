@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { Loader2, Plus, Trash2, Pencil, Copy, Play, Save, Users, Lock, Rows3, Filter, X, Database,
-         Download, FileSpreadsheet, BarChart3, LayoutGrid, CalendarRange } from 'lucide-react';
+         Download, FileSpreadsheet, BarChart3, LayoutGrid, CalendarRange, Warehouse } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { getSfInvReportCatalogue, listSfInvReports, saveSfInvReport, deleteSfInvReport,
          runSfInvReport, startInvBook, misDumpStatus, downloadMisBook } from '../services/api';
@@ -10,6 +10,7 @@ import { sheetRow, sheetsProblem } from '../lib/misBook';
 import { pageCan, pageDenyTitle } from '../services/permGate';
 import { copyText } from '../lib/clipboard';
 import { PickList } from './SfMisReports';
+
 import MisConditions from '../components/MisConditions';
 import { ReportListHeader, ReportListEmpty, ReportCard } from '../components/ReportList';
 import { BuilderHeader, BuilderIdentity, BuilderFrame, BuilderCard, BuilderFooter } from '../components/ReportBuilder';
@@ -29,6 +30,8 @@ const PM = 'PM:';
 // Store / product-master columns read by name - the Group-by panel's group heading says which master.
 const dimLabel = (d) => DIM_LABEL[d] || (d.startsWith(PM) || d.startsWith('SM:') ? d.slice(3) : d);
 const same = (v) => v;
+// Filters picked on their own builder tab (Scope / SLOC), so the "+ add a filter" bar leaves them out.
+const OWN_TAB_FILTERS = ['ART_TYPE', 'SLOC'];
 
 const currentUser = () => {
   try {
@@ -169,7 +172,7 @@ export function SfInvReportManager() {
     setPreview(null);
     const e = JSON.parse(JSON.stringify(r));
     e.condRows = condsFromDef({ dim_filters: e.definition.dim_filters, col_filters: e.definition.col_filters });
-    e.filterCols = Object.keys(e.definition.filters || {}).filter(c => c !== 'ART_TYPE');
+    e.filterCols = Object.keys(e.definition.filters || {}).filter(c => !OWN_TAB_FILTERS.includes(c));
     setEditing(e);
   };
   const allDims = useMemo(() => Object.values(cat?.dims || {}).flat(), [cat]);
@@ -347,6 +350,9 @@ export function SfInvReportManager() {
     : !(d.plan_months || []).length ? 'Pick at least one month.'
     : gridSel.length && !gridMvgr ? 'A grid report needs M_FAB_MAIN_MVGR_1 as a grid column for plan KPIs.' : '';
   const artOpts = cat.options?.ART_TYPE || [];
+  // SLOC list is read from the as-of day's stock (catalogue options), so a new SLOC shows on its own.
+  const slocSel = d.filters?.SLOC || [];
+  const slocOpts = cat.options?.SLOC || [];
   const sections = [
     { id: 'rows', label: 'Rows', icon: Rows3, count: d.group_by.length,
       hint: 'What one row of the report is. Columns appear in the order you pick them; stock is summed over everything not picked.',
@@ -394,6 +400,19 @@ export function SfInvReportManager() {
                     : `All ${artOpts.length} article types.`}
                 </p>
               )} /> },
+    /* SLOC: a saved filter on the storage location, same as Art type. The list is whatever SLOCs
+       the as-of day holds (0001, 0099, ...), so nothing here is hard-coded. Picks nothing = every SLOC. */
+    { id: 'sloc', label: 'SLOC', icon: Warehouse, count: slocSel.length,
+      hint: 'Narrow the report to some storage locations. Adds no column (tick SLOC under Group by for one); nothing picked means every SLOC.',
+      body: <PickList title="SLOC" groups={{ '': slocOpts }} value={slocSel}
+              labelOf={same} onChange={v => setFilter('SLOC', v)} height="max-h-[30rem]" cols={WIDE}
+              footer={(
+                <p className="text-[11px] text-gray-500">
+                  {!slocOpts.length ? 'no storage locations loaded for this as-of day'
+                    : slocSel.length ? `Narrowed to ${slocSel.length} of ${slocOpts.length} storage locations.`
+                    : `All ${slocOpts.length} storage locations.`}
+                </p>
+              )} /> },
   ];
   const drop = (k) => (o) => setDef(k, (d[k] || []).filter(x => x !== o));
   const summary = [
@@ -403,6 +422,7 @@ export function SfInvReportManager() {
     { key: 'plan_measures', sec: 'plan', title: 'Plan KPIs', items: planSel, labelOf: m => cat.planLabels?.[m] || m, remove: drop('plan_measures') },
     { key: 'plan_months', sec: 'plan', title: 'Plan months', items: d.plan_months || [], labelOf: t => planMonthLabel(t, cat.asOf), remove: drop('plan_months') },
     { key: 'art_type', sec: 'scope', title: 'Art type', items: artSel, remove: (o) => setFilter('ART_TYPE', artSel.filter(x => x !== o)) },
+    { key: 'sloc', sec: 'sloc', title: 'SLOC', items: slocSel, remove: (o) => setFilter('SLOC', slocSel.filter(x => x !== o)) },
   ];
   const closeEditor = () => { setEditing(null); setPreview(null); };
   return (
@@ -421,7 +441,7 @@ export function SfInvReportManager() {
           <select value="" onChange={e => { const c = e.target.value; if (c) setEditing(x => ({ ...x, filterCols: [...(x.filterCols || []), c] })); }}
             className="text-[11px] px-2 py-1 rounded-full border border-dashed border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800">
             <option value="">+ add a filter</option>
-            {(cat.filterCols || []).filter(c => c !== 'ART_TYPE' && !(editing.filterCols || []).includes(c)).map(c => <option key={c} value={c}>{c}</option>)}
+            {(cat.filterCols || []).filter(c => !OWN_TAB_FILTERS.includes(c) && !(editing.filterCols || []).includes(c)).map(c => <option key={c} value={c}>{c}</option>)}
           </select>
         )}>
         <div className="space-y-3">

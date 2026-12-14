@@ -801,3 +801,13 @@ body :is(code, pre, kbd, samp, .font-mono, .font-mono *) {
   font-family: Consolas, 'Cascadia Mono', ui-monospace, monospace !important;
 }
 .home-calibri .home-title, .home-calibri .home-title * { font-size: 12pt !important; }
+/* Home on a phone / small tablet (14-Dec-2026, user: "mobile friendly use layout different"): 8pt is
+   below readable at arm's length, so Home alone reads at 10pt under 640px (the /m Ask app has its own
+   phone scale). Headline numbers grow with it (rule below). Desktop stays 8pt. */
+@media (max-width: 640px) {
+  html body .hm-root.hm-root, html body .hm-root.hm-root * { font-size: 10pt !important; }
+  html body .hm-root .hm-big.hm-big, html body .hm-root .hm-big.hm-big * { font-size: 15pt !important; }
+}
+/* Home dashboard headline numbers (14-Dec-2026, user: "looks attractive more") - the KPI values and the
+   ring centres only, at the greeting's 12pt. Labels, tables and everything else stay 8pt. */
+html body .hm-big.hm-big, html body .hm-big.hm-big * { font-size: 12pt !important; font-weight: 700; }

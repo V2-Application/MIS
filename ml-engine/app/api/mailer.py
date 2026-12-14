@@ -10,6 +10,7 @@ Nothing here touches the network on import. Callers that send unattended check m
 first so a box with no SMTP_USER stays silent instead of logging an auth failure on every run.
 """
 import os
+import re
 import smtplib
 import socket
 import ssl
@@ -47,6 +48,12 @@ class MailError(Exception):
         self.response = response
 
 
+def _addrs(v) -> list:
+    """'a@x, b@y' or a list -> ['a@x', 'b@y']: SMTP needs one RCPT per address, not the header text."""
+    items = v if isinstance(v, (list, tuple)) else re.split(r"[,;]", str(v or ""))
+    return [str(a).strip() for a in items if str(a).strip()]
+
+
 def send_mail(to, subject, html, *, cc=None, from_addr=None) -> None:
     """One message, one connection - createTransporter().sendMail() in mailer.js. Raises MailError.
     Same positional signature as auth.py's send_mail(to, subject, html), so it can switch to this."""
@@ -58,7 +65,7 @@ def send_mail(to, subject, html, *, cc=None, from_addr=None) -> None:
     msg["From"] = from_addr or ""
     msg["To"] = to or ""
     if cc:
-        msg["Cc"] = ", ".join(cc)
+        msg["Cc"] = ", ".join(_addrs(cc))
     msg["Subject"] = subject
     msg.set_content("This message is HTML only.")
     msg.add_alternative(html, subtype="html")
@@ -78,7 +85,7 @@ def send_mail(to, subject, html, *, cc=None, from_addr=None) -> None:
             user, pwd = os.getenv("SMTP_USER"), os.getenv("SMTP_PASS")
             if user:
                 smtp.login(user, pwd or "")
-            smtp.send_message(msg, from_addr=from_addr or None, to_addrs=[to] + list(cc or []))
+            smtp.send_message(msg, from_addr=from_addr or None, to_addrs=_addrs(to) + _addrs(cc))
         finally:
             try:
                 smtp.quit()
