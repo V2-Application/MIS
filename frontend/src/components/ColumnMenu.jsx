@@ -20,6 +20,7 @@ import { createPortal } from 'react-dom';
 import { Loader2, Search, ChevronDown, Filter, ArrowUp, ArrowDown } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { IN_OP, IS_LIST, LIKE_OPS, TXT_OPS, NUM_OPS, MAX_IN_VALUES } from '../lib/misConds';
+import { cssRect, viewH, viewW } from '../lib/uiZoom';
 
 export default function ColumnMenu({ col, label, meas, sortCol, sortDir, onSort, cond, onCond,
                                     loadValues, ops: opsIn }) {
@@ -46,13 +47,13 @@ export default function ColumnMenu({ col, label, meas, sortCol, sortDir, onSort,
      top is clamped so the whole menu fits, and re-measured once it has rendered (and again when the
      operator changes its height), because the estimate before the first open is only an estimate. */
   const place = useCallback(() => {
-    const r = btn.current?.getBoundingClientRect();
+    const r = (btn.current ? cssRect(btn.current) : undefined);
     if (!r) return;
     const W = 268;
     const H = box.current?.offsetHeight || 420;
-    const top = Math.min(Math.round(r.bottom + 4), window.innerHeight - H - 8);
+    const top = Math.min(Math.round(r.bottom + 4), viewH() - H - 8);
     setPos({ top: Math.max(8, top),
-             left: Math.round(Math.min(Math.max(8, r.right - W), window.innerWidth - W - 8)) });
+             left: Math.round(Math.min(Math.max(8, r.right - W), viewW() - W - 8)) });
   }, []);
 
   // Once the box exists its real height is known, so the clamp above stops being a guess. `op` is

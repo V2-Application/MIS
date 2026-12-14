@@ -10,6 +10,7 @@
    Positioned under the header cell, flipped / clamped to stay on screen. Rendered in a
    portal so the grid's overflow never clips it. */
 import React, { useLayoutEffect, useRef, useState } from 'react';
+import { viewH, viewW } from '../lib/uiZoom';
 import { createPortal } from 'react-dom';
 import { Sigma, ListOrdered, AlertTriangle, Database } from 'lucide-react';
 
@@ -28,7 +29,7 @@ export default function ColumnAlgoTip({ label, algo, rect }) {
     const el = ref.current;
     if (!el) return;
     const w = el.offsetWidth, h = el.offsetHeight;
-    const vw = window.innerWidth, vh = window.innerHeight;
+    const vw = viewW(), vh = viewH();
     let left = rect.left + rect.width / 2 - w / 2;
     left = Math.max(8, Math.min(left, vw - w - 8));
     let top = rect.bottom + 6;

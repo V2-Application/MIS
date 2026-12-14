@@ -27,6 +27,7 @@
        nothing is a slow way to ask for no filter.
    ------------------------------------------------------------------------- */
 import React, { useState, useEffect, useMemo } from 'react';
+import { viewW } from '../lib/uiZoom';
 import { createPortal } from 'react-dom';
 import { ChevronUp, ChevronDown } from 'lucide-react';
 
@@ -73,7 +74,7 @@ export default function FilterDropdown({
     onClose();
   };
 
-  const left = Math.min(rect.left, window.innerWidth - 230);
+  const left = Math.min(rect.left, viewW() - 230);
   const top  = rect.bottom + 2;
 
   return createPortal(

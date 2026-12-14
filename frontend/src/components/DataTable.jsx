@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { getTablePrefs, saveTablePrefs } from '../services/api';
 import { OrderedPicker } from './MonthRefPivot';
 import ColumnAlgoTip from './ColumnAlgoTip';
+import { cssRect, toCss, viewH, viewW } from '../lib/uiZoom';
 
 /* ─────────────────────────────────────────────
    Loading placeholder that keeps the table's shape.
@@ -249,7 +250,7 @@ export function ColFilterDropdown({ colKey, colLabel, anchorRect, allData, colFi
 
   const dropW = 210;
   let left = anchorRect.left;
-  if (left + dropW > window.innerWidth - 8) left = window.innerWidth - dropW - 8;
+  if (left + dropW > viewW() - 8) left = viewW() - dropW - 8;
   if (left < 8) left = 8;
 
   /* Vertical fit — the footer (Clear / Cancel / OK) must stay on screen. Opening at
@@ -260,11 +261,11 @@ export function ColFilterDropdown({ colKey, colLabel, anchorRect, allData, colFi
      (not the footer) absorbs the difference — see the flex rules on it below. */
   
   const GAP = 3, EDGE = 8, WANT = 240;
-  const spaceBelow = window.innerHeight - anchorRect.bottom - GAP - EDGE;
+  const spaceBelow = viewH() - anchorRect.bottom - GAP - EDGE;
   const spaceAbove = anchorRect.top - GAP - EDGE;
   const flipUp     = spaceBelow < WANT && spaceAbove > spaceBelow;
   const vPos = flipUp
-    ? { bottom: Math.max(EDGE, window.innerHeight - anchorRect.top + GAP), maxHeight: Math.max(160, spaceAbove) }
+    ? { bottom: Math.max(EDGE, viewH() - anchorRect.top + GAP), maxHeight: Math.max(160, spaceAbove) }
     : { top: anchorRect.bottom + GAP, maxHeight: Math.max(160, spaceBelow) };
 
   return (
@@ -694,7 +695,7 @@ export default function DataTable({
   const algoTimer = useRef(null);
   const showAlgo = (col, el) => {
     clearTimeout(algoTimer.current);
-    algoTimer.current = setTimeout(() => setAlgoTip({ col, rect: el.getBoundingClientRect() }), 180);
+    algoTimer.current = setTimeout(() => setAlgoTip({ col, rect: cssRect(el) }), 180);
   };
   const hideAlgo = () => { clearTimeout(algoTimer.current); setAlgoTip(null); };
   useEffect(() => () => clearTimeout(algoTimer.current), []);
@@ -1029,7 +1030,7 @@ export default function DataTable({
     const onMove = ev => {
       if (!resizingRef.current) return;
       const { key: k, startX, startW: sw } = resizingRef.current;
-      setColWidths(prev => ({ ...prev, [k]: Math.max(50, sw + (ev.clientX - startX)) }));
+      setColWidths(prev => ({ ...prev, [k]: Math.max(50, sw + toCss(ev.clientX - startX)) }));
     };
     const onUp = () => {
       resizingRef.current = null;
@@ -1128,7 +1129,7 @@ export default function DataTable({
 
   const openFilter = (col, e) => {
     e.stopPropagation();
-    const rect = e.currentTarget.getBoundingClientRect();
+    const rect = cssRect(e.currentTarget);
     /* filterKey: the column filters on another field (Month shows Dec-25 but filters on
        MONTH_DATE, which carries the year); filterLabel: how its values read in the list. */
     setFilterAnchor({ key: col.filterKey || col.key, colLabel: col.label, anchorRect: rect,

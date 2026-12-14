@@ -11,6 +11,7 @@
 import { Children, cloneElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useMotionPrefs } from '../../lib/motionPrefs';
+import { cssRect, viewH, viewW } from '../../lib/uiZoom';
 
 const GAP = 8;
 const MARGIN = 8;
@@ -61,9 +62,9 @@ export default function Tooltip({ content, placement = 'top', delay = 300, disab
   // Measure before paint: pick a side that fits, then clamp into the viewport.
   useLayoutEffect(() => {
     if (!open || !triggerRef.current || !bubbleRef.current) return;
-    const t = triggerRef.current.getBoundingClientRect();
-    const b = bubbleRef.current.getBoundingClientRect();
-    const vw = window.innerWidth; const vh = window.innerHeight;
+    const t = cssRect(triggerRef.current);
+    const b = cssRect(bubbleRef.current);
+    const vw = viewW(); const vh = viewH();
     let p = compute(placement, t, b);
     if (!fits(p, b, vw, vh)) {
       const alt = compute(OPPOSITE[placement] || 'bottom', t, b);

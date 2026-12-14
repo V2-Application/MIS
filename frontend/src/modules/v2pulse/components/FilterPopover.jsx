@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader2, Search, X } from 'lucide-react';
+import { cssRect, viewH, viewW } from '../../../lib/uiZoom';
 
 /* Excel-style column filter: a searchable tick-list of the column's values (with counts when the
    server gives them), and for number columns a condition (>, >=, <, <=, =, between).
@@ -41,10 +42,10 @@ export default function FilterPopover({ anchor, title, load, selected = [], nume
   }, [anchor, onClose]);
 
   const pos = useMemo(() => {
-    const r = anchor?.getBoundingClientRect();
+    const r = (anchor ? cssRect(anchor) : undefined);
     if (!r) return { top: 80, left: 80 };
     const w = 280;
-    return { top: Math.min(r.bottom + 4, window.innerHeight - 380), left: Math.max(8, Math.min(r.left - 120, window.innerWidth - w - 8)) };
+    return { top: Math.min(r.bottom + 4, viewH() - 380), left: Math.max(8, Math.min(r.left - 120, viewW() - w - 8)) };
   }, [anchor]);
 
   const shown = (vals || []).slice(0, 500);

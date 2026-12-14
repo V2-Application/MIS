@@ -1,3 +1,4 @@
+import { cssRect, toCss, viewH, viewW } from '../lib/uiZoom';
 /* ============================================================================
    gridInteract — the V2Pulse explorer's heading and cell handling, on ANY report
    grid under ReportToolbar (user, 02-Dec-2026: "column double click edit column
@@ -128,7 +129,7 @@ export function layoutPass(root, v, id) {
     // heading rows: each sticky at its own height (row 2 under row 1, ...)
     const hrows = [...table.tHead.rows].filter(r => !r.hasAttribute('data-rt-total'));
     let top = 0;
-    const tops = hrows.map(r => { const at = top; top += r.getBoundingClientRect().height; return at; });
+    const tops = hrows.map(r => { const at = top; top += cssRect(r).height; return at; });
     if (v.freeze) {
       tops.forEach((tp, r) => css.push(`${g} thead th[data-rt-hrow="${r}"] { position: sticky !important; top: ${Math.round(tp)}px !important; z-index: 6 !important; }`));
       // the TOTAL / SUB TOTAL rows at the top of the body stay under the headings
@@ -138,7 +139,7 @@ export function layoutPass(root, v, id) {
       lead.forEach((tr, i) => {
         set(tr, 'data-rt-totpos', i);
         css.push(`${g} tbody tr[data-rt-totpos="${i}"] > td { position: sticky !important; top: ${Math.round(tt)}px !important; z-index: 4 !important; }`);
-        tt += tr.getBoundingClientRect().height;
+        tt += cssRect(tr).height;
       });
     }
     // frozen columns: measured from the leaf headings
@@ -149,7 +150,7 @@ export function layoutPass(root, v, id) {
       let left = 0;
       for (let c = 1; c <= n; c += 1) {
         const th = leaf[c];
-        const w = th && th.offsetParent !== null ? th.getBoundingClientRect().width : 0;
+        const w = th && th.offsetParent !== null ? cssRect(th).width : 0;
         css.push(`${g} tbody td[data-rt-c0="${c}"] { position: sticky !important; left: ${Math.round(left)}px; z-index: 3; background-color: var(--rt-cell, #fff); }`
           + `${g} thead th[data-rt-c0="${c}"] { position: sticky !important; left: ${Math.round(left)}px; z-index: 8 !important; }`);
         if (c === n) css.push(`${g} tbody td[data-rt-col="${c}"], ${g} thead th[data-rt-leaf][data-rt-col="${c}"] { box-shadow: inset -2px 0 0 #2563eb !important; }`);
@@ -181,9 +182,9 @@ export function popMenu(x, y, items) {
     m.appendChild(b);
   });
   document.body.appendChild(m);
-  const r = m.getBoundingClientRect();
-  m.style.left = `${Math.min(x, window.innerWidth - r.width - 8)}px`;
-  m.style.top = `${Math.min(y, window.innerHeight - r.height - 8)}px`;
+  const r = cssRect(m);
+  m.style.left = `${Math.min(x, viewW() - r.width - 8)}px`;
+  m.style.top = `${Math.min(y, viewH() - r.height - 8)}px`;
   const off = (e) => { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('mousedown', off, true); document.removeEventListener('keydown', esc, true); } };
   const esc = (e) => { if (e.key === 'Escape') { m.remove(); document.removeEventListener('mousedown', off, true); document.removeEventListener('keydown', esc, true); } };
   setTimeout(() => { document.addEventListener('mousedown', off, true); document.addEventListener('keydown', esc, true); }, 0);
@@ -191,7 +192,7 @@ export function popMenu(x, y, items) {
 
 export function inlineEdit(th, value, placeholder, onDone) {
   closeAll();
-  const r = th.getBoundingClientRect();
+  const r = cssRect(th);
   // a TEXTAREA, as V2Pulse: Enter = save · Alt+Enter (either Alt) / Shift+Enter / Ctrl+Enter = new line · Esc = cancel
   const inp = document.createElement('textarea');
   inp.setAttribute('data-rt-pop', ''); inp.setAttribute('data-rt-ui', '');
@@ -235,7 +236,7 @@ export function attachInteractions(root, ctx) {
     return !!b && !b.textContent.replace(/[\s▲▼↑↓⇅·•]/g, '');   // icon-only button (a filter menu): leave it alone
   };
   const leafTh = (el) => { const th = el.closest && el.closest('th'); return th && root.contains(th) ? th : null; };
-  const nearEdge = (th, x) => { const r = th.getBoundingClientRect(); return r.right - x <= EDGE && r.right - x >= -2; };
+  const nearEdge = (th, x) => { const r = cssRect(th); return r.right - x <= EDGE && r.right - x >= -2; };
   const save = (patch) => ctx().setView(v => patch(v), true);
 
   const renameTh = (th) => {
@@ -269,22 +270,22 @@ export function attachInteractions(root, ctx) {
     const th = leafTh(e.target);
     if (!th || interactive(e.target)) return;
     e.stopPropagation(); e.preventDefault(); clearTimeout(pending);
-    if (nearEdge(th, e.clientX)) fitTh(th); else renameTh(th);
+    if (nearEdge(th, toCss(e.clientX))) fitTh(th); else renameTh(th);
   };
   const move = (e) => {
     if (drag) return;
     const th = leafTh(e.target);
-    root.style.cursor = th && th.hasAttribute('data-rt-leaf') && nearEdge(th, e.clientX) ? 'col-resize' : '';
+    root.style.cursor = th && th.hasAttribute('data-rt-leaf') && nearEdge(th, toCss(e.clientX)) ? 'col-resize' : '';
   };
   const down = (e) => {
     if (e.button !== 0) return;
     const th = leafTh(e.target);
-    if (!th || !th.hasAttribute('data-rt-leaf') || !nearEdge(th, e.clientX)) return;
+    if (!th || !th.hasAttribute('data-rt-leaf') || !nearEdge(th, toCss(e.clientX))) return;
     e.preventDefault(); e.stopPropagation();
-    const w0 = th.getBoundingClientRect().width;
-    drag = { th, x0: e.clientX, w0, key: headKeyOf(th), w: w0 };
+    const w0 = cssRect(th).width;
+    drag = { th, x0: toCss(e.clientX), w0, key: headKeyOf(th), w: w0 };
     const mm = (ev) => {
-      drag.w = Math.max(28, Math.round(drag.w0 + ev.clientX - drag.x0));
+      drag.w = Math.max(28, Math.round(drag.w0 + toCss(ev.clientX) - drag.x0));
       Object.assign(drag.th.style, { width: `${drag.w}px`, minWidth: `${drag.w}px`, maxWidth: `${drag.w}px` });
     };
     const mu = () => {
@@ -306,7 +307,7 @@ export function attachInteractions(root, ctx) {
       const key = headKeyOf(cell);
       const leaf = cell.hasAttribute('data-rt-leaf');
       const fz = Number(c.view.frozenN) || 0;
-      popMenu(e.clientX, e.clientY, [
+      popMenu(toCss(e.clientX), toCss(e.clientY), [
         { label: `Rename “${(c.view.names || {})[key] || key}”…`, fn: () => renameTh(cell) },
         (c.view.names || {})[key] ? { label: `Back to the report's name (${key})`, fn: () => save(v => { const n = { ...v.names }; delete n[key]; return { names: n }; }) } : null,
         leaf ? { label: 'Remove this column (Columns › Bring back removed columns)', fn: () => save(v => ({ removed: [...new Set([...(v.removed || []), key])] })) } : null,
@@ -339,7 +340,7 @@ export function attachInteractions(root, ctx) {
     }
     items.push({ label: `Copy “${text.slice(0, 40)}”`, fn: () => { try { navigator.clipboard.writeText(text); } catch { /* no clipboard */ } } });
     if (c.selectCol && col) items.push({ label: 'Format this column…', fn: () => c.selectCol(col, (c.view.names || {})[key] || key) });
-    popMenu(e.clientX, e.clientY, items);
+    popMenu(toCss(e.clientX), toCss(e.clientY), items);
   };
 
   root.addEventListener('click', clickCap, true);

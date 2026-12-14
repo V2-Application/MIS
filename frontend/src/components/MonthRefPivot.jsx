@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, ChevronLeft, ChevronRight, ChevronDown, ArrowUp, ArrowDown, Loader2, Filter, Search, GripVertical } from 'lucide-react';
 import MultiSearchSelect from './MultiSearchSelect';
+import { cssRect, viewW } from '../lib/uiZoom';
 
 /* Month Ref Data — PIVOT (AKASH mirror only).
 
@@ -150,7 +151,7 @@ function FilterPopover({ anchor, label, selected, load, onApply, onClose, narrow
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
   }, [onClose]);
-  const r = anchor.getBoundingClientRect();
+  const r = cssRect(anchor);
   const shown = (values || []).filter(v => v.toLowerCase().includes(q.toLowerCase()));
   const allShown = shown.length > 0 && shown.every(v => picked.has(v));
   const flipAll = () => setPicked(prev => {
@@ -159,7 +160,7 @@ function FilterPopover({ anchor, label, selected, load, onApply, onClose, narrow
     return s;
   });
   return (
-    <div ref={box} style={{ position: 'fixed', top: r.bottom + 4, left: Math.min(r.left, window.innerWidth - 260), width: 250, zIndex: 60 }}
+    <div ref={box} style={{ position: 'fixed', top: r.bottom + 4, left: Math.min(r.left, viewW() - 260), width: 250, zIndex: 60 }}
       className="bg-white border border-gray-200 rounded-lg shadow-xl p-2 flex flex-col gap-2 text-xs font-normal normal-case">
       <div className="font-semibold text-gray-700">Filter: {label}</div>
       {narrowedBy.length > 0 && (

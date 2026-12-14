@@ -11,6 +11,7 @@ import TableNameBadge from '../components/TableNameBadge';
 import { compareVals } from '../lib/compareVals';
 import toast from 'react-hot-toast';
 import { pageCan, pageDenyTitle } from '../services/permGate';
+import { cssRect, toCss, viewH, viewW } from '../lib/uiZoom';
 
 /* ─── upload column definitions — 35 columns, the upload contract ───
    The grid (ALL_COLS below) is a SEPARATE, shorter list: it curates labels/widths and lets
@@ -359,7 +360,7 @@ function ColFilterDropdown({ colKey, colLabel, anchorRect, allData, colFilters, 
 
   const dropW = 210;
   let left = anchorRect.left;
-  if (left + dropW > window.innerWidth - 8) left = window.innerWidth - dropW - 8;
+  if (left + dropW > viewW() - 8) left = viewW() - dropW - 8;
   if (left < 8) left = 8;
 
   /* Vertical fit — the footer (Clear / Cancel / OK) must stay on screen. Opening at
@@ -371,11 +372,11 @@ function ColFilterDropdown({ colKey, colLabel, anchorRect, allData, colFilters, 
      NOTE: this component is duplicated in components/DataTable.jsx and pages/ProductMaster.jsx;
      all three carry this same fix. */
   const GAP = 3, EDGE = 8, WANT = 240;
-  const spaceBelow = window.innerHeight - anchorRect.bottom - GAP - EDGE;
+  const spaceBelow = viewH() - anchorRect.bottom - GAP - EDGE;
   const spaceAbove = anchorRect.top - GAP - EDGE;
   const flipUp     = spaceBelow < WANT && spaceAbove > spaceBelow;
   const vPos = flipUp
-    ? { bottom: Math.max(EDGE, window.innerHeight - anchorRect.top + GAP), maxHeight: Math.max(160, spaceAbove) }
+    ? { bottom: Math.max(EDGE, viewH() - anchorRect.top + GAP), maxHeight: Math.max(160, spaceAbove) }
     : { top: anchorRect.bottom + GAP, maxHeight: Math.max(160, spaceBelow) };
 
   return (
@@ -898,7 +899,7 @@ export default function StoreMaster({ variant = 'mssql' }) {
     const onMove = ev => {
       if (!resizingRef.current) return;
       const { key: k, startX, startW: sw } = resizingRef.current;
-      const newW = Math.max(55, sw + (ev.clientX - startX));
+      const newW = Math.max(55, sw + toCss(ev.clientX - startX));
       setColWidths(prev => ({ ...prev, [k]: newW }));
     };
     const onUp = () => {
@@ -1028,7 +1029,7 @@ export default function StoreMaster({ variant = 'mssql' }) {
 
   const openFilter = (col, e) => {
     e.stopPropagation();
-    const rect = e.currentTarget.getBoundingClientRect();
+    const rect = cssRect(e.currentTarget);
     setFilterAnchor({ key: col.key, colLabel: col.label, anchorRect: rect });
   };
 

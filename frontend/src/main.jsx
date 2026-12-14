@@ -19,6 +19,8 @@ import './styles/hud-theme.css';
 import './styles/hud.css';
 import './styles/hud-skin.css';   // HUD skin over the existing pages' own Tailwind classes
 import './lib/motionPrefs';   // applies <html data-perf> before first paint
+import { initUiZoom } from './lib/uiZoom';
+initUiZoom();   // fit-to-screen scale on laptops, before first paint
 
 /* StrictMode is OFF by default, for the same reason HMR is (see vite.config.js).
 

@@ -93,8 +93,28 @@ const productionHeaders = () => ({
   },
 });
 
+/* Fit-to-screen (src/lib/uiZoom.js): the page may be CSS-zoomed on laptops, which shrinks vh / vw.
+   postcss.config.js fixes them in CSS; this fixes inline styles such as style={{ maxHeight: '62vh' }}
+   by dividing by --uiz. Strings holding '[' are Tailwind class lists and are left alone (their
+   arbitrary values are fixed in the CSS Tailwind generates). */
+const VIEW_UNIT = /(-?\d*\.?\d+)((?:d|s|l)?v[hw])\b/g;
+const inlineViewUnits = () => ({
+  name: 'inline-view-units',
+  enforce: 'pre',
+  transform(code, id) {
+    if (!/[\\/]src[\\/].*\.(jsx?|tsx?)$/.test(id) || !/\dv[hw]\b/.test(code)) return null;
+    let changed = false;
+    const out = code.replace(/(['"])((?:(?!\1)[^\\\n])*)\1/g, (m, q, body) => {
+      if (body.includes('[') || body.includes('--uiz') || !/\d(?:d|s|l)?v[hw]\b/.test(body)) return m;
+      changed = true;
+      return q + body.replace(VIEW_UNIT, 'calc($1$2 / var(--uiz, 1))') + q;
+    });
+    return changed ? { code: out, map: null } : null;
+  },
+});
+
 export default defineConfig({
-  plugins: [react(), productionHeaders()],
+  plugins: [inlineViewUnits(), react(), productionHeaders()],
   server: {
     port: 5174,
     host: true,

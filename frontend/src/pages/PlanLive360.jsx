@@ -39,6 +39,7 @@ import { useAuth } from '../contexts/useAuth';
 import FilterDropdown from '../components/FilterDropdown';
 import { copyText } from '../lib/clipboard';
 import { COLS, GAPS, VIEW_NAME, groupSpans } from '../config/plan360Cols';
+import { cssRect } from '../lib/uiZoom';
 
 const PAGE_SIZE = 500;
 
@@ -212,7 +213,7 @@ export default function PlanLive360() {
      every value you could tick — otherwise a filter could only be narrowed. */
   const openFilterPanel = (e, key) => {
     e.stopPropagation();
-    const rect = e.currentTarget.getBoundingClientRect();
+    const rect = cssRect(e.currentTarget);
     setFilterPanel({
       col: key,
       rect,

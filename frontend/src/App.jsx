@@ -52,6 +52,7 @@ const MisFestSplit = lazy(() => import('./pages/MisFestSplit'));
 const SfAllocGapReport = lazy(() => import('./pages/SfAllocGapReport'));
 const SfStMjGap = lazy(() => import('./pages/SfStMjGap'));
 import ResetPassword from './pages/ResetPassword';
+import { toCss } from './lib/uiZoom';
 // Ask - the mobile / PWA app (/m). Its own full-screen layout, outside the desktop shell.
 const MobileAsk = lazy(() => import('./pages/MobileAsk'));
 const InstallApp = lazy(() => import('./pages/InstallApp'));
@@ -156,7 +157,7 @@ function AppLayout() {
   useEffect(() => {
     const onMouseMove = (e) => {
       if (!dragging.current) return;
-      const delta = e.clientX - dragStartX.current;
+      const delta = toCss(e.clientX - dragStartX.current);
       const newW = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, dragStartW.current + delta));
       setSidebarWidth(newW);
     };
