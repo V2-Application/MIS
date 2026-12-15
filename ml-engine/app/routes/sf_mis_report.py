@@ -6635,13 +6635,30 @@ _gen_prep_lock = threading.Lock()
 
 
 def _gen_report_view(cur, slug, user):
-    cur.execute(f"""SELECT SLUG, NAME FROM {DEF_TBL}
+    cur.execute(f"""SELECT SLUG, NAME, TO_VARCHAR(DEF_JSON) FROM {DEF_TBL}
                      WHERE IS_DELETED = FALSE AND LOWER(SLUG) = LOWER({base._q(slug)})
                        AND (IS_SHARED = TRUE OR CREATED_BY IN ({base._q(_who(user))}, 'unknown'))""")
     row = cur.fetchone()
     if not row:
         raise HTTPException(404, f"Report {slug} not found")
-    return _view_name(row[0]), row[1]
+    return _view_name(row[0]), row[1], _gen_is_variant(row[2])
+
+
+def _gen_is_variant(def_json) -> bool:
+    """True for a variant-level report (ARTICLE_NUMBER in its group-by): Gen Art Export refuses it.
+
+    15-Dec-2026 (user): the Gen Art Export page lists every store + generic-article report, and
+    picking one built the day's full copy of its view. For a variant-level report that copy is the
+    whole store x variant table (store_wise_var_article: still building after 60 min, 155 GB read -
+    cancelled). Reading the view live does not help either: its window functions / QUALIFYs stop
+    Snowflake pushing the store + article filter down, so even 1 store x 2 generic articles hit the
+    600 s timeout. Until those views can be filtered at their base tables, the export says so at once
+    instead of running for an hour. The page shows these reports greyed out."""
+    try:
+        d = _migrate_def(json.loads(def_json) if def_json else {})
+    except Exception:  # noqa: BLE001 - unreadable definition: keep the snapshot path
+        return False
+    return "ARTICLE_NUMBER" in {str(x).upper() for x in (d.get("group_by") or [])}
 
 
 class GenPrepReq(BaseModel):
@@ -6661,7 +6678,9 @@ def mis_gen_export_prepare(req: GenPrepReq):
     conn = base._conn()
     try:
         cur = conn.cursor()
-        view, name = _gen_report_view(cur, req.slug, req.user)
+        view, name, variant = _gen_report_view(cur, req.slug, req.user)
+        if variant:
+            return {"state": "unsupported", "view": view}
         cur.execute(f"SELECT GET_DDL('VIEW', {base._q(view)})")
         ddl = str((cur.fetchone() or [""])[0] or "")
         tbl = _snap.existing(cur, ddl) if ddl else None
@@ -6714,17 +6733,13 @@ def mis_gen_export(req: GenExportReq):
     sg = [[st, int(g)] for st, g, c in keys if not c]          # every colour
     sgc = [[st, int(g), c] for st, g, c in keys if c]          # that colour only
 
-    me = _who(req.user)
     conn = base._conn()
     cur = conn.cursor()
     try:
-        cur.execute(f"""SELECT SLUG, NAME FROM {DEF_TBL}
-                         WHERE IS_DELETED = FALSE AND LOWER(SLUG) = LOWER({base._q(req.slug)})
-                           AND (IS_SHARED = TRUE OR CREATED_BY IN ({base._q(me)}, 'unknown'))""")
-        row = cur.fetchone()
-        if not row:
-            raise HTTPException(404, f"Report {req.slug} not found")
-        view = _view_name(row[0])
+        view, rname, variant = _gen_report_view(cur, req.slug, req.user)
+        if variant:
+            raise HTTPException(400, f"{rname} is a variant-level report (ARTICLE_NUMBER) - too large for "
+                                     "Gen Art Export. Pick a generic-article report such as ST-MJ-GEN-CLR.")
         try:
             cur.execute(f"SELECT * FROM {view} LIMIT 0")
         except Exception as e:
@@ -6761,13 +6776,13 @@ def mis_gen_export(req: GenExportReq):
                        f"SELECT f.VALUE[0]::STRING, f.VALUE[1]::NUMBER(38,0), f.VALUE[2]::STRING "
                        f"FROM {_flat(sgc)})")
         where += " AND (" + " OR ".join(ors) + ")"
-        src = _gen_snapshot(cur, view, row[1]) or view
+        src = _gen_snapshot(cur, view, rname) or view
         try:
             cur.execute(f"ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = {MIS_EXPORT_TIMEOUT_S}")
         except Exception:  # noqa: BLE001 - best effort, as above
             pass
         tag = f"ST_GEN_{len(keys)}"
-        fname = f"{_slugify(row[1])}_{tag}_{date.today().isoformat()}.csv"
+        fname = f"{_slugify(rname)}_{tag}_{date.today().isoformat()}.csv"
         logger.info("[mis-gen-export] %s (from %s): %d store x gen rows (%d with a colour)",
                     view, src, len(keys), len(sgc))
         if GEN_UNLOAD:

@@ -53,7 +53,7 @@ Task Scheduler folder `\MIS APPLICATION\` (made by `register-restart-task.bat`):
 
 * **MIS Start at Boot** - `pm2 resurrect` when the server starts.
 * **MIS Restart** - click Run to restart both in the background, e.g. after editing `ml-engine\.env`.
-  `restart-mis.bat` does the same (add `-Build` to rebuild the frontend first). No windows are opened.
+  `restart-mis.bat` does the same. Both rebuild the frontend first (`-NoBuild` skips it). No windows are opened.
 
 Logs: `C:\pm2\logs\mis-service-*.log`. Do not also start the app by hand on the server: a second backend
 fires every Dump Scheduler cron a second time. By hand, on a dev PC only:

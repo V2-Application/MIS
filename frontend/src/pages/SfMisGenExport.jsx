@@ -2,7 +2,8 @@
    MIS report's published SILVER view (VW_MIS_<slug>). The view is what the scheduled dumps read -
    anchored on the previous month-end - so this export matches them.
 
-   Only ST-MJ-GEN-CLR is offered (14-Dec-2026). Every row needs ST_CD + GEN_ART_NUMBER; CLR is
+   Every report the export can serve is offered (15-Dec-2026): store level (ST_CD) and grouped by
+   GEN_ART_NUMBER; ST-MJ-GEN-CLR stays the default pick. Every row needs ST_CD + GEN_ART_NUMBER; CLR is
    optional (blank = every colour). The file is sent whole (base64) and parsed server-side
    (xlsx / csv / txt); pasted rows use the same column order. */
 import React, { useEffect, useState } from 'react';
@@ -26,7 +27,16 @@ const readB64 = (file) => new Promise((res, rej) => {
 
 const blobText = async (b) => { try { return await b.text(); } catch { return ''; } };
 
-const GEN_EXPORT_SLUG = 'st-mj-gen-clr';
+const GEN_EXPORT_SLUG = 'st-mj-gen-clr';   // default pick
+// The server needs ST_CD + GEN_ART_NUMBER in the view, i.e. both in the report's group-by.
+const genCapable = (r) => {
+  const g = (r.definition?.group_by || []).map(x => String(x).toUpperCase());
+  return g.includes('GEN_ART_NUMBER') && g.includes('ST_CD');
+};
+// Variant-level reports (ARTICLE_NUMBER in the group-by) are listed but cannot be picked: their views
+// are too large to copy or to filter live (15-Dec-2026: 60+ min, 155 GB, then a 600 s timeout for
+// 1 store x 2 articles). The server refuses them too.
+const isVariant = (r) => (r.definition?.group_by || []).some(x => String(x).toUpperCase() === 'ARTICLE_NUMBER');
 
 // Upload template: ST_CD + GEN_ART_NUMBER mandatory, CLR optional (blank = every colour).
 const downloadTemplate = () => {
@@ -46,14 +56,16 @@ export default function MisGenExport() {
   const [paste, setPaste] = useState('');
   const [busy, setBusy] = useState(false);
   const pasted = paste.split(/\r?\n/).filter(l => l.trim());
-  const report = (reports || []).find(r => r.slug === slug);
+  const report = (reports || []).find(r => r.slug === slug && !isVariant(r));
 
   useEffect(() => {
     listSfMisReports(me)
       .then(({ data }) => {
-        const gen = (data?.reports || []).filter(r => r.slug === GEN_EXPORT_SLUG);
+        const gen = (data?.reports || []).filter(genCapable)
+          .sort((a, b) => String(a.name || a.slug).localeCompare(String(b.name || b.slug)));
         setReports(gen);
-        setSlug(gen[0]?.slug || '');
+        const ok = gen.filter(r => !isVariant(r));
+        setSlug((ok.find(r => r.slug === GEN_EXPORT_SLUG) || ok[0])?.slug || '');
       })
       .catch(e => { setReports([]); toast.error(e?.message || 'Could not load reports'); });
   }, [me]);
@@ -113,7 +125,7 @@ export default function MisGenExport() {
         <div>
           <h1 className="text-2xl font-semibold text-gray-800 dark:text-gray-100">Gen Art Export</h1>
           <p className="text-sm text-gray-500">
-            Upload store + generic articles and export only those rows from ST-MJ-GEN-CLR's published view.
+            Upload store + generic articles and export only those rows from the chosen report's published view.
           </p>
         </div>
       </div>
@@ -124,11 +136,15 @@ export default function MisGenExport() {
           {reports === null ? (
             <div className="mt-1 flex items-center gap-2 text-sm text-gray-500"><Loader2 size={14} className="animate-spin" /> Loading…</div>
           ) : reports.length === 0 ? (
-            <div className="mt-1 text-sm text-gray-500">ST-MJ-GEN-CLR is not available to you.</div>
+            <div className="mt-1 text-sm text-gray-500">No store + generic-article report is available to you.</div>
           ) : (
             <select value={slug} onChange={e => setSlug(e.target.value)}
               className="mt-1 w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm dark:border-gray-700 dark:bg-gray-950">
-              {reports.map(r => <option key={r.slug} value={r.slug}>{r.name}</option>)}
+              {reports.map(r => (
+                <option key={r.slug} value={r.slug} disabled={isVariant(r)}>
+                  {r.name}{isVariant(r) ? ' — variant level, too large for this export' : ''}
+                </option>
+              ))}
             </select>
           )}
           {report && (

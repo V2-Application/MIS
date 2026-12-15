@@ -4,8 +4,12 @@
 #  processes deploy\deploy.ps1 starts and Task Scheduler \MIS APPLICATION\MIS Start at Boot resurrects.
 #
 #  Task Scheduler \MIS APPLICATION\MIS Restart, double-click restart-mis.bat, or:
-#    powershell -ExecutionPolicy Bypass -File restart-mis.ps1            (restart only)
-#    powershell -ExecutionPolicy Bypass -File restart-mis.ps1 -Build     (rebuild frontend\dist first)
+#    powershell -ExecutionPolicy Bypass -File restart-mis.ps1            (rebuild frontend\dist, then restart)
+#    powershell -ExecutionPolicy Bypass -File restart-mis.ps1 -NoBuild   (restart only, keep the old build)
+#
+#  15-Dec-2026: the frontend is rebuilt on EVERY run. Before, it was rebuilt only with -Build, and the
+#  Task Scheduler task (and the .bat) ran without it - so a frontend edit stayed invisible on :5174
+#  after a "restart" (vite preview serves frontend\dist as built). A failed build keeps the old dist.
 #
 #  A normal code change needs none of this: push to main and the runner deploys and restarts.
 #  Use it after editing ml-engine\.env on the server.
@@ -14,14 +18,15 @@
 #  "MIS frontend"). With PM2 also running the app that made a SECOND backend, and with the Dump
 #  Scheduler on, every dump ran twice. It now only drives PM2, and closes those windows if left open.
 # ============================================================
-param([switch]$Build, [switch]$NoPause, [switch]$NoBuild)   # -NoBuild: accepted for old callers (it is the default)
+param([switch]$Build, [switch]$NoPause, [switch]$NoBuild)   # -Build: accepted for old callers (it is the default now)
+$Build = -not $NoBuild
 
 $ROOT = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$($MyInvocation.MyCommand.Path)`"")
-    if ($Build)   { $a += '-Build' }
+    if ($NoBuild) { $a += '-NoBuild' }
     if ($NoPause) { $a += '-NoPause' }
     Start-Process powershell -Verb RunAs -ArgumentList $a
     exit
@@ -54,7 +59,9 @@ if (-not $pm2) {
         Start-Sleep -Seconds 1
     }
     if ($Build) {
-        Push-Location (Join-Path $ROOT 'frontend'); npm run build; Pop-Location
+        Write-Host "`nBuilding frontend..." -ForegroundColor Cyan
+        Push-Location (Join-Path $ROOT 'frontend'); npm run build; $ok = ($LASTEXITCODE -eq 0); Pop-Location
+        if (-not $ok) { Write-Host "  !! frontend build FAILED - the old build stays." -ForegroundColor Red }
     }
     $svc = Join-Path $ROOT 'ml-engine'
     $fe  = Join-Path $ROOT 'frontend'
@@ -73,7 +80,7 @@ Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" |
         & taskkill.exe /PID $_.ProcessId /T /F | Out-Null
     }
 
-# 2. Optional frontend build (the deploy builds it; only needed after a hand edit on the server).
+# 2. Frontend build (always, unless -NoBuild).
 if ($Build) {
     Write-Host "`nBuilding frontend..." -ForegroundColor Cyan
     Push-Location (Join-Path $ROOT 'frontend')
