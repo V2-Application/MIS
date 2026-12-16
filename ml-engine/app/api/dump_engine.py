@@ -1567,6 +1567,8 @@ def _dispatch(view_kind, config):
                                                   "reportId": _cfg(config, "reportId")}))
     if view_kind == "mis_var_po_load":
         return dm.start_var_po_load(_defined({"months": nn(_cfg(config, "monthsBack"), _cfg(config, "months"))}))
+    if view_kind == "mis_report" and truthy(get(config, "exportListId") if isinstance(config, dict) else None):
+        return dm.start_variant_export(config)
     if view_kind in ("mis_report", "inv_report"):
         if _is_list_gt1(_cfg(config, "sheets")) or _is_list_gt1(_cfg(config, "slugs")):
             return dm.start_mis_book(config) if view_kind == "mis_report" else dm.start_inv_book(config)

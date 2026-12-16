@@ -503,6 +503,13 @@ def validate_kind(body, mis_book_plan):
                 config["units"] = units
         else:
             config = {"slug": slug, "slugs": slugs, "dateRule": date_rule, "format": fmt, "base": base, "levels": levels}
+            # An uploaded list of articles (Variant Art Export page): only those rows are written.
+            lid = engine.js_parse_int(g("exportListId"))
+            if lid is not None:
+                from .. import variant_export as VX
+                if slugs != [VX.SLUG] or sheets or levels:
+                    return {"ok": False, "error": "This job exports an uploaded article list - change it on the Variant Art Export page"}
+                return done({**config, "exportListId": lid, "waitMinutes": _clamp_int(g("waitMinutes"), 0, 0, 600)})
         if level_values:
             config["levelValues"] = level_values
         if levels and truthy(g("packRows")):

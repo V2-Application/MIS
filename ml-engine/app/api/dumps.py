@@ -3247,6 +3247,84 @@ def start_report_snapshot(opts=None):
                      total=0, needs_slot=False)
 
 
+def _run_variant_export(job_id, *, list_id, base, dateRule, waitMinutes):
+    """The uploaded rows of ST-MJ-VAR-ART-RETAIL as CSV in <base>/<date>/ (app/variant_export.py)."""
+    from .. import variant_export as VX
+    from ..report_snapshot import schedule as SCH
+    job = _job(job_id)
+    job["status"] = "running"
+    job["current"] = "reading the uploaded list"
+    row = VX.get_list(list_id)
+    keys = VX.list_rows(row)
+    out_dir = os.path.join(base, date_stamp())
+    ensure_out_dir(out_dir)                     # a folder problem should show now, not after the wait
+
+    def waiting(msg):
+        job["current"] = msg[:300]
+        job["staged"] = (job.get("staged") or 0) + 1          # still checking, not stalled
+
+    if waitMinutes and dateRule == "yesterday":
+        SCH.wait_for_data(waitMinutes, cancelled=lambda: bool(job.get("cancel")), note=waiting)
+    as_of = VX.resolve_date(dateRule)
+    job["current"] = f"{row['NAME']}: {locale(len(keys))} uploaded row(s) as at {as_of}"
+    n, chunks = VX.run_export(keys, as_of)
+    if not n:
+        raise Exception(f"No data for the {locale(len(keys))} row(s) of list {row['NAME']} as at {as_of} - nothing was written")
+
+    # One file, or _PART1, _PART2 ... when it is more than an Excel sheet holds. Renamed only when every part is whole.
+    stem = os.path.join(out_dir, f"{file_head(job, mis_safe(row['NAME']))}_{as_of}")
+    many = n > VX.PART_ROWS
+    paths, out = [], None
+    try:
+        for part, data in VX.split_parts(chunks):
+            if job.get("cancel"):
+                break
+            if part > len(paths):
+                if out:
+                    out.close()
+                paths.append(f"{stem}_PART{part}.csv" if many else f"{stem}.csv")
+                job["current"] = f"writing {os.path.basename(paths[-1])}"
+                out = fs_open_write(f"{paths[-1]}.part")
+            out.write(data)
+            beat(job)
+        if out:
+            out.close()
+            out = None
+        if not job.get("cancel"):
+            for p in paths:
+                fs_rename(f"{p}.part", p)
+            # A second run on one day can need fewer files: the first run's extra ones must not stay beside it.
+            old = [f"{stem}.csv"] if many else []
+            k = len(paths) + 1 if many else 1
+            while os.path.exists(f"{stem}_PART{k}.csv"):
+                old.append(f"{stem}_PART{k}.csv")
+                k += 1
+            for p in old:
+                fs_unlink_quiet(p)
+            job["files"] = len(paths)
+            job["note"] = f"{locale(n)} rows" + (f" in {len(paths)} files" if many else "")
+    finally:
+        if out:
+            out.close()
+        for p in paths:
+            fs_unlink_quiet(f"{p}.part")
+        chunks.close()
+    _finish(job)
+
+
+def start_variant_export(opts=None):
+    o = opts or {}
+    base = trim(_s(_opt(o, "base", UNDEF)))
+    if not base:
+        raise ValueError("Folder is required")
+    lid = int(_opt(o, "exportListId", 0))
+    rule = js_str(_opt(o, "dateRule", "yesterday"))
+    wait = _clamp_int(_opt(o, "waitMinutes", 0), 0, 0, 600)
+    # No dump slot: it may wait hours for the morning data, and the query itself is under a minute.
+    return start_job(f"varexport|{lid}|{base}|{rule}", lambda jid: _run_variant_export(
+        jid, list_id=lid, base=base, dateRule=rule, waitMinutes=wait), done=0, total=1, needs_slot=False)
+
+
 def _run_vert_inv_build(job_id, *, dateRule):
     job = _job(job_id)
     job["status"] = "running"

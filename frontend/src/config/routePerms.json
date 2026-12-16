@@ -30,6 +30,9 @@
     "/sf-mis-gen-export": [
       "sfwg_mis_gen_export:view"
     ],
+    "/variant-art-export": [
+      "sfwg_mis_var_export:view"
+    ],
     "/sf-mis/:slug": [
       "sfwg_mis_reports:view"
     ],

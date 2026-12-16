@@ -27,7 +27,7 @@ each builder creates, updates and drops its own views (09-Dec-2026, owner).
    * **Full refresh**: the table holds only the latest copy.
 4. Leave **switch on now** clear to add them paused, or tick it so they run in the daily batch.
 5. Click **Add**. Each gets the table `REPORTING.T_<NAME>`, created by its first run from the source's columns
-   plus `SNAPSHOT_DATE` and `LOAD_TS`. Use **Run** (▶) on a row, and **Preview** (👁) to compare live and copy.
+   plus `SNAPSHOT_DATE` and `LOAD_TS`. Use **Run** (▶) on a row, and **Preview** (👁) to see the copied table (top 100 rows).
 
 In **Edit** you can change the load mode, retention, **Schedule group**, **Run order** and **Depends on**:
 the daily batch runs every active report of group `DAILY`, lowest run order first, up to 2 at a time, and a
@@ -167,7 +167,7 @@ cd E:\AKASH\MIS_APPLICATION\ml-engine
 | 9 | Target outside REPORTING | refused with 400 | pass |
 | 10 | INCREMENTAL / FULL_REFRESH / PURGE | keys replaced / whole table replaced / old snapshots deleted | pass |
 | 11 | Daily batch through the Dump Scheduler job | a failure fails the job with the summary, which sends the failure mail | pass (job level) |
-| 12 | Preview, history filters, Excel export, versions | top 100 dynamic vs static; .xlsx downloads | pass (API) |
+| 12 | Preview, history filters, Excel export, versions | top 100 rows of the static table; .xlsx downloads | pass (API) |
 | 13 | Add reports picker | all 99 builder reports and both masters listed; each maps to a view that exists | pass |
 | 14 | Add a source that another report already copies | refused: "... is already copied by report X" | pass |
 | 15 | A table as the source (Store Master) | copied as is, 632 rows; no extra view created | pass |

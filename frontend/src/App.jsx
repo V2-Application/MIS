@@ -77,6 +77,7 @@ function RouteFallback() {
 const SfVarKpiReport = lazy(() => import('./pages/SfVarKpiReport'));
 const SfAllocReport = lazy(() => import('./pages/SfAllocReport'));
 const SfMisGenExport = lazy(() => import('./pages/SfMisGenExport'));
+const VariantArtExport = lazy(() => import('./pages/VariantArtExport'));
 const SfMisReportManager = lazy(() => import('./pages/SfMisReports').then(m => ({ default: m.SfMisReportManager })));
 const SfMisReportView = lazy(() => import('./pages/SfMisReports').then(m => ({ default: m.SfMisReportView })));
 const SfMisSaleTrend = lazy(() => import('./pages/SfMisTrend').then(m => ({ default: m.SfMisSaleTrend })));
@@ -121,6 +122,7 @@ function MainRoutes() {
               {/* ST-MJ line-item GAP dashboard - the MRST dashboard workbook, off the ST-MJ engine. */}
               <Route path='/sf-stmj-gap'    element={<ProtectedRoute perm='sfwg_mis_stmj_gap:view'><SfStMjGap /></ProtectedRoute>} />
               <Route path='/sf-mis-gen-export' element={<ProtectedRoute perm='sfwg_mis_gen_export:view'><SfMisGenExport /></ProtectedRoute>} />
+              <Route path='/variant-art-export' element={<ProtectedRoute perm='sfwg_mis_var_export:view'><VariantArtExport /></ProtectedRoute>} />
               <Route path='/sf-mis/:slug'   element={<ProtectedRoute perm='sfwg_mis_reports:view'><SfMisReportView /></ProtectedRoute>} />
               {/* The MODULE MONITOR. Same permission as the reports it guards, deliberately: anyone
                   who can read an MIS number must be able to see how much of it is actually loaded,

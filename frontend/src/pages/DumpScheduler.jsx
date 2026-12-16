@@ -1708,6 +1708,8 @@ export default function DumpScheduler() {
             const many = slugs.length > 1;
             return { slug: slugs[0] || '', slugs, dateRule: restCfg.dateRule || 'yesterday',
                      format: restCfg.format || 'raw', base: restCfg.base,
+                     // Variant Art Export's uploaded list: dropping it here would dump the WHOLE report.
+                     ...(restCfg.exportListId ? { exportListId: restCfg.exportListId, waitMinutes: restCfg.waitMinutes || 0 } : {}),
                      levels: many ? [] : (restCfg.levels || []),
                      // Packing only means something with a level split on one report.
                      packRows: !many && (restCfg.levels || []).length ? !!restCfg.packRows : false,

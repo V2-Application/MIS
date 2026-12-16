@@ -219,6 +219,9 @@ app.include_router(_api_dump_sched.router, prefix="/api/dump-scheduler", tags=["
 # Report Snapshots (09-Dec-2026): registered views copied daily into static tables (docs/REPORT_SNAPSHOTS.md).
 from .api import report_snapshots as _api_report_snaps  # noqa: E402
 app.include_router(_api_report_snaps.router, prefix="/api/report-snapshots", tags=["api"])
+# Variant Art Export (16-Dec-2026): uploaded articles of ST-MJ-VAR-ART-RETAIL, downloaded or dumped daily.
+from .api import variant_export as _api_variant_export  # noqa: E402
+app.include_router(_api_variant_export.router, prefix="/api/variant-export", tags=["api"])
 # MIS Store Master (/sf-mis-store-master): the 'mis-store-master' slug of routes/akash/masterData.js
 # plus the shared /last-load. The other /api/aks-upload slugs are AKASH pages and stay in Node.
 from .api import store_master as _api_store_master  # noqa: E402

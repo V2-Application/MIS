@@ -72,6 +72,8 @@ export const GROUPS = [
           { to: '/sf-stmj-gap', label: 'ST-MJ Gap Dashboard', icon: LayoutGrid, perm: 'sfwg_mis_stmj_gap:view' },
           // Upload generic articles -> export only those from a report's VW_MIS_* view.
           { to: '/sf-mis-gen-export', label: 'Gen Art Export', icon: UploadCloud, perm: 'sfwg_mis_gen_export:view' },
+          // Upload generic article + colour (store / variant optional) -> those rows of ST-MJ-VAR-ART-RETAIL, now or on a schedule.
+          { to: '/variant-art-export', label: 'Variant Art Export', icon: UploadCloud, perm: 'sfwg_mis_var_export:view' },
           // Saved reports over that slice - the Reports card list / builder; each saved one is also a sidebar entry.
           { to: '/sf-mis-inv-reports', label: 'Inventory Reports', icon: LayoutGrid, perm: 'sfwg_mis_inv_reports:view' },
           // Saved reports over the Day Wise Trend - the Inventory Reports card list / builder; each saved one is also a sidebar entry.

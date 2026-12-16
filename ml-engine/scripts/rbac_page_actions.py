@@ -69,6 +69,10 @@ SPEC: list[tuple[str, str, str, list | str | None]] = [
     ("sfwg_mis_gen_export", "view",   "Open Gen Art Export.", [["sfwg_mis_reports:view"]]),
     ("sfwg_mis_gen_export", "upload", "Gen Art Export: pick the GEN_ART file; download the upload template.", [["sfwg_mis_reports:view"]]),
     ("sfwg_mis_gen_export", "export", "Gen Art Export: Export CSV.", [["sfwg_mis_reports:view"]]),
+    # 16-Dec-2026: its own rights, not Gen Art Export's. Administrators only; everyone else is given it by hand.
+    ("sfwg_mis_var_export", "view",   "Open Variant Art Export and see the scheduled lists.", [["admin:manage"]]),
+    ("sfwg_mis_var_export", "upload", "Variant Art Export: upload a list; save, replace or delete a scheduled list (scheduling also needs Dump Scheduler manage).", [["admin:manage"]]),
+    ("sfwg_mis_var_export", "export", "Variant Art Export: Export now, and download a saved list's data.", [["admin:manage"]]),
     *_family("sfwg_mis_inv_reports", "Inventory Reports", [
         ("sfwg_mis_inv_reports", "upload", "Inventory Reports (saved view): Upload Template.", [["sfwg_mis_inv_reports:manage"]]),
         ("sfwg_mis_inv_reports", "sync",   "Inventory Reports (saved view): Rebuild the stored slice for the as-of date.", [["sfwg_mis_inv_reports:view"]]),

@@ -73,7 +73,7 @@ function PreviewModal({ report, onClose }) {
   const [data, setData] = useState(null);
   useEffect(() => {
     rsPreview(report.REPORT_ID).then(r => setData(r.data))
-      .catch(e => setData({ dynamic: { error: apiError(e, 'Preview') }, static: { error: apiError(e, 'Preview') } }));
+      .catch(e => setData({ static: { error: apiError(e, 'Preview') } }));
   }, [report.REPORT_ID]);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onMouseDown={e => e.target === e.currentTarget && onClose()}>
@@ -84,16 +84,8 @@ function PreviewModal({ report, onClose }) {
           <span className="text-[11px] text-gray-500">top 100 rows</span>
           <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-gray-100 dark:hover:bg-slate-800"><X className="w-4 h-4" /></button>
         </div>
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-          <div>
-            <div className="text-[11px] font-semibold mb-1">Dynamic (live): {report.VIEW_MODE === 'MANAGED' ? 'stored SQL' : `${report.VIEW_SCHEMA}.${report.VIEW_NAME}`}</div>
-            <DataGrid data={data?.dynamic} />
-          </div>
-          <div>
-            <div className="text-[11px] font-semibold mb-1">Static: {report.TARGET_SCHEMA}.{report.TARGET_TABLE}{data?.static?.snapshotDate ? ` · snapshot ${data.static.snapshotDate}` : ''}</div>
-            <DataGrid data={data?.static} />
-          </div>
-        </div>
+        <div className="text-[11px] font-semibold">{report.TARGET_SCHEMA}.{report.TARGET_TABLE}{data?.static?.snapshotDate ? ` · snapshot ${data.static.snapshotDate}` : ''}</div>
+        <DataGrid data={data?.static} />
       </div>
     </div>
   );

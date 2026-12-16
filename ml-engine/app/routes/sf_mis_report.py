@@ -3945,6 +3945,35 @@ def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
     return (f"SELECT {', '.join(sel)} FROM ({in_sql}) f{joins}", keys, cols)
 
 
+def _stack_parts(parts, keys):
+    """The FULL OUTER JOIN of `parts` on `keys`, written as UNION ALL + GROUP BY keys - the same rows.
+
+    Every block holds one row per key, so each measure has at most one value per key and MAX returns
+    it; GROUP BY puts NULL keys together exactly as EQUAL_NULL does. What changes is that a filter on
+    a key (WHERE GEN_ART_NUMBER = ...) reaches the source tables: it cannot pass the COALESCE of an
+    outer join, so one article cost the whole report - 236 s against 20 s (16-Dec-2026)."""
+    ks = ", ".join(keys)
+    every = [c for _a, _s, cs in parts for c in cs]
+    arms = [f"SELECT {ks}, " + ", ".join(f'"{c}"' if c in cs else f'NULL AS "{c}"' for c in every) + f" FROM ({s})"
+            for _a, s, cs in parts]
+    return (parts[0][0], f"SELECT {ks}, " + ", ".join(f'MAX("{c}") AS "{c}"' for c in every)
+            + f" FROM ({' UNION ALL '.join(arms)}) GROUP BY {ks}", every)
+
+
+_MOVE_RE = re.compile(r"FROM V2RETAIL\.SILVER\.VW_MATDOC_MOVEMENT m (JOIN .*?m\.BUDAT_D BETWEEN (.+?) AND (.+?) GROUP BY)")
+
+
+def prune_moves(sql):
+    """Read the goods movements of the report's own dates only. BUDAT is clustered, but the view offers it
+    only converted to a date, which cannot skip partitions. Same rows: BUDAT is always YYYYMMDD text."""
+    def one(m):
+        lo, hi = (f"TO_CHAR({x}, 'YYYYMMDD')" for x in (m[2], m[3]))
+        return ("FROM (SELECT MATNR, WERKS, BWART, CASE WHEN SHKZG='S' THEN 'RECEIPT' WHEN SHKZG='H' THEN 'ISSUE' END MOVE_DIR, "
+                "TRY_TO_DATE(LEFT(REPLACE(BUDAT,'-',''),8),'YYYYMMDD') BUDAT_D FROM V2RETAIL.BRONZE.MATDOC "
+                f"WHERE BUDAT BETWEEN {lo} AND {hi}) m {m[1]}")
+    return _MOVE_RE.sub(one, sql)
+
+
 def _build_sql_core(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
     """Return (sql, keys, cols) for one run of this definition.
 
@@ -5101,6 +5130,8 @@ def _build_sql_core(defn, from_date, to_date, anchor_sql=None, saved_conds=None)
     # ~99% of articles) never matches under `=`, so the FULL OUTER JOIN kept the sale half and the
     # stock half as two rows that looked identical after the COALESCE - DC-GEN-CLR showed 163k
     # generic articles twice (e.g. 1110008198: one stock-only row, one sale-only row).
+    if defn.get("_stack") and len(parts) > 1 and not flf_on:
+        parts = [_stack_parts(parts, join_keys)]
     alias0 = parts[0][0]
     frm = f"({parts[0][1]}) {alias0}"
     prior = [alias0]
@@ -5509,7 +5540,11 @@ def _view_name(slug):
     return f"{VIEW_SCHEMA}.VW_MIS_{ident}"
 
 
-def _view_sql(defn):
+# Views read by article rather than whole: published in the form a WHERE can reach into.
+FAST_VIEW_SLUGS = {"st-mj-var-art-retail"}
+
+
+def _view_sql(defn, fast=False):
     """The report's SQL with a self-resolving month-end anchor, and its saved conditions.
 
     The conditions have to be in here too. `filters` already were - build_sql puts them in the
@@ -5517,7 +5552,9 @@ def _view_sql(defn):
     holding every store, and the two disagreed about what the report meant. A view is the one copy
     nobody re-runs to check.
     """
-    sql, _keys, cols = build_sql(defn, None, None, anchor_sql=base.MONTH_END_ANCHOR_SQL)
+    sql, _keys, cols = build_sql({**defn, "_stack": True} if fast else defn, None, None, anchor_sql=base.MONTH_END_ANCHOR_SQL)
+    if fast:
+        sql = prune_moves(sql)
     where = _col_where_sql(cols, defn.get("col_filters"))
     return f"SELECT * FROM ({sql}){where}" if where else sql
 
@@ -5530,7 +5567,8 @@ def _sync_view(cur, slug, defn, old_slug=None):
     """
     name = _view_name(slug)
     try:
-        cur.execute(f"CREATE OR REPLACE VIEW {name} AS {_view_sql(defn)}")
+        fast = str(slug).lower() in FAST_VIEW_SLUGS
+        cur.execute(f"CREATE OR REPLACE VIEW {name}{' COPY GRANTS' if fast else ''} AS {_view_sql(defn, fast)}")
         cur.execute(f"COMMENT ON VIEW {name} IS "
                     f"{base._q('Auto-published from BRONZE.MIS_REPORT_DEF slug ' + str(slug) + '. Anchored on the LAST DAY OF THE PREVIOUS MONTH, resolved at read time, so it rolls over by itself. Edit the report in the app - do not ALTER this view, it is replaced on every save.')}")
         if old_slug and str(old_slug).lower() != str(slug).lower():
@@ -6568,9 +6606,9 @@ GEN_UNLOAD = not re.match(r"^(0|false|no|off)$", (os.getenv("MIS_GEN_EXPORT_UNLO
 _SF_TEXT_CODE = 2   # connector type_code of VARCHAR / TEXT
 
 
-def _gen_unload_csv(conn, cur, src, where, fname):
-    """StreamingResponse of `SELECT * FROM src v WHERE where`, written by Snowflake. Raises before
-    anything is sent if the unload or the download fails, so the caller can fall back."""
+def _gen_unload(conn, cur, src, where):
+    """(rows, generator of CSV bytes) of `SELECT * FROM src v WHERE where`, written by Snowflake. Raises
+    before anything is yielded if the unload or the download fails. The generator closes `conn`."""
     import gzip
     import shutil
     import tempfile
@@ -6625,7 +6663,13 @@ def _gen_unload_csv(conn, cur, src, where, fname):
             except Exception:  # noqa: BLE001
                 pass
 
-    return StreamingResponse(generate(), media_type="text/csv",
+    return rows, generate()
+
+
+def _gen_unload_csv(conn, cur, src, where, fname):
+    """The same as a download. Raises before anything is sent, so the caller can fall back."""
+    _rows, chunks = _gen_unload(conn, cur, src, where)
+    return StreamingResponse(chunks, media_type="text/csv",
                              headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 

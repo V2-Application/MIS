@@ -519,27 +519,15 @@ def cancel(batch_id: int) -> bool:
 
 # ── preview ──────────────────────────────────────────────────────────────────────────────────────
 def preview(rep: dict, limit: int = 100) -> dict:
-    """Top `limit` rows of the dynamic report next to the latest static snapshot. Columns are listed
-    explicitly (from the result metadata), never SELECT * into the app."""
+    """Top `limit` rows of the latest copy in the static table. The live view is never queried here: it is
+    slow and is not what the page shows. Columns are listed explicitly, never SELECT * into the app."""
     limit = max(1, min(int(limit), 500))
-    out = {"dynamic": None, "static": None}
-    view = G.fqn(rep["VIEW_DATABASE"], rep["VIEW_SCHEMA"], rep["VIEW_NAME"])
+    out = {"static": None}
     target = G.fqn(rep["TARGET_DATABASE"], rep["TARGET_SCHEMA"], rep["TARGET_TABLE"])
     snap_col = G.ident(rep.get("SNAPSHOT_DATE_COLUMN") or "SNAPSHOT_DATE")
     with sfdb.session(warehouse=sfdb.READ_WH) as conn:
         cur = conn.cursor()
         cur.execute("ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = 300")
-        # A managed report previews its STORED SQL, so a just-saved version can be checked before the
-        # next run recreates the view.
-        src = f"(\n{G.view_body(rep.get('VIEW_DDL'))}\n)" if rep["VIEW_MODE"] == "MANAGED" else view
-        try:
-            cols = describe(cur, src)
-            sel = ", ".join(G.col(c["name"]) for c in cols)
-            cur.execute(f"SELECT {sel} FROM {src} LIMIT {limit}")
-            out["dynamic"] = {"columns": [c["name"] for c in cols],
-                              "rows": [[S.plain(v) for v in r] for r in cur.fetchall()], "queryId": cur.sfqid}
-        except Exception as e:  # noqa: BLE001
-            out["dynamic"] = {"error": e.message if isinstance(e, SnapError) else _short(e)}
         try:
             cur.execute(f"SELECT TABLE_TYPE FROM {G.ident(rep['TARGET_DATABASE'])}.INFORMATION_SCHEMA.TABLES "
                         "WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s", (rep["TARGET_SCHEMA"], rep["TARGET_TABLE"]))

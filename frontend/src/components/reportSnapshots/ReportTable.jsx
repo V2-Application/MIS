@@ -157,7 +157,7 @@ export default function ReportTable({ reports, loaded, schedules, runHost, canSc
                         <button onClick={() => onRun([id])} disabled={!pageCan('run') || running || isBusy(x.last.st)} title={may('run', 'Run now')} className={`${icon} text-green-600 hover:bg-green-50`}><Play size={14} /></button>
                         <button onClick={() => onToggle(r, !x.on)} disabled={!pageCan('edit')} title={may('edit', x.on ? 'Pause' : 'Switch on')} className={`${icon} ${x.on ? 'text-blue-600 hover:bg-blue-50' : 'text-gray-400 hover:bg-gray-100'}`}><Power size={14} /></button>
                         <button onClick={() => onSchedule(r)} title="Schedule" className={`${icon} text-gray-500 hover:bg-gray-100`}><CalendarClock size={14} /></button>
-                        <button onClick={() => onPreview(r)} title="Preview: live report vs the copied table" className={`${icon} text-sky-700 hover:bg-gray-100`}><Eye size={14} /></button>
+                        <button onClick={() => onPreview(r)} title="Preview the copied table" className={`${icon} text-sky-700 hover:bg-gray-100`}><Eye size={14} /></button>
                         <button onClick={() => onEdit(id)} title="Report settings (source, table, mode)" className={`${icon} text-gray-500 hover:bg-gray-100`}><Settings size={14} /></button>
                         <button onClick={() => onDelete(r)} disabled={!pageCan('delete')} title={may('delete', 'Remove the report and its schedule (the table stays)')} className={`${icon} text-red-500 hover:bg-red-50 ${confirmDelete === id ? 'bg-red-100' : ''}`}><Trash2 size={14} /></button>
                       </div>
