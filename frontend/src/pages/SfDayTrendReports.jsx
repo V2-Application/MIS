@@ -336,7 +336,9 @@ export function SfDayTrendReportManager() {
                       <input type="number" min="0" step="any" value={d.avg_fixture ?? DEF_FIX}
                         onChange={e => setDef('avg_fixture', e.target.value === '' ? '' : Number(e.target.value))}
                         className="w-20 border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-1 bg-white dark:bg-gray-800" />
-                      <span className="text-gray-400">default {DEF_FIX}</span>
+                      <span className="text-gray-400">{(d.group_by || []).includes('ST_CD')
+                        ? 'ST_CD is in Group by: each store uses its own AVG_AREA_PER_FIX (store master); this number only where that is 0'
+                        : `default ${DEF_FIX}`}</span>
                     </label>
                   )}
                   <p className="text-gray-500">{SPACE_NOTE}</p>

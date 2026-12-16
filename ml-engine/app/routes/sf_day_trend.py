@@ -126,7 +126,10 @@ FINAL_MEAS = "FINAL_AREA"
 FINAL_COL = "FINAL-AREA L30D"
 # SPACE (user 2026-12-10, on DC-MJ-CLR-TR) - three row constants in one 'SPACE' band, FIRST after
 # the grain, no day or window in them (so Day and Month alike):
-#   AVG-FIXTURE  = the report's own number, default 22 (TrendReq.avg_fixture / definition)
+#   AVG-FIXTURE  = with ST_CD in the grain, the store master's AVG_AREA_PER_FIX for the row's store
+#                  (user 2026-12-16); without it - and for a store the master has at 0 or not at
+#                  all (hubs, DCs, closed stores) - the report's own number, default 22
+#                  (TrendReq.avg_fixture / definition)
 #   AVG-DENSITY  = the CO density master BRONZE.BUDGET_AVG_DENST_CO_DENST.AVG_DENSCITY by MAJ_CAT
 #                  (one row per MJ; the latest ID wins where a MJ is listed twice)
 #   PER-PC-AREA  = IFERROR(AVG-FIXTURE / AVG-DENSITY, 0)
@@ -182,6 +185,8 @@ SPACE_DAY_KEYS = list(SPACE_DAY)
 #                          The workbook divides by MIN(those days, MAX(N - store closed days, ...));
 #                          with no closed-days source (its ST_CL_DAYS columns read 0) that is
 #                          exactly the days with area.
+#                          NO day with area (the MAJ_CAT has no density, so PER-PC-AREA is 0):
+#                          the window shows the TD value instead of 0 (user 2026-12-16).
 # "0001" is the workbook's name; the number is the picked tags' TOTAL (0001 + 0006 there too).
 # 30-DAYS is the L30D window (30 days to the To date), MTD the 1st of its month to it.
 SPACE_SUM = [("SP_X_STK_Q", "0001-AVG-STK-Q"), ("SP_X_STK_V", "0001-AVG-STK-V"),
@@ -576,7 +581,8 @@ class TrendReq(BaseModel):
     # 'add' (default) = each picked tag AND their total; 'only' = the total alone; 'off' = the
     # tags alone, which is what this page did before the total existed.
     stock_total: str = "add"
-    # The SPACE band's AVG-FIXTURE (see SPACE_MEAS); None = 22.
+    # The SPACE band's AVG-FIXTURE (see SPACE_MEAS); None = 22. With ST_CD grouped it is only the
+    # fallback for stores without an AVG_AREA_PER_FIX.
     avg_fixture: Optional[float] = None
     store_only: bool = False
     dc_only: bool = False
@@ -841,6 +847,8 @@ def space_sum_exprs(xl, fix, den, key, wd, in_mtd):
 
     num = lambda e: f"ROUND({e}, 4)"
     d0 = wd["TD"][0]
+    td_str = (f"IFF({TV(d0)} <= 0, '0', IFF({SV(d0)} <= 0, 'K', "
+              f"TO_VARCHAR(ROUND(DIV0({TV(d0)}, {SV(d0)} - {GM(d0)}), 4))))")
     out = {}
     for k, _lab, cs in xl:
         for w, col in cs:
@@ -853,9 +861,7 @@ def space_sum_exprs(xl, fix, den, key, wd, in_mtd):
                      "SP_X_PA_SALE_V": SV(d0), "SP_X_PA_SALE_Q": SQ(d0),
                      "SP_X_STK_PSF": f"DIV0({TV(d0)}, {area})"}.get(k)
                 if k == "SP_X_STR":
-                    tv, sv, gm = TV(d0), SV(d0), GM(d0)
-                    out[col] = (f"IFF({tv} <= 0, '0', IFF({sv} <= 0, 'K', "
-                                f"TO_VARCHAR(ROUND(DIV0({tv}, {sv} - {gm}), 4))))")
+                    out[col] = td_str
                 else:
                     out[col] = num(e)
                 continue
@@ -880,9 +886,10 @@ def space_sum_exprs(xl, fix, den, key, wd, in_mtd):
                 e = f"DIV0({avg_stk('V', w)}, {avg_area})"
             else:                       # SP_X_STR
                 atv = avg_stk("V", w)
+                # No day with area (no density for the MAJ_CAT): the TD value, not a 0.
                 out[col] = (f"IFF({atv} > 0 AND {tot('sa', 'SVC', w)} = 0, 'K', "
-                            f"TO_VARCHAR(ROUND(DIV0({atv}, DIV0({tot('sa', 'SV', w)} - "
-                            f"{tot('sa', 'GM', w)}, {n_area})), 4)))")
+                            f"IFF({n_area} = 0, {td_str}, TO_VARCHAR(ROUND(DIV0({atv}, DIV0({tot('sa', 'SV', w)} - "
+                            f"{tot('sa', 'GM', w)}, {n_area})), 4))))")
                 continue
             out[col] = num(e)
     return out
@@ -1220,6 +1227,8 @@ def _build(req, view=False, stage1=None):
     space = any(k in meas for k in SPACE_KEYS)
     if space:
         fix = avg_fixture(getattr(req, "avg_fixture", None))
+        if "ST_CD" in dims:                  # the row's own store (the fx join below)
+            fix = f"NVL(fx.APF, {fix})"
         den = ('cd.DEN' if "MAJ_CAT" in dims else "NULL::NUMBER(18,4)")
         row_expr = {"SP_AVG_FIXTURE": f"{fix}::NUMBER(18,4)", "SP_AVG_DENSITY": den,
                     "SP_PER_PC_AREA": f"IFF(NVL({den},0) = 0, 0, ROUND({fix} / {den}, 6))"}
@@ -1287,6 +1296,13 @@ def _build(req, view=False, stage1=None):
 
     joined = f"{sale} sa FULL OUTER JOIN {stk} st ON {on}"
     count_from = joined
+    if space and "ST_CD" in dims:
+        # One row per store, so this cannot fan a row out either. 0 = not set in the master.
+        joined += (f" LEFT JOIN (SELECT UPPER(TRIM(ST_CD)) SK, "
+                   f"IFF(AVG_AREA_PER_FIX > 0, AVG_AREA_PER_FIX, NULL)::NUMBER(18,6) APF "
+                   f"FROM {base.STORE_TBL} QUALIFY ROW_NUMBER() OVER (PARTITION BY "
+                   f"UPPER(TRIM(ST_CD)) ORDER BY UPDATED_AT DESC NULLS LAST) = 1) fx "
+                   f'ON fx.SK = UPPER(TRIM(COALESCE(sa."ST_CD", st."ST_CD")))')
     if space and "MAJ_CAT" in dims:
         # One row per MAJ_CAT, so the LEFT JOIN cannot fan a row out (or change the count).
         joined += (f" LEFT JOIN (SELECT UPPER(TRIM(MJ)) MK, "

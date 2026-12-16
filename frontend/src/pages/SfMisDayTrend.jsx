@@ -775,6 +775,7 @@ export default function SfMisDayTrend({ report = null }) {
               <input type="number" min="0" step="any" value={avgFix ?? (meta?.defaultAvgFixture ?? 22)}
                 onChange={e => setAvgFix(e.target.value === '' ? '' : Number(e.target.value))}
                 className="w-16 border border-gray-300 dark:border-gray-600 rounded-lg px-2 py-0.5 bg-white dark:bg-gray-800" />
+              {dims.includes('ST_CD') && <span className="text-gray-400">store-wise from store master; this number where it is 0</span>}
             </label>
           )}
           </>)}
