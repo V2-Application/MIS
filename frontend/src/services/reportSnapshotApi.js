@@ -24,4 +24,7 @@ export const rsRun         = (reportIds)       => api.post(`${B}/run`, { reportI
 export const rsStop        = (batchId)         => api.post(`${B}/batches/${batchId}/stop`, {}, { timeout: 60000 });
 export const rsSources     = ()                => api.get(`${B}/sources`, { timeout: 120000 });
 export const rsRegister    = (items, defaults) => api.post(`${B}/reports/register`, { items, defaults }, { timeout: 600000 });
+export const rsSchedules   = ()                => api.get(`${B}/schedules`, { timeout: 60000 });
+export const rsSetSchedule = (id, body)        => api.put(`${B}/reports/${id}/schedule`, body, { timeout: 120000 });
+export const rsRemoveSchedule = (id)           => api.delete(`${B}/reports/${id}/schedule`, { timeout: 60000 });
 export const rsNewTable    = (id)              => api.post(`${B}/reports/${id}/new-table`, {}, { timeout: 120000 });

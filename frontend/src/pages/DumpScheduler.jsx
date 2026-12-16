@@ -1,13 +1,17 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import {
-  CalendarClock, Plus, Play, Pencil, Copy, Trash2, Power, X, Square,
-  CheckCircle, XCircle, Loader2, SkipForward, Clock, History, Activity, RefreshCw,
-  ChevronDown, Search, FolderOpen, Filter, AlertTriangle,
+  CalendarClock, Plus, Play, Pencil, Copy, Trash2, Power, X, Square, Loader2, Clock,
+  History, Activity, ChevronDown, Search, FolderOpen, Filter, AlertTriangle,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 // A failure that never reached the server has no response body to read; apiError names the
 // transport cause (offline / dropped link / restart) instead of falling back to "Run failed".
 import { apiError } from '../lib/apiError';
+import {
+  DEFAULT_TZ, DOW, STATUS_COLOR, STATUS_ICON, isBusy, fmt, timeOnly, dayLabel, relTime,
+  whenLabel, isToday, slotState, fmtDur, toLocalInput, clamp, buildTrigger, describeCron,
+  parseCronToForm,
+} from '../lib/dumpSchedule';
 import MisBookSheets from '../components/MisBookSheets';
 import { sheetsOf, syncSheets, sheetsProblem } from '../lib/misBook';
 import {
@@ -46,8 +50,6 @@ const SHARE_MODES = [
   { key: 'everyone', label: 'Everyone', tip: 'Everybody who can open the Dump Scheduler sees it — view only, or run and edit too.' },
 ];
 
-const DEFAULT_TZ = 'Asia/Kolkata';
-const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const WEEK_OPTS = Array.from({ length: 53 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }));
 // Fiscal months in FISCAL order (APR = fiscal month 1) — same list/order as DReport.jsx's MONTH_ORDER,
 // ml-engine's sf_monthly.FY_MONTHS and FY_MONTHS in routes/dumpScheduler.js. The D-Monthly views'
@@ -871,16 +873,6 @@ const FILTER_KEYS_BY_VIEW = {
 };
 const countFilters = (f) => Object.values(f || {}).reduce((n, v) => n + ((v || []).length ? 1 : 0), 0);
 
-const STATUS_COLOR = {
-  DONE:    'bg-green-100 text-green-700 border-green-200',
-  FAILED:  'bg-red-100 text-red-700 border-red-200',
-  RUNNING: 'bg-yellow-100 text-yellow-700 border-yellow-200',
-  SKIPPED: 'bg-gray-100 text-gray-600 border-gray-200',
-  // Waiting on the DUMP_MAX_CONCURRENCY slot — nothing is happening yet. Deliberately a PALER amber
-  // with a DASHED border so it can't be mistaken for the solid yellow RUNNING pill at a glance
-  // (amber-100 and yellow-100 are near-identical in Tailwind, so fill alone wouldn't separate them).
-  QUEUED:  'bg-amber-50 text-amber-800 border-amber-300 border-dashed',
-};
 // The same five states as one solid dot, for the activity feed's timeline rail. A dot carries the
 // status at a glance without a word of text, which is what lets the feed drop the DONE pill.
 const DOT_COLOR = {
@@ -890,101 +882,15 @@ const DOT_COLOR = {
   SKIPPED: 'bg-gray-300',
   QUEUED:  'bg-amber-400',
 };
-const STATUS_ICON = {
-  DONE:    <CheckCircle size={13} />,
-  FAILED:  <XCircle size={13} />,
-  RUNNING: <Loader2 size={13} className="animate-spin" />,
-  SKIPPED: <SkipForward size={13} />,
-  QUEUED:  <Clock size={13} />,          // static on purpose — a spinner would imply work in flight
-};
-
 // ── Queued dumps ─────────────────────────────────────────────────────────────
 // Dumps run one at a time (DUMP_MAX_CONCURRENCY=1); a second one waits. The DB row and the
 // in-memory live overlay can briefly disagree during the hand-off (the row flips to QUEUED before
 // the overlay lands, or the overlay clears a beat before the row does), so EITHER signal on its own
 // means "queued". Both fields are optional — an older backend sends neither and nothing changes.
 const isQueued = (r) => r?.STATUS === 'QUEUED' || r?.liveQueued === true;
-const isBusy   = (st) => st === 'RUNNING' || st === 'QUEUED';
-
-function fmt(dt) {
-  if (!dt) return '—';
-  return new Date(dt).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' });
-}
 function fmtNum(n) {
   if (n === null || n === undefined) return '—';
   return Number(n).toLocaleString('en-IN');
-}
-// Just the clock time — the activity feed groups by day, so repeating the date on all 30 rows
-// (which is what a Started column does) is the same string printed thirty times.
-function timeOnly(dt) {
-  if (!dt) return '—';
-  return new Date(dt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
-}
-// "Today" / "Yesterday" / "Fri, 03 Sep" — the feed's day headers, and the only place the DATE of a
-// run is written.
-function dayLabel(dt) {
-  const d = new Date(dt);
-  if (isNaN(d)) return 'Unknown';
-  const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const days = Math.round((midnight(new Date()) - midnight(d)) / 86400000);
-  if (days === 0) return 'Today';
-  if (days === 1) return 'Yesterday';
-  return d.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short' });
-}
-// Coarse relative time for the schedules table: "2 h ago" / "in 16 h". A cron list is read as
-// "when did this last go, when does it go next", and 06/09/26, 5:45 am makes you do that
-// subtraction in your head on every row. The exact stamp stays on the tooltip.
-function relTime(dt) {
-  if (!dt) return '—';
-  const t = new Date(dt).getTime();
-  if (isNaN(t)) return '—';
-  const diff = t - Date.now();
-  const ahead = diff > 0;
-  const m = Math.round(Math.abs(diff) / 60000);
-  const say = m < 1 ? 'just now'
-    : m < 60 ? `${m} min`
-    : m < 60 * 36 ? `${Math.round(m / 60)} h`
-    : `${Math.round(m / 1440)} d`;
-  if (say === 'just now') return say;
-  return ahead ? `in ${say}` : `${say} ago`;
-}
-// "today 07:15" / "yesterday 17:31" / "4 d ago" — the last-run line. For a daily job the useful
-// question is "did it go TODAY", which "2 h ago" makes you work out against the clock.
-function whenLabel(dt) {
-  if (!dt) return '—';
-  const d = new Date(dt);
-  if (isNaN(d)) return '—';
-  const day = dayLabel(d);
-  if (day === 'Today' || day === 'Yesterday') return `${day.toLowerCase()} ${timeOnly(d)}`;
-  return relTime(dt);
-}
-const isToday = (dt) => !!dt && dayLabel(dt) === 'Today';
-
-// ── Did the job run for its slot? ─────────────────────────────────────────────
-// PREV_RUN (from the server, same cron engine as NEXT_RUN) is the last time the job SHOULD have
-// fired. A run at or after it — scheduled or Run now — means it is current; none means it missed
-// that slot, however green its last pill is: a DONE from four days ago on a daily job is the case
-// this exists for. Busy, paused and run-once jobs are left as they are, and a job created after
-// its slot has not missed anything. GRACE covers a slot that has just passed and whose dump has
-// not started yet (dumps run one at a time).
-const SLOT_SKEW_MS = 5 * 60000;
-const SLOT_GRACE_MS = 15 * 60000;
-function slotState(s) {
-  if (!s || !s.ENABLED || s.RUN_ONCE || !s.PREV_RUN || isBusy(s.LAST_STATUS)) return null;
-  const slot = new Date(s.PREV_RUN).getTime();
-  if (isNaN(slot)) return null;
-  const made = s.CREATED_AT ? new Date(s.CREATED_AT).getTime() : NaN;
-  if (!isNaN(made) && made > slot) return null;
-  const last = s.LAST_RUN_AT ? new Date(s.LAST_RUN_AT).getTime() : NaN;
-  if (!isNaN(last) && last >= slot - SLOT_SKEW_MS) {
-    // Ran for its last slot, but that was before today and today's run is still ahead: the page is
-    // read as "how is TODAY going", so yesterday's FAILED / DONE is not today's state.
-    const next = s.NEXT_RUN ? new Date(s.NEXT_RUN).getTime() : NaN;
-    if (!isToday(s.LAST_RUN_AT) && !isNaN(next) && isToday(s.NEXT_RUN)) return { kind: 'later', slot: next };
-    return { kind: 'ran', slot };
-  }
-  if (Date.now() - slot < SLOT_GRACE_MS) return { kind: 'due', slot };
-  return { kind: 'missed', slot };
 }
 // ONE state per job, so the chips never overlap. The Dump Scheduler is a once-a-day activity, so the
 // question is "how did this job do on THIS day":
@@ -1019,13 +925,6 @@ const isDoneNow = (s, day) => jobState(s, day) === 'done';
 const isFailing = (s, day) => jobState(s, day) === 'failed';
 const isBusyOn  = (s, day) => jobState(s, day) === 'busy';
 
-function fmtDur(ms) {
-  if (ms === null || ms === undefined) return '—';
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
-  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
-}
 // ── Live progress (RUNNING rows only) ────────────────────────────────────────
 // /dump-scheduler/runs decorates rows that still have an in-memory job with liveFiles / liveSkipped /
 // liveTotal / liveStaged / liveCurrent. EVERY one of them is optional (older backend, or a row that
@@ -1199,14 +1098,6 @@ function ErrorNote({ msg }) {
   );
 }
 
-// DB datetime -> the 'YYYY-MM-DDTHH:mm' value a datetime-local input expects (local wall clock).
-function toLocalInput(dt) {
-  if (!dt) return '';
-  const d = new Date(dt);
-  if (isNaN(d)) return '';
-  const p = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-}
 // Compact summary of a monthly schedule's period list, in FISCAL order: "APR-JUN" for a contiguous
 // run, "APR-JUN, OCT" for gaps. Deliberately NOT summarizeWeeks (month values are text, and an
 // alphabetical/numeric walk would mangle them).
@@ -1235,90 +1126,6 @@ function summarizeWeeks(weeks) {
     lo = prev = ws[i];
   }
   return out.join(', ');
-}
-
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, parseInt(v, 10) || lo));
-const hm = (t) => (t || '09:00').split(':').map(x => parseInt(x, 10) || 0);   // [h, m]
-
-// Compile builder state → { cronExpr, startAt, endAt, runOnce, timeoutMin }.
-// (Task-Scheduler-style: One time / interval / recurring + validity window + timeout.)
-function buildTrigger(f) {
-  const timeoutMin = f.timeoutMin ? clamp(f.timeoutMin, 1, 100000) : null;
-  let startAt = f.startDate || null;
-  let endAt   = f.endDate || null;
-  let runOnce = false;
-  let cronExpr = '';
-
-  if (f.freq === 'once') {
-    runOnce = true;
-    const d = f.onceAt ? new Date(f.onceAt) : null;
-    if (d && !isNaN(d)) {
-      cronExpr = `${d.getMinutes()} ${d.getHours()} ${d.getDate()} ${d.getMonth() + 1} *`;
-      startAt = f.onceAt;
-      endAt = new Date(d.getTime() + 60000).toISOString();  // caps preview to one occurrence
-    }
-  } else if (f.freq === 'minutes') {
-    cronExpr = `*/${clamp(f.everyN, 1, 59)} * * * *`;
-  } else if (f.freq === 'hourly') {
-    const n = clamp(f.everyN, 1, 23), mi = clamp(f.minute, 0, 59);
-    cronExpr = n === 1 ? `${mi} * * * *` : `${mi} */${n} * * *`;
-  } else if (f.freq === 'daily') {
-    const [h, m] = hm(f.time); cronExpr = `${m} ${h} * * *`;
-  } else if (f.freq === 'weekly') {
-    const [h, m] = hm(f.time);
-    cronExpr = `${m} ${h} * * ${(f.days?.length ? [...f.days].sort((a, b) => a - b) : [1]).join(',')}`;
-  } else if (f.freq === 'monthly') {
-    const [h, m] = hm(f.time); cronExpr = `${m} ${h} ${clamp(f.dom, 1, 31)} * *`;
-  } else if (f.freq === 'advanced') {
-    cronExpr = (f.rawCron || '').trim();
-  }
-  return { cronExpr, startAt, endAt, runOnce, timeoutMin };
-}
-
-// Best-effort human summary of a cron expression (falls back to raw).
-function describeCron(expr, runOnce) {
-  if (!expr) return '—';
-  const p = expr.trim().split(/\s+/);
-  if (p.length !== 5) return expr;
-  const [mi, ho, dom, , dow] = p;
-  const at = (h, m) => `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-  if (runOnce) return `Once at ${at(ho, mi)}`;
-  const everyMin = /^\*\/(\d+)$/.exec(mi);
-  if (everyMin && ho === '*' && dom === '*' && dow === '*') return `Every ${everyMin[1]} min`;
-  const everyHr = /^\*\/(\d+)$/.exec(ho);
-  if (everyHr && dom === '*' && dow === '*') return `Every ${everyHr[1]} h at :${String(mi).padStart(2, '0')}`;
-  if (ho === '*' && dom === '*' && dow === '*') return mi === '*' ? 'Every minute' : `Hourly at :${String(mi).padStart(2, '0')}`;
-  if (dom === '*' && dow === '*' && /^\d+$/.test(ho)) return `Daily at ${at(ho, mi)}`;
-  if (dom === '*' && dow !== '*' && /^\d+$/.test(ho)) {
-    const days = dow.split(',').map(d => DOW[+d] ?? d).join(', ');
-    return `Weekly (${days}) at ${at(ho, mi)}`;
-  }
-  if (dow === '*' && /^\d+$/.test(dom) && /^\d+$/.test(ho)) return `Monthly on day ${dom} at ${at(ho, mi)}`;
-  return expr;
-}
-
-// Inverse of buildTrigger for the common shapes → pre-fills the friendly Frequency/time on edit.
-// Anything non-standard falls back to Advanced with the exact cron (lossless).
-function parseCronToForm(expr) {
-  const parts = String(expr || '').trim().split(/\s+/);
-  if (parts.length !== 5) return { freq: 'advanced', rawCron: expr };
-  const [mi, ho, dom, mon, dow] = parts;
-  const pad = n => String(n).padStart(2, '0');
-  const tm = (h, m) => `${pad(+h)}:${pad(+m)}`;
-  let m;
-  if ((m = /^\*\/(\d+)$/.exec(mi)) && ho === '*' && dom === '*' && mon === '*' && dow === '*')
-    return { freq: 'minutes', everyN: +m[1] };
-  if (/^\d+$/.test(mi) && (m = /^\*\/(\d+)$/.exec(ho)) && dom === '*' && mon === '*' && dow === '*')
-    return { freq: 'hourly', everyN: +m[1], minute: +mi };
-  if (/^\d+$/.test(mi) && ho === '*' && dom === '*' && mon === '*' && dow === '*')
-    return { freq: 'hourly', everyN: 1, minute: +mi };
-  if (/^\d+$/.test(mi) && /^\d+$/.test(ho) && dom === '*' && mon === '*' && dow === '*')
-    return { freq: 'daily', time: tm(ho, mi) };
-  if (/^\d+$/.test(mi) && /^\d+$/.test(ho) && dom === '*' && mon === '*' && dow !== '*')
-    return { freq: 'weekly', time: tm(ho, mi), days: dow.split(',').map(Number).filter(n => !isNaN(n)) };
-  if (/^\d+$/.test(mi) && /^\d+$/.test(ho) && /^\d+$/.test(dom) && mon === '*' && dow === '*')
-    return { freq: 'monthly', time: tm(ho, mi), dom: +dom };
-  return { freq: 'advanced', rawCron: expr };
 }
 
 const emptyForm = () => ({

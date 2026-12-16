@@ -668,12 +668,15 @@ def _forget_later(job_id):
     t.start()
 
 
-def with_dump_slot(fn, job_id, sig):
-    """_withDumpSlot + the starters' .catch/.finally: runs fn() on a thread once a slot is free."""
+def with_dump_slot(fn, job_id, sig, needs_slot=True):
+    """_withDumpSlot + the starters' .catch/.finally: runs fn() on a thread once a slot is free.
+    needs_slot=False: start at once and count against nobody (a job with its own queue)."""
     global _dump_active
     job = _dump_jobs.get(job_id)
     with _reg:
-        if _dump_active < DUMP_MAX_CONC:
+        if not needs_slot:
+            wait = None
+        elif _dump_active < DUMP_MAX_CONC:
             _dump_active += 1
             wait = None
         else:
@@ -693,7 +696,7 @@ def with_dump_slot(fn, job_id, sig):
             # owns its slot waits here until set_file_name has been called (or START_GRACE_S).
             gate.wait(START_GRACE_S)
             with _reg:
-                job["slot"] = True            # abandon() hands it back if this thread gets stuck
+                job["slot"] = needs_slot      # abandon() hands it back if this thread gets stuck
             try:
                 if not job.get("cancel"):
                     job["status"] = "running"
@@ -735,6 +738,7 @@ def start_job(sig, runner, **extra):
         if existing:
             return {"jobId": existing}
         job_id = new_job_id()
+        needs_slot = extra.pop("needs_slot", True)
         job = {"status": "queued", "files": 0}
         if "done" in extra:
             job["done"] = extra.pop("done")
@@ -744,7 +748,7 @@ def start_job(sig, runner, **extra):
         job.update({"error": None, "current": "", "errors": [], "startedAt": int(time.time() * 1000), "sig": sig})
         _dump_jobs[job_id] = job
         _dump_locks[sig] = job_id
-    with_dump_slot(lambda: runner(job_id), job_id, sig)
+    with_dump_slot(lambda: runner(job_id), job_id, sig, needs_slot)
     return {"jobId": job_id}
 
 
@@ -3187,14 +3191,16 @@ def start_cc_rebuild(opts=None):
     return start_job("ccrebuild", lambda jid: _run_cc_rebuild(jid, waitMinutes=w, force=force), total=2)
 
 
-def _run_report_snapshot(job_id, *, group):
-    """Report Snapshots daily batch (app/report_snapshot/engine.py). Writes no files: `files` counts the
+def _run_report_snapshot(job_id, *, group=None, report_id=None, waitMinutes=0):
+    """One report's scheduled copy, or a group's (app/report_snapshot/engine.py). Writes no files: `files` counts the
     reports loaded. Any failed or skipped report fails the job, so the Dump Scheduler marks the run FAILED
     and sends its failure mail with the batch summary (which reports, which step, why)."""
     from ..report_snapshot import engine as RS
+    from ..report_snapshot import schedule as SCH
     job = _job(job_id)
     job["status"] = "running"
-    job["current"] = f"report snapshots - group {group}"
+    job["current"] = "report snapshot"
+    stopped = lambda: bool(job.get("cancel"))  # noqa: E731
 
     def progress(state, beat=False):
         job["total"] = state["total"]
@@ -3208,8 +3214,17 @@ def _run_report_snapshot(job_id, *, group):
         job["current"] = (f"{state['finished']}/{state['total']} done" +
                           (f" - running {', '.join(running)[:150]}" if running else ""))
 
-    res = RS.run_batch(None, "SCHEDULED", "scheduler", group=group, on_progress=progress,
-                       cancelled=lambda: bool(job.get("cancel")))
+    def waiting(msg):
+        job["current"] = msg[:300]
+        job["staged"] = (job.get("staged") or 0) + 1          # still checking, not stalled
+
+    if waitMinutes:
+        SCH.wait_for_data(waitMinutes, cancelled=stopped, note=waiting)
+    res = SCH.run_when_free(
+        lambda: RS.run_batch([report_id] if report_id is not None else None, "SCHEDULED", "scheduler", group=group,
+                             on_progress=progress, cancelled=stopped), cancelled=stopped, note=waiting)
+    if report_id is not None and not res["total"]:
+        raise Exception(f"Report {report_id} is no longer registered on the Report Snapshots page")
     job["files"] = res["success"]
     job["note"] = res["summary"]
     job["current"] = ""
@@ -3222,8 +3237,14 @@ def _run_report_snapshot(job_id, *, group):
 
 
 def start_report_snapshot(opts=None):
-    group = str(_opt(opts or {}, "group", "DAILY") or "DAILY").upper()
-    return start_job(f"reportsnap|{group}", lambda jid: _run_report_snapshot(jid, group=group), total=0)
+    o = opts or {}
+    w = _clamp_int(_opt(o, "waitMinutes", 0), 0, 0, 600)
+    rid = _opt(o, "reportId", None)
+    who = {"report_id": int(rid)} if rid is not None else {"group": str(_opt(o, "group", "DAILY") or "DAILY").upper()}
+    # No dump slot: it can wait hours for data or for another snapshot, and the batch lock already keeps
+    # snapshots to one at a time. Ten reports at 07:30 would otherwise hold up every file dump.
+    return start_job(f"reportsnap|{next(iter(who.values()))}", lambda jid: _run_report_snapshot(jid, waitMinutes=w, **who),
+                     total=0, needs_slot=False)
 
 
 def _run_vert_inv_build(job_id, *, dateRule):

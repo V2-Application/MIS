@@ -4,7 +4,8 @@ Permission module `report_snap` (scripts/rbac_page_actions.py):
     view    the page: list, dashboard, preview, versions, run history, live batch status
     export  run history to Excel
     manage  register reports (picked from the Report Builders / masters, or custom SQL), Validate SQL
-    edit    change a report (incl. its view SQL), activate / deactivate, roll back, start a new table
+    edit    change a report (incl. its view SQL), activate / deactivate, roll back, start a new table;
+            with dump_sched:manage, also set its schedule
     delete  remove a report from the registry (soft; nothing is dropped in Snowflake)
     run     Run Now (one, selected or all) and Stop
 
@@ -22,6 +23,7 @@ from fastapi.responses import StreamingResponse
 
 from ..report_snapshot import SnapError
 from ..report_snapshot import engine as E
+from ..report_snapshot import schedule as SCH
 from ..report_snapshot import sources as SRC
 from ..report_snapshot import store as S
 from .http import ApiError, client_ip
@@ -34,6 +36,7 @@ can_manage = require_permission("report_snap:manage")
 can_edit = require_permission("report_snap:edit")
 can_delete = require_permission("report_snap:delete")
 can_run = require_permission("report_snap:run")
+can_schedule = require_permission("dump_sched:manage")      # a time set here IS a Dump Scheduler job
 
 
 def _who(user: dict) -> str:
@@ -160,6 +163,14 @@ def batch(bid: str, user: dict = Depends(can_view)):
     return {"batch": S.batch(b), "live": E.live(b), "steps": S.history(batch_id=b, limit=2000)}
 
 
+@router.get("/schedules")
+@_api
+def schedules(user: dict = Depends(can_view)):
+    have = user.get("permissions") or []
+    return {"schedules": SCH.list_schedules(), "runHost": SCH.RUN_HOST,
+            "canEdit": "report_snap:edit" in have and "dump_sched:manage" in have}
+
+
 # ── write ────────────────────────────────────────────────────────────────────────────────────────
 @router.post("/validate")
 @_api
@@ -208,7 +219,9 @@ def update(rid: str, request: Request, body: dict = Body(...), user: dict = Depe
 @router.post("/reports/{rid}/active")
 @_api
 def set_active(rid: str, request: Request, body: dict = Body(...), user: dict = Depends(can_edit)):
-    return {"report": S.set_active(_int(rid), bool(body.get("active")), _who(user), client_ip(request))}
+    rep = S.set_active(_int(rid), bool(body.get("active")), _who(user), client_ip(request))
+    SCH.set_enabled(_int(rid), bool(body.get("active")), _who(user), client_ip(request))      # one switch for both
+    return {"report": rep}
 
 
 @router.post("/reports/{rid}/rollback")
@@ -221,7 +234,22 @@ def rollback(rid: str, request: Request, body: dict = Body(...), user: dict = De
 @_api
 def delete(rid: str, request: Request, user: dict = Depends(can_delete)):
     S.delete_report(_int(rid), _who(user), client_ip(request))
+    SCH.remove(_int(rid), _who(user), client_ip(request))      # or it would fail every day from now on
     return {"ok": True}
+
+
+@router.put("/reports/{rid}/schedule", dependencies=[Depends(can_schedule)])
+@_api
+def set_schedule(rid: str, request: Request, body: dict = Body(...), user: dict = Depends(can_edit)):
+    """{cronExpr, startAt, endAt, runOnce, timeoutMin, enabled, waitMinutes}"""
+    SCH.save(user, _int(rid), body, _who(user), client_ip(request))
+    return {"schedules": SCH.list_schedules()}
+
+
+@router.delete("/reports/{rid}/schedule", dependencies=[Depends(can_schedule)])
+@_api
+def remove_schedule(rid: str, request: Request, user: dict = Depends(can_edit)):
+    return {"removed": SCH.remove(_int(rid), _who(user), client_ip(request)), "schedules": SCH.list_schedules()}
 
 
 @router.post("/run")

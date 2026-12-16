@@ -1563,7 +1563,8 @@ def _dispatch(view_kind, config):
     if view_kind == "mis_cc_rebuild":
         return dm.start_cc_rebuild(_defined({"waitMinutes": _cfg(config, "waitMinutes"), "force": _cfg(config, "force")}))
     if view_kind == "report_snapshot":
-        return dm.start_report_snapshot(_defined({"group": _cfg(config, "group")}))
+        return dm.start_report_snapshot(_defined({"group": _cfg(config, "group"), "waitMinutes": _cfg(config, "waitMinutes"),
+                                                  "reportId": _cfg(config, "reportId")}))
     if view_kind == "mis_var_po_load":
         return dm.start_var_po_load(_defined({"months": nn(_cfg(config, "monthsBack"), _cfg(config, "months"))}))
     if view_kind in ("mis_report", "inv_report"):
@@ -1809,8 +1810,18 @@ def stop_schedule(schedule_id) -> bool:
 
 
 # ── Cron task lifecycle ─────────────────────────────────────────────────────────────────────
+_seen: dict = {}          # scheduleId -> _sig() of the row last passed to register()
+
+
+def _sig(row) -> tuple:
+    """Everything register() acts on. A different value means the cron must be registered again."""
+    return tuple(str(row.get(c)) for c in ("NAME", "VIEW_KIND", "CRON_EXPR", "TIMEZONE", "ENABLED", "CONFIG_JSON",
+                                           "START_AT", "END_AT", "RUN_ONCE", "TIMEOUT_MIN", "RUN_HOST"))
+
+
 def unregister(schedule_id):
     tasks.pop(schedule_id, None)
+    _seen.pop(schedule_id, None)
 
 
 def auto_disable(schedule_id, reason):
@@ -1830,6 +1841,7 @@ def runs_here(schedule) -> bool:
 def register(schedule):
     """(Re)register one DUMP_SCHEDULE row's cron. No-op unless enabled, ours, crons on, pinned here."""
     unregister(schedule.get("ID"))
+    _seen[schedule.get("ID")] = _sig(schedule)
     if not truthy(schedule.get("ENABLED")):
         return
     if not SCHEDULER_ENABLED or not owns_view_kind(schedule.get("VIEW_KIND")):
@@ -1964,6 +1976,10 @@ def _stale_sweeper():
             _bounded("stale-run sweep", close_stale_runs, deadline_s=SWEEP_S)
         except Exception as e:  # noqa: BLE001
             log.warning("[dump-sched] stale-run sweep: %s", (str(e) or type(e).__name__).split("\n")[0])
+        try:
+            sync_schedules()
+        except Exception as e:  # noqa: BLE001
+            log.warning("[dump-sched] schedule sync: %s", (str(e) or type(e).__name__).split("\n")[0])
 
 
 _sweeper_started = False
@@ -2063,6 +2079,31 @@ def retry_interrupted(schedules):
              RESTART_RETRY_DELAY_S, ", ".join(js_str(s.get("NAME")) for s in todo))
 
 
+def _enabled_rows():
+    return D.query(f"""SELECT ID, NAME, VIEW_KIND, CRON_EXPR, TIMEZONE, ENABLED, CONFIG_JSON, START_AT, END_AT, RUN_ONCE, TIMEOUT_MIN, RUN_HOST
+     FROM {D.T['SCHEDULE']} WHERE ENABLED = TRUE""")
+
+
+def sync_schedules() -> int:
+    """Pick up schedules saved, switched or deleted on ANOTHER server (16-Dec-2026).
+
+    Crons are registered at boot and by the server that saves them. A job pinned to DataCenter but saved
+    on a PC's copy of the app was therefore stored, shown as on, and never fired until DataCenter next
+    restarted. Runs with the stale-run sweep (about every 2 min), only where crons are on."""
+    before = list(_seen)               # taken first: a schedule saved here during the read is not "gone"
+    rows = _bounded("schedule sync", _enabled_rows)
+    live = {r["ID"] for r in rows}
+    changed = [r for r in rows if _seen.get(r["ID"]) != _sig(r)]
+    gone = [i for i in before if i not in live and i in tasks]
+    for r in changed:
+        register(r)
+    for i in gone:
+        unregister(i)
+    if changed or gone:
+        log.info("[dump-sched] picked up %s changed and %s removed schedule(s) from another server", len(changed), len(gone))
+    return len(changed) + len(gone)
+
+
 def init_dump_scheduler():
     """initDumpScheduler. Crons off (DUMP_SCHEDULER_ENABLED=0, dev): another instance (production) owns
     these schedules, so its runs and staging are left alone - reaping here could kill a dump it is writing now."""
@@ -2070,8 +2111,7 @@ def init_dump_scheduler():
         reap_orphan_runs()
         sweep_stale_staging()
         start_stale_sweeper()
-    rows = D.query(f"""SELECT ID, NAME, VIEW_KIND, CRON_EXPR, TIMEZONE, ENABLED, CONFIG_JSON, START_AT, END_AT, RUN_ONCE, TIMEOUT_MIN, RUN_HOST
-     FROM {D.T['SCHEDULE']} WHERE ENABLED = TRUE""")
+    rows = _enabled_rows()
     for s in rows:
         register(s)
     if SCHEDULER_ENABLED:

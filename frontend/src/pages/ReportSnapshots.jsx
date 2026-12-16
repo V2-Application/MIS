@@ -9,13 +9,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Camera, Plus, Play, RefreshCw, Loader2, Eye, History, Pencil, Trash2, Square, Search, Download,
   CheckCircle2, XCircle, Clock, MinusCircle, X, AlertTriangle } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { rsList, rsDashboard, rsHistory, rsHistoryXlsx, rsBatch, rsRun, rsStop, rsSetActive, rsDelete,
+import { rsList, rsDashboard, rsHistory, rsHistoryXlsx, rsBatch, rsRun, rsStop, rsSetActive, rsDelete, rsSchedules,
   rsPreview } from '../services/reportSnapshotApi';
 import { apiError } from '../lib/apiError';
 import { saveBlob } from '../lib/commandCenterFormat';
 import { pageCan, pageDenyTitle } from '../services/permGate';
 import ReportForm from '../components/reportSnapshots/ReportForm';
 import SourcePicker from '../components/reportSnapshots/SourcePicker';
+import ScheduleForm from '../components/reportSnapshots/ScheduleForm';
+import ReportTable from '../components/reportSnapshots/ReportTable';
 
 const ts = (v) => (v ? String(v).replace('T', ' ').slice(0, 19) : '');
 const num = (v) => (v == null ? '' : Number(v).toLocaleString('en-IN'));
@@ -126,10 +128,10 @@ function LiveBatch({ live, onStop }) {
   );
 }
 
-function HistoryTab({ reports, initialReport }) {
+function HistoryTab({ reports }) {
   const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
   const weekAgo = new Date(Date.now() + 5.5 * 3600e3 - 7 * 864e5).toISOString().slice(0, 10);
-  const [f, setF] = useState({ from: weekAgo, to: today, reportId: initialReport || '', status: '', step: 'REPORT' });
+  const [f, setF] = useState({ from: weekAgo, to: today, reportId: '', status: '', step: 'REPORT' });
   const [rows, setRows] = useState(null);
   const [detail, setDetail] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -140,7 +142,6 @@ function HistoryTab({ reports, initialReport }) {
     rsHistory(params).then(r => setRows(r.data.rows)).catch(e => { setRows([]); toast.error(apiError(e, 'Run history')); });
   }, [params]);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { if (initialReport) setF(x => ({ ...x, reportId: initialReport })); }, [initialReport]);
 
   const exportXlsx = async () => {
     setBusy(true);
@@ -225,19 +226,30 @@ export default function ReportSnapshots() {
   const [editing, setEditing] = useState(null);       // null | 'new' | REPORT_ID
   const [previewing, setPreviewing] = useState(null);
   const [adding, setAdding] = useState(false);          // the Add reports picker
-  const [historyFor, setHistoryFor] = useState('');
+  const [scheduling, setScheduling] = useState(null);   // the report whose schedule is open
+  const [sched, setSched] = useState({ schedules: {}, runHost: 'DataCenter', canEdit: false });
+  const [confirmDelete, setConfirmDelete] = useState(null);
   const [busy, setBusy] = useState('');
   const liveId = useRef(null);
 
   const load = useCallback(async () => {
     try {
-      const [l, d] = await Promise.all([rsList(), rsDashboard()]);
-      setReports(l.data.reports); setDash(d.data);
+      const [l, d, s] = await Promise.all([rsList(), rsDashboard(), rsSchedules()]);
+      setReports(l.data.reports); setDash(d.data); setSched(s.data);
       const lv = l.data.live || d.data.live;
       if (lv) { setLive(lv); liveId.current = lv.batchId; }
     } catch (e) { setReports(r => r || []); toast.error(apiError(e, 'Report Snapshots')); }
   }, []);
   useEffect(() => { load(); }, [load]);
+
+  // A scheduled run works on another server, so there is no live batch to poll here: re-read the list while
+  // one is busy, and every 5 minutes so an open page does not go stale.
+  const busyElsewhere = (reports || []).some(r => r.LAST_STATUS === 'RUNNING')
+    || Object.values(sched.schedules).some(s => ['RUNNING', 'QUEUED'].includes(s.LAST_STATUS));
+  useEffect(() => {
+    const t = setInterval(() => { if (!document.hidden) load(); }, busyElsewhere ? 20000 : 300000);
+    return () => clearInterval(t);
+  }, [busyElsewhere, load]);
 
   // Live status: poll the running batch every 3 s; on finish, reload the grid and dashboard once.
   useEffect(() => {
@@ -278,12 +290,17 @@ export default function ReportSnapshots() {
     try { await rsStop(live.batchId); setLive({ ...live, cancel: true }); toast('Stopping - running loads will finish'); }
     catch (e) { toast.error(apiError(e, 'Stop')); }
   }
-  async function toggle(r) {
-    try { await rsSetActive(r.REPORT_ID, !r.IS_ACTIVE); load(); } catch (e) { toast.error(apiError(e, 'Activate')); }
+  async function toggle(r, on) {
+    try { await rsSetActive(r.REPORT_ID, on); toast.success(`${r.REPORT_NAME} ${on ? 'switched on' : 'paused'}`); load(); } catch (e) { toast.error(apiError(e, 'Switch')); }
   }
   async function remove(r) {
-    if (busy !== `del-${r.REPORT_ID}`) { setBusy(`del-${r.REPORT_ID}`); toast(`Click delete again to remove ${r.REPORT_NAME} (the view and table stay in Snowflake)`, { icon: '⚠️' }); setTimeout(() => setBusy(b => (b === `del-${r.REPORT_ID}` ? '' : b)), 4000); return; }
-    setBusy('');
+    if (confirmDelete !== r.REPORT_ID) {
+      setConfirmDelete(r.REPORT_ID);
+      toast(`Click delete again to remove ${r.REPORT_NAME} and its schedule (the view and table stay in Snowflake)`, { icon: '⚠️' });
+      setTimeout(() => setConfirmDelete(c => (c === r.REPORT_ID ? null : c)), 4000);
+      return;
+    }
+    setConfirmDelete(null);
     try { await rsDelete(r.REPORT_ID); toast.success(`Removed ${r.REPORT_NAME}`); load(); } catch (e) { toast.error(apiError(e, 'Delete')); }
   }
 
@@ -293,9 +310,9 @@ export default function ReportSnapshots() {
       <div>
         <h1 className="text-2xl font-bold flex items-center gap-2 text-gray-900 dark:text-slate-100"><Camera className="w-6 h-6 text-red-600" />Report Snapshots</h1>
         <p className="text-[12px] text-gray-600 dark:text-slate-400 mt-1 max-w-5xl">
-          Copies the reports you already have - the Report Builders' views and the masters (the dynamic reports) - once a day into
-          <b> tables</b> in V2RETAIL.REPORTING (the static reports). <b>Add reports</b> picks them; nothing is rewritten. The daily batch runs from
-          the Dump Scheduler (kind <i>Report Snapshots</i>); Run Now runs it here. If a report's columns change in its builder, its copy stops with the
+          Copies the reports you already have - the Report Builders' views and the masters (the dynamic reports) - on a schedule into
+          <b> tables</b> in V2RETAIL.REPORTING (the static reports). <b>Add reports</b> picks them; nothing is rewritten. Each report has its
+          <b> own schedule</b>, which also shows in the Dump Scheduler; Run now runs it here. If a report's columns change in its builder, its copy stops with the
           difference listed until you choose <i>Start a new table</i> - a table is never changed silently.
         </p>
       </div>
@@ -321,7 +338,7 @@ export default function ReportSnapshots() {
         ))}
       </div>
 
-      {tab === 'history' ? <HistoryTab reports={reports || []} initialReport={historyFor} /> : (
+      {tab === 'history' ? <HistoryTab reports={reports || []} /> : (
         <>
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
@@ -341,51 +358,9 @@ export default function ReportSnapshots() {
             </div>
           </div>
 
-          <div className="overflow-auto border border-gray-200 dark:border-slate-700 rounded">
-            <table className="min-w-full">
-              <thead className="bg-gray-50 dark:bg-slate-800"><tr>
-                <th className={th}><input type="checkbox" checked={shown.length > 0 && shown.every(r => picked.has(r.REPORT_ID))}
-                  onChange={e => setPicked(e.target.checked ? new Set(shown.map(r => r.REPORT_ID)) : new Set())} /></th>
-                {['Report', 'Dynamic (view) → static (table)', 'Mode', 'Group · order', 'Last run', 'Rows', 'Active', ''].map(h => <th key={h} className={th}>{h}</th>)}
-              </tr></thead>
-              <tbody>
-                {!reports && <tr><td colSpan={9} className="p-6 text-center"><Loader2 className="w-4 h-4 animate-spin inline" /></td></tr>}
-                {shown.map(r => (
-                  <tr key={r.REPORT_ID} className={`border-t border-gray-100 dark:border-slate-800 ${r.IS_ACTIVE ? '' : 'opacity-60'}`}>
-                    <td className={td}><input type="checkbox" checked={picked.has(r.REPORT_ID)} onChange={e => {
-                      const n = new Set(picked); if (e.target.checked) n.add(r.REPORT_ID); else n.delete(r.REPORT_ID); setPicked(n);
-                    }} /></td>
-                    <td className={td}><div className="font-semibold">{r.REPORT_NAME}</div>
-                      <div className="text-[10px] text-gray-500 max-w-[240px] truncate" title={r.DESCRIPTION || ''}>{[r.CATEGORY, r.DESCRIPTION].filter(Boolean).join(' · ')}</div></td>
-                    <td className={`${td} font-mono text-[10px]`}><div>{r.VIEW_SCHEMA}.{r.VIEW_NAME}
-                      <span className="font-sans text-gray-500"> · {r.VIEW_MODE === 'MANAGED' ? `custom SQL v${r.DDL_VERSION}` : 'copied as is'}</span></div>
-                      <div className="text-gray-600">→ {r.TARGET_SCHEMA}.{r.TARGET_TABLE}</div></td>
-                    <td className={`${td} whitespace-nowrap`}>{r.LOAD_MODE.replace('_', ' ').toLowerCase()}{r.RETENTION_DAYS ? <div className="text-[10px] text-gray-500">keep {r.RETENTION_DAYS}d</div> : null}</td>
-                    <td className={`${td} whitespace-nowrap`}>{r.SCHEDULE_GROUP} · {r.RUN_ORDER}
-                      {r.DEPENDS_ON_REPORT_ID ? <div className="text-[10px] text-gray-500">after {nameOf[r.DEPENDS_ON_REPORT_ID] || `#${r.DEPENDS_ON_REPORT_ID}`}</div> : null}</td>
-                    <td className={`${td} whitespace-nowrap`}><StatusPill s={r.LAST_STATUS} /><div className="text-[10px] text-gray-500">{ts(r.LAST_START)}{r.LAST_DURATION_SEC != null ? ` · ${secs(r.LAST_DURATION_SEC)}` : ''}</div>
-                      {r.LAST_ERROR && <div className="text-[10px] text-red-700 max-w-[220px] truncate" title={r.LAST_ERROR}>{r.LAST_ERROR}</div>}</td>
-                    <td className={`${td} text-right`}>{num(r.LAST_ROWS)}</td>
-                    <td className={td}>
-                      <button onClick={() => toggle(r)} disabled={!pageCan('edit')} title={pageCan('edit') ? (r.IS_ACTIVE ? 'Active - click to pause' : 'Paused - click to activate') : pageDenyTitle('edit')}
-                              className={`relative inline-block w-8 h-4 rounded-full transition ${r.IS_ACTIVE ? 'bg-emerald-500' : 'bg-gray-300'} disabled:opacity-40`}>
-                        <span className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all ${r.IS_ACTIVE ? 'left-4' : 'left-0.5'}`} />
-                      </button>
-                    </td>
-                    <td className={`${td} whitespace-nowrap`}>
-                      <button onClick={() => setEditing(r.REPORT_ID)} title="Edit" className="p-1 rounded hover:bg-gray-100 dark:hover:bg-slate-800"><Pencil className="w-3.5 h-3.5" /></button>
-                      <button onClick={() => run([r.REPORT_ID])} disabled={!canRun || running} title={canRun ? 'Run now' : pageDenyTitle('run')} className="p-1 rounded hover:bg-gray-100 dark:hover:bg-slate-800 disabled:opacity-40"><Play className="w-3.5 h-3.5 text-emerald-700" /></button>
-                      <button onClick={() => setPreviewing(r)} title="Preview: dynamic vs static" className="p-1 rounded hover:bg-gray-100 dark:hover:bg-slate-800"><Eye className="w-3.5 h-3.5 text-sky-700" /></button>
-                      <button onClick={() => { setHistoryFor(String(r.REPORT_ID)); setTab('history'); }} title="Run history" className="p-1 rounded hover:bg-gray-100 dark:hover:bg-slate-800"><History className="w-3.5 h-3.5" /></button>
-                      <button onClick={() => remove(r)} disabled={!pageCan('delete')} title={pageCan('delete') ? 'Remove from the registry' : pageDenyTitle('delete')}
-                              className={`p-1 rounded hover:bg-gray-100 dark:hover:bg-slate-800 disabled:opacity-40 ${busy === `del-${r.REPORT_ID}` ? 'bg-red-100' : ''}`}><Trash2 className="w-3.5 h-3.5 text-red-600" /></button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {reports && !shown.length && <div className="p-6 text-center text-[12px] text-gray-500">No reports registered yet - click Add reports.</div>}
-          </div>
+          <ReportTable reports={shown} loaded={!!reports} schedules={sched.schedules} runHost={sched.runHost} canSchedule={sched.canEdit}
+            picked={picked} setPicked={setPicked} running={running} confirmDelete={confirmDelete}
+            onSchedule={setScheduling} onRun={run} onToggle={toggle} onEdit={setEditing} onPreview={setPreviewing} onDelete={remove} />
         </>
       )}
 
@@ -396,6 +371,10 @@ export default function ReportSnapshots() {
       {adding && (
         <SourcePicker onClose={() => setAdding(false)} onDone={() => { setAdding(false); load(); }}
                       onCustom={() => { setAdding(false); setEditing('new'); }} />
+      )}
+      {scheduling && (
+        <ScheduleForm report={scheduling} schedule={sched.schedules[scheduling.REPORT_ID]} canEdit={sched.canEdit}
+                      onClose={() => setScheduling(null)} onSaved={s => { setSched(x => ({ ...x, schedules: s })); setScheduling(null); load(); }} />
       )}
       {previewing && <PreviewModal report={previewing} onClose={() => setPreviewing(null)} />}
     </div>

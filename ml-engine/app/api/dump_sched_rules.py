@@ -418,11 +418,16 @@ def validate_kind(body, mis_book_plan):
         return done({"dateRule": date_rule, "stores": stores})
 
     if view_kind == "report_snapshot":
-        # Report Snapshots daily batch: every active report of one schedule group (default DAILY).
+        # waitMinutes: hold until yesterday's sale and stock are in (report_snapshot/schedule.py); 0 = start at once.
+        wait = _clamp_int(g("waitMinutes"), 0, 0, 600)
+        # One report (set on the Report Snapshots page), or every active report of a group (default DAILY).
+        rid = engine.js_parse_int(g("reportId"))
+        if rid is not None:
+            return done({"reportId": rid, "waitMinutes": wait})
         grp = trim(js_str(g("group") or "DAILY")).upper() or "DAILY"
         if not re.match(r"^[A-Z_][A-Z0-9_]{0,39}\Z", grp):
             return {"ok": False, "error": "Group must be a short name like DAILY"}
-        return done({"group": grp})
+        return done({"group": grp, "waitMinutes": wait})
     if view_kind == "mis_cc_rebuild":
         return done({"waitMinutes": _clamp_int(g("waitMinutes"), 180, 0, 600), "force": truthy(g("force"))})
     if view_kind == "mis_month_stock_load":

@@ -49,10 +49,22 @@ version of the SQL (compare and roll back in Edit).
 
 ## The daily run
 
-The batch is a Dump Scheduler kind. Create it once in **Dump Scheduler → New**:
+Every report has **its own schedule**: **Set time** on its row (once, hourly, daily, weekly, monthly or a cron).
+It needs `report_snap:edit` and `dump_sched:manage`. Changes go to `REPORT_SNAPSHOT_AUDIT` (action `SCHEDULE`).
 
-* Report: **Report Snapshots - daily batch (no files)** (card "Loaders & checks")
-* Cron: `0 6 * * *`, timezone `Asia/Kolkata`. Optionally set a config `group` (default `DAILY`).
+It is stored as an ordinary Dump Scheduler job (kind `report_snapshot`, config `{reportId, waitMinutes}`), so it
+shows on both pages. The server is fixed: the page shows "MIS" and
+saves `DataCenter`, the live server's real name (`REPORT_SNAP_RUN_HOST` in `.env` changes it). The row's power button
+pauses the report and its schedule together, and deleting the report deletes its schedule. A job without a
+`reportId` still runs every active report of its `group`; the page does not create those.
+
+* **Same time for several reports** is fine: only one batch runs at once and the others wait their turn (up to 4 h).
+  A waiting snapshot does not hold a Dump Scheduler slot.
+* **Waiting for data** (`waitMinutes`): the run holds until yesterday's `DAY_WISE_ST_VAR_SALE` and
+  `DAY_WISE_ST_VAR_STOCK` are in and not short (the Data Freshness limits), checking every 3 minutes. If they
+  are still missing at the end of the wait, the run fails, the mail goes out, and the table is not touched. 0 = off.
+* **Saved on another server**: the server that fires crons re-reads the schedule table about every 2 minutes
+  (`dump_engine.sync_schedules`), so a time saved on a PC's copy of the app reaches DataCenter without a restart.
 
 The Dump Scheduler takes care of the following:
 
