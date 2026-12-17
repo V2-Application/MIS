@@ -136,7 +136,8 @@ class Job(unittest.TestCase):
             DE._dispatch("mis_report", {"slug": "a", "slugs": ["a"]})
             dm.start_mis.assert_called_once()
 
-    def test_folder_must_be_an_allowed_share(self):
+    @mock.patch("app.api.dumps._dump_roots", return_value=[r"\\mis\01-mis"])      # not the server's .env
+    def test_folder_must_be_an_allowed_share(self, _roots):
         self.assertEqual(V.check_folder(r"\\mis\01-MIS\SnowFlake\A"), r"\\mis\01-MIS\SnowFlake\A")
         for bad in ("", r"C:\temp", r"\\evil\x", r"\\mis\other"):
             with self.assertRaises(V.ExportError):
