@@ -45,7 +45,9 @@ def _rows() -> dict:
     from ..api import dump_scheduler as DS
     DS.ensure_cols()
     out: dict = {}
-    for row in DS.D.query(f"SELECT {DS.sched_cols()} FROM {DS.D.T['SCHEDULE']} WHERE VIEW_KIND=@k ORDER BY ID", {"k": KIND}):
+    for row in DS.D.query(f"SELECT {DS.sched_cols()} FROM {DS.D.T['SCHEDULE']} WHERE CONTAINS(CONFIG_JSON, '\"reportId\"') ORDER BY ID"):
+        if row.get("VIEW_KIND") != KIND:          # the real kind, not the one it is stored under (dump_engine.kind_sql)
+            continue
         rid = _config(row).get("reportId")
         if isinstance(rid, int) and not isinstance(rid, bool):
             out.setdefault(rid, row)

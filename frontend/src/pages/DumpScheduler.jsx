@@ -298,7 +298,7 @@ const SORT_MODES = [
 ];
 const UNFILED = 'Unfiled';
 // Status groups in the order they want attention.
-const STATUS_GROUPS = ['Failing', 'Not run', 'Running', 'Paused', 'OK', 'Not run yet'];
+const STATUS_GROUPS = ['Failing', 'Late data', 'Not run', 'Running', 'Paused', 'OK', 'Not run yet'];
 const TIME_GROUPS = ['Night (00-06)', 'Morning (06-12)', 'Afternoon (12-17)', 'Evening (17-24)', 'Repeating / other'];
 // The leading token of a name, which is how the jobs here are already named: ST-MJ-FIT-TR -> ST,
 // DC-MJ-WEAVE-02-TR -> DC, MR-DC-VERTICAL-ALL-GRID -> MR.
@@ -899,13 +899,17 @@ function fmtNum(n) {
 //    outcome of today's run.
 //  - A past day (day = { key, by }): that day's latest run (by /dump-scheduler/day-status), or Not
 //    run when the job was due that day and nothing ran. Jobs not due that day have no state.
+// The Data Freshness check did its work and found late tables. Its run is FAILED in the history (that is
+// what sends the alert), but the job is not broken: shown as "LATE DATA", apart from Failing.
+const isLateErr = (e) => String(e || '').includes('source(s) need attention');
+const LATE_PILL = 'bg-amber-100 text-amber-800 border-amber-300';
 function jobState(s, day) {
   if (!s) return null;
   if (day) {
     const d = day.by[String(s.ID)];
     if (!d) return null;
     if (isBusy(d.st)) return 'busy';
-    if (d.st === 'FAILED') return 'failed';
+    if (d.st === 'FAILED') return isLateErr(d.err) ? 'late' : 'failed';
     if (d.st === 'DONE') return 'done';
     if (!d.st && d.due) return 'missed';
     return null;
@@ -916,12 +920,13 @@ function jobState(s, day) {
   if (!s.ENABLED) return null;
   const k = slotState(s)?.kind;
   if (k && k !== 'ran') return 'missed';
-  if (s.LAST_STATUS === 'FAILED') return 'failed';
+  if (s.LAST_STATUS === 'FAILED') return s.LAST_LATE_DATA ? 'late' : 'failed';
   if (s.LAST_STATUS === 'DONE') return 'done';
   return null;
 }
 const isMissed  = (s, day) => jobState(s, day) === 'missed';
 const isDoneNow = (s, day) => jobState(s, day) === 'done';
+const isLate    = (s, day) => jobState(s, day) === 'late';
 const isFailing = (s, day) => jobState(s, day) === 'failed';
 const isBusyOn  = (s, day) => jobState(s, day) === 'busy';
 
@@ -2149,8 +2154,8 @@ export default function DumpScheduler() {
         <>
           <span title={d.err || undefined}
             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border ${notRun
-              ? 'bg-amber-50 text-amber-800 border-amber-300' : (STATUS_COLOR[st] || 'bg-gray-100 text-gray-600')}`}>
-            {notRun ? <AlertTriangle size={13} /> : STATUS_ICON[st]}{st}
+              ? 'bg-amber-50 text-amber-800 border-amber-300' : isLateErr(d.err) ? LATE_PILL : (STATUS_COLOR[st] || 'bg-gray-100 text-gray-600')}`}>
+            {notRun || isLateErr(d.err) ? <AlertTriangle size={13} /> : STATUS_ICON[st]}{isLateErr(d.err) ? 'LATE DATA' : st}
           </span>
           <span className="block text-[10px] text-gray-400 mt-0.5" title={d.at ? fmt(d.at) : undefined}>
             {d.at ? `at ${timeOnly(d.at)}` : 'no run that day'}
@@ -2183,6 +2188,14 @@ export default function DumpScheduler() {
     }
     if (!s.LAST_STATUS) return <span className="text-gray-300 text-xs">never run</span>;
     const st = rowStatus(s);
+    if (st === 'FAILED' && s.LAST_LATE_DATA) {
+      return (
+        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border ${LATE_PILL}`}
+          title="The check ran. Some source tables are late - open Run history or Home to see which.">
+          <AlertTriangle size={13} />LATE DATA
+        </span>
+      );
+    }
     // ONE sub-line for both RUNNING and QUEUED: the breadcrumb while it works,
     // "queued — N dump(s) ahead" while it waits.
     const line = isBusy(st) ? liveLine(liveBySchedule[s.ID]) : null;
@@ -2320,8 +2333,8 @@ export default function DumpScheduler() {
                     <td className="px-2 py-1 text-gray-500 hidden sm:table-cell">{r.TRIGGER_TYPE}</td>
                     <td className="px-2 py-1 whitespace-nowrap hidden md:table-cell"><HostCell r={r} me={me} /></td>
                     <td className="px-2 py-1">
-                      <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full font-medium border ${STATUS_COLOR[effStatus(r)] || 'bg-gray-100 text-gray-600'}`}>
-                        {STATUS_ICON[effStatus(r)]}{effStatus(r)}
+                      <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full font-medium border ${isLateErr(r.ERROR_MSG) ? LATE_PILL : (STATUS_COLOR[effStatus(r)] || 'bg-gray-100 text-gray-600')}`}>
+                        {isLateErr(r.ERROR_MSG) ? <><AlertTriangle size={13} />LATE DATA</> : <>{STATUS_ICON[effStatus(r)]}{effStatus(r)}</>}
                       </span>
                       {isQueued(r) && liveLine(r) && (
                         <span className="block text-[10px] text-gray-400 max-w-[14rem] truncate" title={liveLine(r)}>{liveLine(r)}</span>
@@ -2403,15 +2416,16 @@ export default function DumpScheduler() {
   // leave standing — a chip reading "2" that then filters the list down to 2 is the only way for
   // it to be readable as "there are 2 failing jobs" rather than "2 rows survive".
   const counts = useMemo(() => {
-    let failed = 0, busy = 0, paused = 0, missed = 0, done = 0;
+    let failed = 0, late = 0, busy = 0, paused = 0, missed = 0, done = 0;
     for (const s of schedules) {
       if (isFailing(s, dayCtx)) failed++;
+      if (isLate(s, dayCtx)) late++;
       if (isMissed(s, dayCtx)) missed++;
       if (isDoneNow(s, dayCtx)) done++;
       if (isBusyOn(s, dayCtx)) busy++;
       if (!s.ENABLED) paused++;
     }
-    return { all: schedules.length, failed, busy, paused, missed, done };
+    return { all: schedules.length, failed, late, busy, paused, missed, done };
   }, [schedules, dayCtx]);
 
   // ── Grouping ────────────────────────────────────────────────────────────────
@@ -2441,6 +2455,7 @@ export default function DumpScheduler() {
       case 'owner':  return isMine(s) ? `You (${myName})` : (s.OWNER_USERNAME || '(unowned)');
       case 'status':
         if (isFailing(s, dayCtx)) return 'Failing';
+        if (isLate(s, dayCtx)) return 'Late data';
         if (isBusyOn(s, dayCtx)) return 'Running';
         if (!s.ENABLED) return 'Paused';
         if (isMissed(s, dayCtx)) return 'Not run';
@@ -2519,6 +2534,7 @@ export default function DumpScheduler() {
     const needle = q.trim().toLowerCase();
     return schedules.filter(s => {
       if (statusFilter === 'failed' && !isFailing(s, dayCtx)) return false;
+      if (statusFilter === 'late'   && !isLate(s, dayCtx)) return false;
       if (statusFilter === 'busy'   && !isBusyOn(s, dayCtx)) return false;
       if (statusFilter === 'paused' && s.ENABLED) return false;
       if (statusFilter === 'missed' && !isMissed(s, dayCtx)) return false;
@@ -2725,6 +2741,9 @@ export default function DumpScheduler() {
           {counts.failed > 0 && chip('failed', 'Failing', counts.failed, {
             on: 'bg-red-600 text-white border-red-600',
             off: 'bg-white text-red-600 border-red-200' })}
+          {counts.late > 0 && chip('late', 'Late data', counts.late, {
+            on: 'bg-amber-600 text-white border-amber-600',
+            off: 'bg-white text-amber-700 border-amber-300' })}
           {counts.missed > 0 && chip('missed', 'Not run', counts.missed, {
             on: 'bg-amber-600 text-white border-amber-600',
             off: 'bg-white text-amber-700 border-amber-300' })}

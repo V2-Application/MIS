@@ -34,7 +34,7 @@ can_manage = require_permission("dump_sched:manage")
 can_delete = require_permission("dump_sched:delete")
 DEFAULT_TZ = engine.DEFAULT_TZ
 
-SCHED_COLS = """ID, NAME, VIEW_KIND, CRON_EXPR, TIMEZONE, ENABLED, DESCRIPTION, CONFIG_JSON,
+SCHED_COLS = f"""ID, NAME, {engine.kind_sql()}, CRON_EXPR, TIMEZONE, ENABLED, DESCRIPTION, CONFIG_JSON,
             CREATED_BY, CREATED_AT, UPDATED_AT, LAST_RUN_AT, LAST_STATUS, LAST_RUN_ID, LAST_HOST,
             START_AT, END_AT, RUN_ONCE, TIMEOUT_MIN, RUN_HOST"""
 RUN_COLS = """ID, SCHEDULE_ID, TRIGGER_TYPE, STATUS, JOB_ID, STARTED_AT, COMPLETED_AT,
@@ -241,19 +241,25 @@ def list_schedules(request: Request, user: dict = Depends(require_auth)):
     return _guard(_list)(user, request.query_params.get("owner"))
 
 
+LATE_DATA = "source(s) need attention"      # dumps._run_mis_freshness; DumpScheduler.jsx looks for the same words
+
+
 def _list(user, owner_q):
     rows = D.query(f"SELECT {sched_cols()} FROM {D.T['SCHEDULE']} ORDER BY ID DESC")
     # How long the last run took, shown under its status in the list. One small extra query
     # rather than a join, so SCHED_COLS / opt_cols keep their plain column names.
     try:
-        durs = {r["ID"]: r.get("DURATION_MS") for r in D.query(
-            f"SELECT ID, DURATION_MS FROM {D.T['RUN']} WHERE ID IN "
+        durs = {r["ID"]: r for r in D.query(
+            f"SELECT ID, DURATION_MS, CONTAINS(ERROR_MSG, '{LATE_DATA}') AS LATE FROM {D.T['RUN']} WHERE ID IN "
             f"(SELECT LAST_RUN_ID FROM {D.T['SCHEDULE']} WHERE LAST_RUN_ID IS NOT NULL)")}
     except Exception as e:  # noqa: BLE001 - the list must still load without durations
         engine.log.warning("[dump-sched] last-run durations: %s", e)
         durs = {}
     for r in rows:
-        r["LAST_DURATION_MS"] = durs.get(r.get("LAST_RUN_ID"))
+        run = durs.get(r.get("LAST_RUN_ID")) or {}
+        r["LAST_DURATION_MS"] = run.get("DURATION_MS")
+        # The freshness check worked and found late tables: shown as "Late data", not as a failed job.
+        r["LAST_LATE_DATA"] = r.get("LAST_STATUS") == "FAILED" and bool(run.get("LATE"))
     shared, want = _scope(user, owner_q)
     return [_visible(user, r) for r in rows
             if engine.owns_view_kind(r.get("VIEW_KIND")) and R.allowed_for(user, r)
@@ -263,8 +269,9 @@ def _list(user, owner_q):
 
 # ── POST /schedules ────────────────────────────────────────────────────────────────────────────
 def _write_params(d, sh, ow, extra):
-    p = {"nm": d["name"], "vk": d["viewKind"], "cx": d["cronExpr"], "tz": d["timezone"], "en": bool(d["enabled"]),
-         "desc": d["description"], "cfg": _stringify(d["config"]),
+    kind, config = engine.stored_kind(d["viewKind"], d["config"])
+    p = {"nm": d["name"], "vk": kind, "cx": d["cronExpr"], "tz": d["timezone"], "en": bool(d["enabled"]),
+         "desc": d["description"], "cfg": _stringify(config),
          "sa": d["startAt"].iso() if d["startAt"] else None, "ea": d["endAt"].iso() if d["endAt"] else None,
          "once": bool(d["runOnce"]), "to": d["timeoutMin"], "ar": sh["roles"], "ow": ow, **extra}
     if R.cols()["share"]:
@@ -426,7 +433,7 @@ def _run_now(user, sid, origin):
     _row, bad = load_owned(user, sid, "edit")
     if bad:
         return bad
-    row = D.one(f"SELECT NAME, VIEW_KIND, CONFIG_JSON, TIMEOUT_MIN FROM {D.T['SCHEDULE']} WHERE ID=@id", {"id": sid})
+    row = D.one(f"SELECT NAME, {engine.kind_sql()}, CONFIG_JSON, TIMEOUT_MIN FROM {D.T['SCHEDULE']} WHERE ID=@id", {"id": sid})
     if not row:
         return _err(404, "Schedule not found")
     o = D.one(f"""SELECT STATUS, HOST_NAME FROM {D.T['RUN']}
@@ -566,7 +573,7 @@ def _recent(user, limit_q, owner_q):
     feed = D.query(f"""SELECT r.ID, r.SCHEDULE_ID, r.TRIGGER_TYPE, r.STATUS, r.JOB_ID,
             r.STARTED_AT, r.COMPLETED_AT, r.DURATION_MS, r.ROWS_SYNCED, r.TIMING_INFO, r.ERROR_MSG,
             r.HOST_NAME, r.ORIGIN_HOST, r.HEARTBEAT_AT{run_col('r.')}, {stale_expr('r.')},
-            s.ID AS SCHEDULE_EXISTS, s.NAME AS SCHEDULE_NAME, s.VIEW_KIND{owned}
+            s.ID AS SCHEDULE_EXISTS, s.NAME AS SCHEDULE_NAME, {engine.kind_sql('s.')}{owned}
      FROM {D.T['RUN']} r
      LEFT JOIN {D.T['SCHEDULE']} s ON s.ID = r.SCHEDULE_ID
      ORDER BY r.ID DESC LIMIT {int(scan)}""")

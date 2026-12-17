@@ -447,7 +447,7 @@ def _sched_rows() -> dict:
     from .api import dump_scheduler as DS
     DS.ensure_cols()
     out: dict = {}
-    for row in DS.D.query(f"SELECT {DS.sched_cols()} FROM {DS.D.T['SCHEDULE']} WHERE VIEW_KIND=@k AND CONTAINS(CONFIG_JSON, 'exportListId') ORDER BY ID", {"k": KIND}):
+    for row in DS.D.query(f"SELECT {DS.sched_cols()} FROM {DS.D.T['SCHEDULE']} WHERE CONTAINS(CONFIG_JSON, 'exportListId') ORDER BY ID"):
         lid = _config(row).get("exportListId")
         if isinstance(lid, int) and not isinstance(lid, bool):
             out.setdefault(lid, row)

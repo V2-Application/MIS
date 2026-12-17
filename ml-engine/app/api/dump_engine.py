@@ -55,6 +55,25 @@ MIS_VIEW_KINDS = (
 )
 _MIS_SET = set(MIS_VIEW_KINDS)
 
+# SAVED UNDER A BORROWED KIND (17-Dec-2026). The Planning app shares these tables and runs every kind missing
+# from its own list of MIS kinds, so it fired the kinds below as well, failed them in 5 s with its own "fy,
+# weeks and base are required" and left that as the job's status. They are stored as `mis_report`, which it
+# leaves alone, with the real kind in CONFIG_JSON.jobKind. kind_sql() is the only way to read the kind and
+# stored_kind() the only way to write it; everything in between sees the real kind. Put a new MIS kind here too.
+BORROWED_KINDS = ("mis_freshness_check", "alloc_gen_clr", "report_snapshot")
+
+
+def kind_sql(a: str = "") -> str:
+    return (f"IFF({a}VIEW_KIND = 'mis_report', NVL(GET_PATH(TRY_PARSE_JSON({a}CONFIG_JSON), 'jobKind')::VARCHAR, {a}VIEW_KIND), "
+            f"{a}VIEW_KIND) AS VIEW_KIND")
+
+
+def stored_kind(kind, config):
+    """(VIEW_KIND, config) as written to DUMP_SCHEDULE."""
+    if kind in BORROWED_KINDS:
+        return "mis_report", {**(config or {}), "jobKind": kind}
+    return kind, config
+
 
 def owns_view_kind(view_kind) -> bool:
     is_mis = (js_str(view_kind) if truthy(view_kind) else "") in _MIS_SET
@@ -1943,7 +1962,7 @@ def close_stale_runs() -> int:
     restarting left its run RUNNING for ever ("no heartbeat"), until somebody pressed Stop on another
     server. A live owner whose heartbeat comes back reads the FAILED row and abandons the job."""
     stale = D.query(f"""SELECT r.ID, r.SCHEDULE_ID, r.TRIGGER_TYPE, r.HOST_NAME, r.ORIGIN_HOST, r.TRIGGERED_BY,
-                 DATEDIFF(MINUTE, r.HEARTBEAT_AT, CURRENT_TIMESTAMP()) AS AGE_MIN, s.NAME, s.VIEW_KIND
+                 DATEDIFF(MINUTE, r.HEARTBEAT_AT, CURRENT_TIMESTAMP()) AS AGE_MIN, s.NAME, {kind_sql('s.')}
             FROM {D.T['RUN']} r JOIN {D.T['SCHEDULE']} s ON s.ID = r.SCHEDULE_ID
            WHERE r.STATUS IN ('RUNNING','QUEUED')
              AND r.HEARTBEAT_AT < DATEADD(MINUTE, -{STALE_CLOSE_MIN}, CURRENT_TIMESTAMP())
@@ -2082,7 +2101,7 @@ def retry_interrupted(schedules):
 
 
 def _enabled_rows():
-    return D.query(f"""SELECT ID, NAME, VIEW_KIND, CRON_EXPR, TIMEZONE, ENABLED, CONFIG_JSON, START_AT, END_AT, RUN_ONCE, TIMEOUT_MIN, RUN_HOST
+    return D.query(f"""SELECT ID, NAME, {kind_sql()}, CRON_EXPR, TIMEZONE, ENABLED, CONFIG_JSON, START_AT, END_AT, RUN_ONCE, TIMEOUT_MIN, RUN_HOST
      FROM {D.T['SCHEDULE']} WHERE ENABLED = TRUE""")
 
 

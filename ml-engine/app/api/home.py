@@ -186,7 +186,7 @@ def _load_ops() -> dict:
     now_ms = int(now.timestamp() * 1000)
     grace_ms = now_ms - MISSED_GRACE_MIN * 60_000
     D = E.D
-    scheds = [s for s in D.query(f"""SELECT ID, NAME, VIEW_KIND, CRON_EXPR, TIMEZONE, ENABLED, RUN_ONCE, RUN_HOST
+    scheds = [s for s in D.query(f"""SELECT ID, NAME, {E.kind_sql()}, CRON_EXPR, TIMEZONE, ENABLED, RUN_ONCE, RUN_HOST
                                        FROM {D.T['SCHEDULE']}""") if E.owns_view_kind(s.get("VIEW_KIND"))]
     runs = D.query(f"""SELECT ID, SCHEDULE_ID, STATUS, STARTED_AT, COMPLETED_AT, ERROR_MSG, HOST_NAME, DURATION_MS,
                               TIMING_INFO
