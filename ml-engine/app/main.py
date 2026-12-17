@@ -219,6 +219,8 @@ app.include_router(_api_dump_sched.router, prefix="/api/dump-scheduler", tags=["
 # Report Snapshots (09-Dec-2026): registered views copied daily into static tables (docs/REPORT_SNAPSHOTS.md).
 from .api import report_snapshots as _api_report_snaps  # noqa: E402
 app.include_router(_api_report_snaps.router, prefix="/api/report-snapshots", tags=["api"])
+from .api import custom_reports as _api_custom_reports  # noqa: E402
+app.include_router(_api_custom_reports.router, prefix="/api/custom-reports", tags=["api"])
 # Variant Art Export (16-Dec-2026): uploaded articles of ST-MJ-VAR-ART-RETAIL, downloaded or dumped daily.
 from .api import variant_export as _api_variant_export  # noqa: E402
 app.include_router(_api_variant_export.router, prefix="/api/variant-export", tags=["api"])

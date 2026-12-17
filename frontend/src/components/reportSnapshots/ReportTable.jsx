@@ -138,7 +138,7 @@ export default function ReportTable({ reports, loaded, schedules, runHost, canSc
                       <div className="mt-1 text-[11px] text-gray-500"><span className="px-1.5 py-px rounded bg-gray-100 text-[10px] font-medium">{r.CATEGORY || 'Report'}</span> {r.VIEW_SCHEMA}.{r.VIEW_NAME}</div>
                     </td>
                     <td className="px-3 py-2.5 align-top text-[11px] text-gray-600 whitespace-nowrap">{r.TARGET_SCHEMA}.{r.TARGET_TABLE}
-                      <span className="block text-[10px] text-gray-400">{r.LOAD_MODE.replace('_', ' ').toLowerCase()}{r.RETENTION_DAYS ? ` · keep ${r.RETENTION_DAYS}d` : ''}</span></td>
+                      <span className="block text-[10px] text-gray-400">{r.LOAD_MODE.replace('_', ' ').toLowerCase()}{r.RETENTION_DAYS ? ` · keep ${r.RETENTION_DAYS}d` : ''}{(() => { try { const c = JSON.parse(r.SELECTED_COLUMNS || 'null'); return Array.isArray(c) ? ` · ${c.length} columns` : ' · all columns'; } catch { return ''; } })()}</span></td>
                     <td className="px-3 py-2.5 align-top text-xs whitespace-nowrap">
                       {s ? (
                         <>

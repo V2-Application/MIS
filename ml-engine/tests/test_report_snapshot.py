@@ -121,6 +121,34 @@ class Order(unittest.TestCase):
         self.assertEqual(E._create_expr({"name": "D", "family": "DATE", "type": "DATE"}), '"D"')
 
 
+class ColumnPick(unittest.TestCase):
+    V = [{"name": "A"}, {"name": "B"}, {"name": "C"}]
+
+    def test_none_is_every_column(self):
+        self.assertEqual(E.pick_columns(self.V, None), (self.V, []))
+
+    def test_view_order_kept_and_new_view_columns_ignored(self):
+        cols, gone = E.pick_columns(self.V, ["C", "A"])
+        self.assertEqual([c["name"] for c in cols], ["A", "C"])
+        self.assertEqual(gone, [])
+
+    def test_dropped_picked_column_reported(self):
+        self.assertEqual(E.pick_columns(self.V, ["A", "Z"])[1], ["Z"])
+
+    def test_parse(self):
+        from app.report_snapshot import store as S
+        self.assertIsNone(S.parse_columns(None))
+        self.assertIsNone(S.parse_columns(""))
+        self.assertIsNone(S.parse_columns("ALL"))
+        self.assertEqual(S.parse_columns('["A", "B", "A"]'), ["A", "B"])
+        self.assertEqual(S.parse_columns("A, B"), ["A", "B"])
+        self.assertEqual(S.parse_columns(["Sale Qty"]), ["Sale Qty"])
+        with self.assertRaises(SnapError):
+            S.parse_columns([])
+        with self.assertRaises(SnapError):
+            S.parse_columns("[bad")
+
+
 if __name__ == "__main__":
     unittest.main()
 

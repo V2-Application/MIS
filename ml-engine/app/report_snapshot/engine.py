@@ -5,11 +5,17 @@ Per report, in RUN_ORDER, on its own Snowflake session (a transaction needs a pr
   1. VIEW_RECREATE  MANAGED views only: CREATE OR REPLACE VIEW ... COPY GRANTS AS <stored SELECT>.
                     Atomic: readers see the old view or the new one, never no view. The stored SQL is
                     re-checked by sqlguard on every run, not only when it was saved.
-  2. VALIDATE       SELECT * FROM view LIMIT 0 (no rows read) gives the view's columns.
+  2. VALIDATE       SELECT * FROM view LIMIT 0 (no rows read) gives the view's columns. When the report
+                    has SELECTED_COLUMNS only those are copied (in the view's order): a column the
+                    view adds later is ignored, a picked column the view drops is left out
+                    (noted in the run log); only when none is left does the report fail.
                     Target missing  -> CREATE TABLE ... AS SELECT <view columns>, SNAPSHOT_DATE, LOAD_TS
                                        FROM view WHERE 1 = 0
-                    Columns differ  -> the report FAILS with the difference spelled out. The table is never
-                                       altered from here (schema drift is a decision for a person).
+                    Columns differ  -> (17-Dec-2026 owner) the table is DROPPED AND CREATED AGAIN in LOAD with
+                                       the current columns: CREATE OR REPLACE TABLE ... COPY GRANTS AS SELECT,
+                                       one atomic statement - if it fails the old table is untouched, readers
+                                       never see a missing table, grants are kept. Past snapshot days go with
+                                       the old table (Snowflake Time Travel can still UNDROP it for a while).
   3. LOAD           BEGIN; delete what this run replaces; INSERT INTO target (<explicit columns>)
                     SELECT <explicit columns>, <snapshot date>, CURRENT_TIMESTAMP() FROM view; COMMIT.
                     ROLLBACK on any error. Deleting the same snapshot date / keys first makes a re-run
@@ -116,6 +122,43 @@ def drift(view_cols: list[dict], table_cols: list[dict], snap_col: str) -> list[
     return out
 
 
+def pick_columns(vcols: list[dict], selected: list[str] | None) -> tuple[list[dict], list[str]]:
+    """(the view columns to copy, in the view's order; picked names the view no longer returns).
+    selected None = every column."""
+    if not selected:
+        return list(vcols), []
+    want = set(selected)
+    have = {c["name"] for c in vcols}
+    return [c for c in vcols if c["name"] in want], [n for n in selected if n not in have]
+
+
+def source_columns(db: str, schema: str, name: str) -> dict:
+    """The columns of an existing view / table, for the column picker (LIMIT 0: compiled, no rows read)."""
+    src = G.fqn(G.database(db), G.ident(schema, "Schema"), G.ident(name, "Object name"))
+    with sfdb.session(warehouse=sfdb.READ_WH) as conn:
+        cur = conn.cursor()
+        try:
+            cur.execute(f"ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = {min(STATEMENT_TIMEOUT_S, 600)}")
+            cols = describe(cur, src)
+        except Exception as e:  # noqa: BLE001
+            if "does not exist" in str(e) or "not authorized" in str(e):
+                raise SnapError(404, f"{src} does not exist (or this app cannot see it).") from None
+            raise SnapError(400, f"Snowflake could not read the columns of {src}: {_short(e)}") from None
+    return {"source": src, "columns": cols}
+
+
+def table_columns(db: str, schema: str, name: str, snap_col: str) -> list[str] | None:
+    """The data columns of an existing static table (without the snapshot date and LOAD_TS), or None."""
+    with sfdb.session(warehouse=sfdb.READ_WH) as conn:
+        cur = conn.cursor()
+        cur.execute(f"SELECT TABLE_TYPE FROM {G.database(db)}.INFORMATION_SCHEMA.TABLES "
+                    "WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s", (schema, name))
+        row = cur.fetchone()
+        if not row or row[0] != "BASE TABLE":
+            return None
+        return [c["name"] for c in describe(cur, G.fqn(db, schema, name)) if c["name"] not in (snap_col, LOAD_TS)]
+
+
 def validate_sql(sql_text: str) -> dict:
     """The 'Validate SQL' button: guard the text, then compile it with LIMIT 0 and return its columns."""
     body = G.view_body(sql_text)
@@ -206,6 +249,11 @@ def run_report(rep: dict, ctx: dict) -> dict:
                                              "point it at the new view.") from None
                     raise
                 qid = cur.sfqid
+                picked = S.parse_columns(rep.get("SELECTED_COLUMNS"))
+                vcols, gone = pick_columns(vcols, picked)
+                if gone and not vcols:
+                    raise SnapError(409, "None of the columns picked for this copy are in the view any more ("
+                                         + ", ".join(gone[:20]) + "). The table was NOT changed. Pick its columns again.")
                 names = [c["name"] for c in vcols]
                 dups = sorted({n for n in names if names.count(n) > 1})
                 if dups:
@@ -217,7 +265,7 @@ def run_report(rep: dict, ctx: dict) -> dict:
                 keys = G.key_list(rep.get("INCREMENTAL_KEYS"))
                 missing = [k for k in keys if k not in names]
                 if mode == "INCREMENTAL" and missing:
-                    raise SnapError(400, "Key column(s) not returned by the view: " + ", ".join(missing))
+                    raise SnapError(400, "Key column(s) not among the copied columns: " + ", ".join(missing))
                 note = None
                 cur.execute(f"SELECT TABLE_TYPE FROM {G.ident(rep['TARGET_DATABASE'])}.INFORMATION_SCHEMA.TABLES "
                             "WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s",
@@ -230,18 +278,35 @@ def run_report(rep: dict, ctx: dict) -> dict:
                     cur.execute(f"CREATE TABLE {target} AS SELECT {sel}, CAST(NULL AS DATE) AS {G.col(snap_col)}, "
                                 f"CAST(NULL AS TIMESTAMP_LTZ) AS {LOAD_TS} FROM {view} WHERE 1 = 0")
                     qid = cur.sfqid
-                    note = f"created {target}"
+                    note = f"created {target} ({len(names)} columns)"
                 else:
                     diff = drift(vcols, describe(cur, target), snap_col)
                     if diff:
-                        raise SnapError(409, "Columns changed - the table was NOT changed: " + "; ".join(diff)
-                                        + ". If the new columns are right, use 'Start a new table' on this "
-                                        "report (the old table and its snapshots are kept), then run again.")
-                state["names"], state["keys"] = names, keys
+                        state["rebuild"] = diff
+                        note = f"columns changed, table is dropped and created again in LOAD: {'; '.join(diff)}"
+                if gone:
+                    note = f"picked but no longer in the view (left out): {', '.join(gone)}" + (f" | {note}" if note else "")
+                note = note[:3900] if note else None
+                state["names"], state["keys"], state["vcols"] = names, keys, vcols
                 return {"qid": qid, "note": note}
             step("VALIDATE", validate)
 
-            # 3 ── load, in one transaction
+            # 3 ── load, in one transaction (or, after a column change, one CREATE OR REPLACE)
+            def rebuild():
+                cur.execute(f"SELECT COUNT(*) FROM {target}")
+                old_rows = int(cur.fetchone()[0] or 0)
+                sel = ", ".join(_create_expr(c) for c in state["vcols"])
+                cur.execute(f"CREATE OR REPLACE TABLE {target} COPY GRANTS AS SELECT {sel}, "
+                            f"%s::DATE AS {G.col(snap_col)}, CAST(CURRENT_TIMESTAMP() AS TIMESTAMP_LTZ) AS {LOAD_TS} "
+                            f"FROM {view}", (snap_date,))
+                qid = cur.sfqid
+                cur.execute(f"SELECT COUNT(*) FROM {target}")
+                inserted = int(cur.fetchone()[0] or 0)
+                res["rowsInserted"], res["rowsDeleted"], res["queryId"] = inserted, old_rows, qid
+                return {"ins": inserted, "del": old_rows, "qid": qid,
+                        "note": f"table dropped and created again with {len(state['names'])} columns "
+                                f"({old_rows} old row(s) dropped)"}
+
             def load():
                 cols = ", ".join(G.col(n) for n in state["names"])
                 ins_cols = f"{cols}, {G.col(snap_col)}, {LOAD_TS}"
@@ -273,7 +338,7 @@ def run_report(rep: dict, ctx: dict) -> dict:
                     raise
                 res["rowsInserted"], res["rowsDeleted"], res["queryId"] = inserted, deleted, qid
                 return {"ins": inserted, "del": deleted, "qid": qid}
-            step("LOAD", load)
+            step("LOAD", rebuild if state.get("rebuild") else load)
 
             # 4 ── purge
             days = int(rep.get("RETENTION_DAYS") or 0)

@@ -104,6 +104,28 @@ def sources(user: dict = Depends(can_manage)):
     return SRC.catalogue(S.list_reports(), warehouse=S._WH)
 
 
+@router.post("/columns")
+@_api
+def columns(body: dict = Body(...), user: dict = Depends(can_view)):
+    """{database, schema, object} -> the columns of that view / table, for the column picker (no rows read)."""
+    return E.source_columns(body.get("database") or "V2RETAIL", body.get("schema"), body.get("object"))
+
+
+@router.get("/reports/{rid}/columns")
+@_api
+def report_columns(rid: str, user: dict = Depends(can_view)):
+    """A report's source columns, what is picked (null = all) and what its static table has now (null = no
+    table yet). A managed view is read from its stored SQL, so this works before its first run."""
+    rep = S.get_report(_int(rid))
+    if rep["VIEW_MODE"] == "MANAGED":
+        cols = E.validate_sql(rep.get("VIEW_DDL"))["columns"]
+    else:
+        cols = E.source_columns(rep["VIEW_DATABASE"], rep["VIEW_SCHEMA"], rep["VIEW_NAME"])["columns"]
+    snap = rep.get("SNAPSHOT_DATE_COLUMN") or "SNAPSHOT_DATE"
+    return {"columns": cols, "selected": S.parse_columns(rep.get("SELECTED_COLUMNS")),
+            "table": E.table_columns(rep["TARGET_DATABASE"], rep["TARGET_SCHEMA"], rep["TARGET_TABLE"], snap)}
+
+
 @router.get("/dashboard")
 @_api
 def dashboard(user: dict = Depends(can_view)):
@@ -189,17 +211,49 @@ def _compiles(body: dict, existing: dict | None = None) -> None:
         raise SnapError(400, " ".join(v["warnings"]) or "The view SQL does not compile.")
 
 
+def _check_columns(body: dict, existing: dict | None = None) -> bool:
+    """Picked columns must all come from the source. Returns True when an EXISTING static table holds other
+    columns than the new pick, i.e. the next run drops and creates that table again."""
+    if "SELECTED_COLUMNS" not in body:
+        return False
+    picked = S.parse_columns(body.get("SELECTED_COLUMNS"))
+    if existing is not None and picked == S.parse_columns(existing.get("SELECTED_COLUMNS")):
+        return False
+    m = {**(existing or {}), **{k: v for k, v in body.items() if v is not None}}
+    if str(m.get("VIEW_MODE") or "MANAGED").upper() == "MANAGED":
+        cols = E.validate_sql(m.get("VIEW_DDL"))["columns"]
+    else:
+        cols = E.source_columns(m.get("VIEW_DATABASE") or "V2RETAIL", m.get("VIEW_SCHEMA"), m.get("VIEW_NAME"))["columns"]
+    names = [c["name"] for c in cols]
+    if picked:
+        gone = [n for n in picked if n not in names]
+        if gone:
+            raise SnapError(400, "Not columns of the source: " + ", ".join(gone[:20]))
+    if existing is None:
+        return False
+    tdb = m.get("TARGET_DATABASE") or "V2RETAIL"
+    tsch, tname = str(m.get("TARGET_SCHEMA") or "").upper(), str(m.get("TARGET_TABLE") or "").upper()
+    table = E.table_columns(tdb, tsch, tname, str(m.get("SNAPSHOT_DATE_COLUMN") or "SNAPSHOT_DATE").upper())
+    return table is not None and set(table) != set(picked or names)
+
+
 @router.post("/reports")
 @_api
 def create(request: Request, body: dict = Body(...), user: dict = Depends(can_manage)):
     _compiles(body)
+    _check_columns(body)
     return {"report": S.create_report(body, _who(user), client_ip(request))}
 
 
 @router.post("/reports/register")
 @_api
 def register(request: Request, body: dict = Body(...), user: dict = Depends(can_manage)):
-    """{items: [{name, schema, object, category?, description?, target?}], defaults: {LOAD_MODE, ...}}"""
+    """{items: [{name, schema, object, category?, description?, target?, columns?}], defaults: {LOAD_MODE, ...}}"""
+    for it in body.get("items") or []:
+        if isinstance(it, dict) and it.get("columns"):
+            _check_columns({"VIEW_MODE": "EXISTING", "VIEW_DATABASE": it.get("database") or "V2RETAIL",
+                            "VIEW_SCHEMA": it.get("schema"), "VIEW_NAME": it.get("object"),
+                            "SELECTED_COLUMNS": it.get("columns")})
     return S.register_sources(body.get("items"), body.get("defaults") or {}, _who(user), client_ip(request))
 
 
@@ -212,8 +266,12 @@ def new_table(rid: str, request: Request, user: dict = Depends(can_edit)):
 @router.put("/reports/{rid}")
 @_api
 def update(rid: str, request: Request, body: dict = Body(...), user: dict = Depends(can_edit)):
-    _compiles(body, S.get_report(_int(rid), with_ddl=False))
-    return {"report": S.update_report(_int(rid), body, _who(user), client_ip(request))}
+    """A change of the picked columns is only saved here; the next run drops the static table and creates it
+    again with them (engine LOAD). `tableRebuild` tells the page that this will happen."""
+    old = S.get_report(_int(rid))
+    _compiles(body, old)
+    rebuild = _check_columns(body, old)
+    return {"report": S.update_report(_int(rid), body, _who(user), client_ip(request)), "tableRebuild": rebuild}
 
 
 @router.post("/reports/{rid}/active")

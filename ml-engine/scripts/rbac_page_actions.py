@@ -179,6 +179,13 @@ SPEC: list[tuple[str, str, str, list | str | None]] = [
     ("report_snap", "delete", "Report Snapshots: remove a report from the registry (view and table are kept).", [["admin:manage"]]),
     ("report_snap", "run",    "Report Snapshots: Run Now (one, selected or all) and Stop.", [["admin:manage"]]),
 
+    # ── Custom Report Builder (17-Dec-2026) - admin only to start (owner); Role Management can widen it ──
+    ("custom_report", "view",    "Open Custom Report Builder: custom reports with their health, versions, catalogue and key map.", [["admin:manage"]]),
+    ("custom_report", "manage",  "Custom Report Builder: new report, save draft, key suggestions, Validate.", [["admin:manage"]]),
+    ("custom_report", "publish", "Custom Report Builder: publish a validated report (creates / replaces its view in REPORTING; table output registers a Report Snapshot).", [["admin:manage"]]),
+    ("custom_report", "delete",  "Custom Report Builder: remove a report (its view and table are kept).", [["admin:manage"]]),
+    ("custom_report", "admin",   "Custom Report Builder: dataset catalogue and key map - add, edit, Verify.", [["admin:manage"]]),
+
     # ── Admin ───────────────────────────────────────────────────────────────
     ("admin", "view",   "Admin section. admin:manage is also the global override (any schedule owner, Home events fallback).", None),
     ("admin", "manage", "Global admin override: reassign any schedule, act on any owner's rows.", None),

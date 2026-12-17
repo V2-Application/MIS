@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS V2RETAIL.APP_OPS.REPORT_SNAPSHOT_CONFIG (
     LOAD_MODE             VARCHAR(20)    NOT NULL DEFAULT 'DAILY_SNAPSHOT',
     SNAPSHOT_DATE_COLUMN  VARCHAR(255)   NOT NULL DEFAULT 'SNAPSHOT_DATE',
     INCREMENTAL_KEYS      VARCHAR(1000),
+    SELECTED_COLUMNS      VARCHAR,
     RETENTION_DAYS        NUMBER(38,0)   NOT NULL DEFAULT 0,
     SCHEDULE_GROUP        VARCHAR(40)    NOT NULL DEFAULT 'DAILY',
     RUN_ORDER             NUMBER(38,0)   NOT NULL DEFAULT 100,
@@ -56,6 +57,10 @@ CREATE TABLE IF NOT EXISTS V2RETAIL.APP_OPS.REPORT_SNAPSHOT_CONFIG (
     UPDATED_ON            TIMESTAMP_LTZ,
     PRIMARY KEY (REPORT_ID)
 );
+
+-- 17-Dec-2026: the columns copied into the static table, a JSON array of names in the view's order.
+-- NULL = every column of the view. Added to a CONFIG table created before that day.
+ALTER TABLE V2RETAIL.APP_OPS.REPORT_SNAPSHOT_CONFIG ADD COLUMN IF NOT EXISTS SELECTED_COLUMNS VARCHAR;
 
 -- Every saved version of a managed view's SELECT. VERSION_NO 1, 2, 3 ... per report; a rollback saves the
 -- old text again as a NEW version, so the history only ever grows.

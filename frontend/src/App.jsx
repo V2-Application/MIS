@@ -89,6 +89,7 @@ const SessionManagement = lazy(() => import('./pages/admin/SessionManagement'));
 const Welcome = lazy(() => import('./pages/Welcome'));
 const DumpScheduler = lazy(() => import('./pages/DumpScheduler'));
 const ReportSnapshots = lazy(() => import('./pages/ReportSnapshots'));
+const CustomReportBuilder = lazy(() => import('./pages/CustomReportBuilder'));
 // Command HUD design-system showcase (Phase 2). Any signed-in user: it shows no business data.
 const DesignSystem = lazy(() => import('./pages/DesignSystem'));
 const Aks = {
@@ -111,6 +112,7 @@ function MainRoutes() {
               <Route path='/'                         element={<HomeRoute><Welcome /></HomeRoute>} />
               <Route path='/sf-dump-scheduler'        element={<ProtectedRoute perm='dump_sched:view'><DumpScheduler /></ProtectedRoute>} />
               <Route path='/report-snapshots'         element={<ProtectedRoute perm='report_snap:view'><ReportSnapshots /></ProtectedRoute>} />
+              <Route path='/custom-reports'           element={<ProtectedRoute perm='custom_report:view'><CustomReportBuilder /></ProtectedRoute>} />
               {/* Snowflake > MIS. The grain is the VARIANT article (ARTICLE_NUMBER — colour AND
                   size). Reads the SALE and STOCK variant tables (db-scripts/293-294) joined on a
                   union base, so sale and stock sit on one row. Its own permission because

@@ -1,9 +1,12 @@
 /* Report Snapshots: the Add / Edit drawer - registry fields, the view SQL (versioned), Validate SQL,
-   compare with any earlier version, roll back. Saving stores the SQL; the next run recreates the view. */
+   compare with any earlier version, roll back, and the columns copied into the static table.
+   Saving stores the SQL; the next run recreates the view. When the picked columns (or the view's) differ
+   from the static table's, the next run drops the table and creates it again with the current columns. */
 import React, { useEffect, useMemo, useState } from 'react';
 import { X, Loader2, CheckCircle2, AlertTriangle, Play, History, RotateCcw, Save } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { rsGet, rsVersion, rsValidate, rsCreate, rsUpdate, rsRollback, rsAudit, rsNewTable } from '../../services/reportSnapshotApi';
+import { rsGet, rsVersion, rsValidate, rsCreate, rsUpdate, rsRollback, rsAudit, rsNewTable, rsColumns, rsReportColumns } from '../../services/reportSnapshotApi';
+import ColumnPicker from './ColumnPicker';
 import { apiError } from '../../lib/apiError';
 import { pageCan, pageDenyTitle } from '../../services/permGate';
 import { SqlEditor, DiffView } from './sqlTools';
@@ -17,10 +20,17 @@ const EMPTY = {
   REPORT_NAME: '', CATEGORY: '', DESCRIPTION: '', VIEW_MODE: 'MANAGED',
   VIEW_DATABASE: 'V2RETAIL', VIEW_SCHEMA: 'REPORTING', VIEW_NAME: '', VIEW_DDL: '',
   TARGET_DATABASE: 'V2RETAIL', TARGET_SCHEMA: 'REPORTING', TARGET_TABLE: '',
-  LOAD_MODE: 'DAILY_SNAPSHOT', SNAPSHOT_DATE_COLUMN: 'SNAPSHOT_DATE', INCREMENTAL_KEYS: '',
+  LOAD_MODE: 'DAILY_SNAPSHOT', SNAPSHOT_DATE_COLUMN: 'SNAPSHOT_DATE', INCREMENTAL_KEYS: '', SELECTED_COLUMNS: null,
   RETENTION_DAYS: 0, SCHEDULE_GROUP: 'DAILY', RUN_ORDER: 100, DEPENDS_ON_REPORT_ID: '', IS_ACTIVE: true,
   CHANGE_NOTE: '',
 };
+
+const parseCols = (v) => {
+  if (Array.isArray(v)) return v;
+  if (!v) return null;
+  try { const a = JSON.parse(v); return Array.isArray(a) && a.length ? a : null; } catch { return null; }
+};
+const sameSet = (a, b) => a.length === b.length && a.every(x => b.includes(x));
 
 const inp = 'w-full px-2 py-1 text-[12px] rounded border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-slate-100';
 const lbl = 'block text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400 mb-0.5';
@@ -58,16 +68,39 @@ export default function ReportForm({ reportId, reports, onClose, onSaved }) {
         const rep = r.data.report;
         const f = { ...EMPTY, ...Object.fromEntries(Object.keys(EMPTY).map(k => [k, rep[k] ?? EMPTY[k]])), CHANGE_NOTE: '' };
         f.DEPENDS_ON_REPORT_ID = rep.DEPENDS_ON_REPORT_ID ?? '';
+        f.SELECTED_COLUMNS = parseCols(rep.SELECTED_COLUMNS);
         setForm(f); setSaved(f); setVersions(r.data.versions || []); setAudit(a.data.audit || []);
       })
       .catch(e => toast.error(apiError(e, 'Load report')))
       .finally(() => live && setLoading(false));
+    setCols({ loading: true });
+    rsReportColumns(reportId)
+      .then(({ data }) => live && setCols({ columns: data.columns, table: data.table, savedSql: true }))
+      .catch(e => live && setCols({ error: apiError(e, 'Columns') }));
     return () => { live = false; };
   }, [reportId, isNew]);
+
+  // The source's columns: {columns, table (the static table's now, null = none yet), error, loading}.
+  const [cols, setCols] = useState(null);
+  async function loadColumns() {
+    setCols({ loading: true });
+    try {
+      const { data } = await rsColumns({ database: form.VIEW_DATABASE, schema: form.VIEW_SCHEMA, object: form.VIEW_NAME });
+      setCols(c => ({ columns: data.columns, table: c?.table ?? null }));
+    } catch (e) { setCols({ error: apiError(e, 'Columns') }); }
+  }
 
   const dirty = useMemo(() => !saved || JSON.stringify({ ...form, CHANGE_NOTE: '' }) !== JSON.stringify(saved), [form, saved]);
   const managed = form.VIEW_MODE === 'MANAGED';
   const sqlStale = managed && checkedSql !== form.VIEW_DDL;
+  // A managed view's columns come from Validate SQL; before that, from its saved SQL (if unchanged).
+  const sourceCols = managed
+    ? (check?.ok && !sqlStale ? check.columns : (cols?.savedSql && saved && form.VIEW_DDL === saved.VIEW_DDL ? cols.columns : null))
+    : (cols?.columns || null);
+  const keys = form.LOAD_MODE === 'INCREMENTAL' ? String(form.INCREMENTAL_KEYS || '').split(',').map(k => k.trim()).filter(Boolean) : [];
+  const picked = form.SELECTED_COLUMNS || (sourceCols || []).map(c => c.name);
+  const colsChanged = !isNew && saved && JSON.stringify(form.SELECTED_COLUMNS) !== JSON.stringify(saved.SELECTED_COLUMNS);
+  const needsNewTable = colsChanged && !!cols?.table && sourceCols && !sameSet(cols.table, picked);
 
   async function validate() {
     setBusy('validate');
@@ -84,11 +117,13 @@ export default function ReportForm({ reportId, reports, onClose, onSaved }) {
   async function save() {
     if (managed && sqlStale) { toast.error('Validate the SQL first, so what is saved is known to compile'); return; }
     if (managed && check && !check.ok) { toast.error('Fix the SQL problems first'); return; }
+    if (Array.isArray(form.SELECTED_COLUMNS) && !form.SELECTED_COLUMNS.length) { toast.error('Pick at least one column to copy'); return; }
     setBusy('save');
     const body = { ...form, DEPENDS_ON_REPORT_ID: form.DEPENDS_ON_REPORT_ID === '' ? null : Number(form.DEPENDS_ON_REPORT_ID) };
     try {
       const { data } = isNew ? await rsCreate(body) : await rsUpdate(reportId, body);
       toast.success(isNew ? `Registered ${data.report.REPORT_NAME}` : `Saved ${data.report.REPORT_NAME} (v${data.report.DDL_VERSION || 0})`);
+      if (data.tableRebuild) toast(`Columns changed: the next run drops ${form.TARGET_TABLE} and creates it again with the picked columns.`, { duration: 9000, icon: 'ℹ️' });
       onSaved?.(data.report);
     } catch (e) {
       toast.error(apiError(e, 'Save'));
@@ -206,6 +241,30 @@ export default function ReportForm({ reportId, reports, onClose, onSaved }) {
               )}
             </section>
 
+            <section className="rounded border border-gray-200 dark:border-slate-700 p-3 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[12px] font-bold text-gray-800 dark:text-slate-200">Columns to copy into the table</span>
+                {!managed && (
+                  <button type="button" onClick={loadColumns} disabled={!form.VIEW_SCHEMA || !form.VIEW_NAME || cols?.loading}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border border-sky-600 text-sky-700 hover:bg-sky-50 disabled:opacity-40">
+                    {cols?.loading ? <Loader2 className="w-3 h-3 animate-spin" /> : null}{sourceCols ? 'Reload columns' : 'Load columns'}</button>
+                )}
+                {cols?.table && <span className="text-[10px] text-gray-500">the table has {cols.table.length} columns now</span>}
+                {needsNewTable && <span className="text-[10px] font-semibold text-amber-700">differs from the table - the next run drops it and creates it again with these columns</span>}
+              </div>
+              {cols?.error && !sourceCols && <div className="text-[11px] text-red-700">{cols.error}</div>}
+              {sourceCols ? (
+                <ColumnPicker columns={sourceCols} value={form.SELECTED_COLUMNS} onChange={v => set({ SELECTED_COLUMNS: v })}
+                              locked={keys} table={cols?.table || null} disabled={!canSave} />
+              ) : !cols?.loading && (
+                <div className="text-[11px] text-gray-500">
+                  {managed ? 'Validate the SQL to list its columns.' : 'Load the columns of the source to pick them.'}
+                  {form.SELECTED_COLUMNS ? ` Saved: ${form.SELECTED_COLUMNS.length} column(s).` : ' Saved: all columns.'}
+                </div>
+              )}
+              {cols?.loading && <Loader2 className="w-4 h-4 animate-spin" />}
+            </section>
+
             <section className="rounded border border-gray-200 dark:border-slate-700 p-3 grid grid-cols-2 md:grid-cols-4 gap-3">
               <div className="col-span-2 md:col-span-4 text-[12px] font-bold text-gray-800 dark:text-slate-200">Static report (table) and load</div>
               <Field label="Target database"><input className={inp} value={form.TARGET_DATABASE} onChange={e => set({ TARGET_DATABASE: e.target.value.toUpperCase() })} /></Field>
@@ -215,7 +274,7 @@ export default function ReportForm({ reportId, reports, onClose, onSaved }) {
                   <input className={inp} value={form.TARGET_TABLE} onChange={e => set({ TARGET_TABLE: e.target.value.toUpperCase() })} />
                   {!isNew && (
                     <button type="button" onClick={newTable} disabled={!pageCan('edit') || !!busy}
-                            title={pageCan('edit') ? 'Use when the source columns changed on purpose: the table is renamed to ..._OLD_<date> (its snapshots are kept) and the next run creates a fresh one' : pageDenyTitle('edit')}
+                            title={pageCan('edit') ? 'Keep the current table\'s data: it is renamed to ..._OLD_<date> with all its snapshots, and the next run creates a fresh one (without this, a column change drops it)' : pageDenyTitle('edit')}
                             className={`shrink-0 px-2 py-0.5 text-[11px] font-semibold rounded border disabled:opacity-40 ${askNewTable ? 'border-amber-500 bg-amber-50 text-amber-800' : 'border-gray-300 text-gray-700 hover:bg-gray-50'}`}>
                       {busy === 'newtable' ? <Loader2 className="w-3 h-3 animate-spin inline" /> : null}{askNewTable ? 'Click again: keep old table, start new' : 'Start a new table'}
                     </button>

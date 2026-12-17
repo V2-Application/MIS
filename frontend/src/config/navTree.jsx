@@ -33,8 +33,7 @@ import {
   GitCompareArrows, Boxes, Play, Table2, LayoutGrid, LineChart, Share2,
   SlidersHorizontal, ListOrdered, Map as MapIcon,
   ClipboardList, PackageSearch, GraduationCap, Scale, ShoppingCart, PackageOpen, Workflow,
-  MonitorSmartphone, Camera,
-} from 'lucide-react';
+  MonitorSmartphone, Camera, Wand2 } from 'lucide-react';
 import { V2PULSE_ON, V2PULSE_NAV } from '../modules/v2pulse/nav';
 
 export const GROUPS = [
@@ -82,6 +81,8 @@ export const GROUPS = [
           { to: '/sf-mis-var-po-pend-reports', label: 'PO Pending Reports', icon: LayoutGrid, perm: 'sfwg_mis_var_po_pend_reports:view' },
           { to: '/sf-mis-tna-reports', label: 'TNA Reports', icon: LayoutGrid, perm: 'sfwg_mis_tna_reports:view' },
           { to: '/sf-alloc-reports', label: 'Allocation Reports', icon: LayoutGrid, perm: 'sfwg_mis_alloc_reports:view' },
+          // 17-Dec-2026: build a report from catalogue datasets joined on key columns (wizard), publish as view / daily table.
+          { to: '/custom-reports', label: 'Custom Report Builder', icon: Wand2, perm: 'custom_report:view' },
         ] },
         { label: 'Sale & Stock', icon: LineChart, defaultOpen: false, children: [
           { to: '/sf-mis-variant-article', label: 'Variant Article Data', icon: Package, perm: 'sfwg_mis_var_kpi:view' },

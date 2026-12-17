@@ -304,8 +304,8 @@ export default function ReportSnapshots() {
         <p className="text-[12px] text-gray-600 dark:text-slate-400 mt-1 max-w-5xl">
           Copies the reports you already have - the Report Builders' views and the masters (the dynamic reports) - on a schedule into
           <b> tables</b> in V2RETAIL.REPORTING (the static reports). <b>Add reports</b> picks them; nothing is rewritten. Each report has its
-          <b> own schedule</b>, which also shows in the Dump Scheduler; Run now runs it here. If a report's columns change in its builder, its copy stops with the
-          difference listed until you choose <i>Start a new table</i> - a table is never changed silently.
+          <b> own schedule</b>, which also shows in the Dump Scheduler; Run now runs it here. Each report copies the <b>columns you pick</b> (gear icon); if they or the
+          view's columns change, the next run drops the table and creates it again with the current columns (the run history says what changed).
         </p>
       </div>
 

@@ -28,3 +28,5 @@ export const rsSchedules   = ()                => api.get(`${B}/schedules`, { ti
 export const rsSetSchedule = (id, body)        => api.put(`${B}/reports/${id}/schedule`, body, { timeout: 120000 });
 export const rsRemoveSchedule = (id)           => api.delete(`${B}/reports/${id}/schedule`, { timeout: 60000 });
 export const rsNewTable    = (id)              => api.post(`${B}/reports/${id}/new-table`, {}, { timeout: 120000 });
+export const rsColumns     = (src)             => api.post(`${B}/columns`, src, { timeout: 660000 });
+export const rsReportColumns = (id)            => api.get(`${B}/reports/${id}/columns`, { timeout: 660000 });

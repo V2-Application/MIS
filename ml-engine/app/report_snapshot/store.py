@@ -37,7 +37,7 @@ LOAD_MODES = ("FULL_REFRESH", "DAILY_SNAPSHOT", "INCREMENTAL")
 VIEW_MODES = ("MANAGED", "EXISTING")
 CONFIG_COLS = """REPORT_ID, REPORT_NAME, CATEGORY, DESCRIPTION, VIEW_MODE, VIEW_DATABASE, VIEW_SCHEMA,
     VIEW_NAME, DDL_VERSION, TARGET_DATABASE, TARGET_SCHEMA, TARGET_TABLE, LOAD_MODE, SNAPSHOT_DATE_COLUMN,
-    INCREMENTAL_KEYS, RETENTION_DAYS, SCHEDULE_GROUP, RUN_ORDER, DEPENDS_ON_REPORT_ID, IS_ACTIVE,
+    INCREMENTAL_KEYS, SELECTED_COLUMNS, RETENTION_DAYS, SCHEDULE_GROUP, RUN_ORDER, DEPENDS_ON_REPORT_ID, IS_ACTIVE,
     CREATED_BY, CREATED_ON, UPDATED_BY, UPDATED_ON"""
 
 _DDL_FILE = Path(__file__).resolve().parents[3] / "deploy" / "snowflake" / "report_snapshots.sql"
@@ -185,6 +185,45 @@ def _dependency_cycle(report_id, depends_on) -> bool:
     return False
 
 
+MAX_COLUMNS = 5000
+
+
+def parse_columns(value) -> list[str] | None:
+    """The columns picked for the static table: a list, its JSON text, or 'A, B'. None / '' / 'ALL' = every
+    column of the view (and the table follows the view). An empty list is refused - a table needs a column.
+    Names are matched against the view's own column names at save and at every run, and always quoted."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        v = value.strip()
+        if not v or v.upper() == "ALL":
+            return None
+        if v.startswith("["):
+            try:
+                value = json.loads(v)
+            except ValueError:
+                raise SnapError(400, "Selected columns are not a valid list.") from None
+        else:
+            value = v.split(",")
+    if not isinstance(value, (list, tuple)):
+        raise SnapError(400, "Selected columns must be a list of column names.")
+    out, seen = [], set()
+    for c in value:
+        n = str(c if c is not None else "").strip()
+        if not n:
+            continue
+        if len(n) > 255 or any(ord(ch) < 32 for ch in n):
+            raise SnapError(400, f"Column name '{n[:60]}' is not allowed.")
+        if n not in seen:
+            seen.add(n)
+            out.append(n)
+    if not out:
+        raise SnapError(400, "Pick at least one column to copy.")
+    if len(out) > MAX_COLUMNS:
+        raise SnapError(400, f"At most {MAX_COLUMNS} columns.")
+    return out
+
+
 def normalise(body: dict, existing: dict | None) -> dict:
     """Check and clean a create / update body. Returns the CONFIG values (VIEW_DDL = the checked body)."""
     b = dict(body or {})
@@ -249,6 +288,15 @@ def normalise(body: dict, existing: dict | None) -> dict:
     keys = G.key_list(pick("INCREMENTAL_KEYS", ""))
     if load_mode == "INCREMENTAL" and not keys:
         raise SnapError(400, "INCREMENTAL needs key column(s): the rows with these keys are replaced on each run.")
+    cols = parse_columns(b["SELECTED_COLUMNS"] if "SELECTED_COLUMNS" in b else cur.get("SELECTED_COLUMNS"))
+    if cols is not None:
+        clash = [c for c in cols if c in (snap_col, "LOAD_TS")]
+        if clash:
+            raise SnapError(400, f"Column(s) {', '.join(clash)} clash with the columns the static table adds itself.")
+        if load_mode == "INCREMENTAL":
+            out = [k for k in keys if k not in cols]
+            if out:
+                raise SnapError(400, "Key column(s) must be among the copied columns: " + ", ".join(out))
 
     def as_int(k, default, lo, hi, label):
         v = pick(k, default)
@@ -279,6 +327,7 @@ def normalise(body: dict, existing: dict | None) -> dict:
         "VIEW_DATABASE": vdb, "VIEW_SCHEMA": vsch, "VIEW_NAME": vname, "VIEW_DDL": ddl,
         "TARGET_DATABASE": tdb, "TARGET_SCHEMA": tsch, "TARGET_TABLE": tname, "LOAD_MODE": load_mode,
         "SNAPSHOT_DATE_COLUMN": snap_col, "INCREMENTAL_KEYS": ", ".join(keys) or None,
+        "SELECTED_COLUMNS": json.dumps(cols) if cols is not None else None,
         "RETENTION_DAYS": retention, "SCHEDULE_GROUP": group, "RUN_ORDER": run_order,
         "DEPENDS_ON_REPORT_ID": dep, "IS_ACTIVE": bool(active),
     }
@@ -286,7 +335,7 @@ def normalise(body: dict, existing: dict | None) -> dict:
 
 _WRITE_COLS = ("REPORT_NAME", "CATEGORY", "DESCRIPTION", "VIEW_MODE", "VIEW_DATABASE", "VIEW_SCHEMA", "VIEW_NAME",
                "VIEW_DDL", "TARGET_DATABASE", "TARGET_SCHEMA", "TARGET_TABLE", "LOAD_MODE", "SNAPSHOT_DATE_COLUMN",
-               "INCREMENTAL_KEYS", "RETENTION_DAYS", "SCHEDULE_GROUP", "RUN_ORDER", "DEPENDS_ON_REPORT_ID", "IS_ACTIVE")
+               "INCREMENTAL_KEYS", "SELECTED_COLUMNS", "RETENTION_DAYS", "SCHEDULE_GROUP", "RUN_ORDER", "DEPENDS_ON_REPORT_ID", "IS_ACTIVE")
 
 
 def _latest_version(report_id: int):
@@ -358,7 +407,8 @@ def delete_report(report_id: int, user: str, ip: str | None = None) -> None:
 
 def register_sources(items: list, defaults: dict, user: str, ip: str | None = None) -> dict:
     """Register picked Report Builder views / masters (VIEW_MODE EXISTING), one by one: a bad item is reported
-    and the others still go in. Each item: {name, schema, object[, category, description, target]}."""
+    and the others still go in. Each item: {name, schema, object[, category, description, target, columns]};
+    columns = the picked column names (none = all)."""
     if not isinstance(items, list) or not items:
         raise SnapError(400, "Pick at least one report.")
     if len(items) > 200:
@@ -369,6 +419,7 @@ def register_sources(items: list, defaults: dict, user: str, ip: str | None = No
         name = str(it.get("name") or "").strip()
         body = {"REPORT_NAME": name, "CATEGORY": it.get("category") or defaults.get("CATEGORY"),
                 "DESCRIPTION": it.get("description"), "VIEW_MODE": "EXISTING",
+                "SELECTED_COLUMNS": it.get("columns"),
                 "VIEW_DATABASE": it.get("database") or "V2RETAIL", "VIEW_SCHEMA": it.get("schema"),
                 "VIEW_NAME": it.get("object"), "TARGET_DATABASE": "V2RETAIL", "TARGET_SCHEMA": "REPORTING",
                 "TARGET_TABLE": it.get("target") or ("T_" + "".join(ch if ch.isalnum() else "_" for ch in name.upper())),
