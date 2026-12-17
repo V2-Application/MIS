@@ -329,11 +329,17 @@ REPORT_COLS = """REPORT_ID, REPORT_NAME, CATEGORY, DESCRIPTION, OUTPUT_TYPE, STA
 
 
 def reports() -> list[dict]:
-    return _q(f"""SELECT {REPORT_COLS},
-                         (SELECT MAX(RUN_ON) FROM {T['VALIDATION_RUN']} v WHERE v.REPORT_ID = r.REPORT_ID) AS LAST_VALIDATED,
-                         (SELECT PUBLISHED_ON FROM {T['REPORT_VERSION']} p WHERE p.REPORT_ID = r.REPORT_ID
-                           AND p.VERSION_NO = r.PUBLISHED_VERSION) AS PUBLISHED_ON
-                    FROM {T['REPORT']} r WHERE IS_DELETED = FALSE ORDER BY REPORT_NAME""")
+    # Joins, not correlated subqueries: Snowflake refuses a correlated scalar subquery without an
+    # aggregate (002031 "Unsupported subquery type"), which broke the page's list (17-Dec-2026).
+    cols = ", ".join(f"r.{c.strip()}" for c in REPORT_COLS.split(","))
+    return _q(f"""SELECT {cols}, v.LAST_VALIDATED, p.PUBLISHED_ON
+                    FROM {T['REPORT']} r
+                    LEFT JOIN (SELECT REPORT_ID, MAX(RUN_ON) AS LAST_VALIDATED FROM {T['VALIDATION_RUN']}
+                                GROUP BY REPORT_ID) v ON v.REPORT_ID = r.REPORT_ID
+                    LEFT JOIN (SELECT REPORT_ID, VERSION_NO, MAX(PUBLISHED_ON) AS PUBLISHED_ON
+                                 FROM {T['REPORT_VERSION']} GROUP BY REPORT_ID, VERSION_NO) p
+                           ON p.REPORT_ID = r.REPORT_ID AND p.VERSION_NO = r.PUBLISHED_VERSION
+                   WHERE r.IS_DELETED = FALSE ORDER BY r.REPORT_NAME""")
 
 
 def report(rid: int) -> dict:
