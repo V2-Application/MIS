@@ -107,6 +107,11 @@ def normalise(raw) -> dict:
             out["columns"].append({"alias": txt(c.get("alias"), 10).upper(), "column": txt(c.get("column")),
                                    "as": txt(c.get("as") or c.get("column"))})
     for f in (m.get("filters") or [])[:MAX_FILTERS + 1]:
+        # A row added and left blank (no column, condition or value) is no filter at all - ignored, not
+        # an error. Filters are optional unless a dataset is HEAVY (HEAVY_NO_FILTER below).
+        if isinstance(f, dict) and not (txt(f.get("column")) or txt(f.get("op"), 20)
+                                        or any(txt(v, 1000) for v in (f.get("values") or []) if isinstance(f.get("values"), list))):
+            continue
         if isinstance(f, dict):
             vals = f.get("values") if isinstance(f.get("values"), list) else ([] if f.get("values") in (None, "") else [f.get("values")])
             out["filters"].append({"alias": txt(f.get("alias"), 10).upper(), "column": txt(f.get("column")),
