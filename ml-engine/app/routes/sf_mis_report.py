@@ -2584,6 +2584,11 @@ def _clean_def(d):
     # STORE FLOOR FAMILY - the same shape, read off the ST-FLR-TR copy.
     want_z = {str(x).strip().upper() for x in (d.get("flf_measures") or [])}
     flf = [m for m in FLF_MEASURES if m in want_z]
+    # DC-MJ TREND - None (key absent) means all of them; see DCTR_MEASURE_GROUPS.
+    dctr = None
+    if d.get("dctr_measures") is not None:
+        want_tr = {str(x).strip().upper() for x in (d.get("dctr_measures") or [])}
+        dctr = [m for m in DCTR_MEASURES if m in want_tr]
     if any(m in FLF_HV_PAIRS for m in flf) and FLF_HV_STOCK_TAG not in tags:
         raise HTTPException(400, f"TD-7D-H/V and 7D/30D-H/V read the row's {FLF_HV_STOCK_TAG} stock "
                                  f"quantity (NA when it is 0) - add stock tag {FLF_HV_STOCK_TAG} "
@@ -2848,6 +2853,7 @@ def _clean_def(d):
             "ach_measures": ach,
             "gnd_measures": gnd,
             "flf_measures": flf,
+            **({} if dctr is None else {"dctr_measures": dctr}),
             "ahv_measures": ahv,
             "alc_measures": alc,
             "adp_measures": adp,
@@ -3919,8 +3925,94 @@ def _lift_plan(defn, anchor_sql):
     return lift if len(lift) >= ATTR_LIFT_MIN else []
 
 
+# ── DC-MJ TREND (TR_), ONE REPORT ONLY ─────────────────────────────────────────────────────────
+#
+# Asked for 17-Dec-2026: the DC-MJ report (slug dc-mj, view SILVER.VW_MIS_DC_MJ) also shows the KPI
+# of REPORTING.T_DC_MJ_TR - the Report Snapshots copy (#301, full refresh, daily) of the Day Wise
+# Trend view VW_DT_DC_MJ_TR. The Day Trend windows (W_) DC-MJ already picks are the ST-MJ-TR copy and
+# fill only at store x category, so on a report with no ST_CD they are blank; this table is the same
+# family worked out at DC (category) grain. Not in the builder's catalogue: no other report gets it.
+#
+# ONE ROW PER DIV x SUB_DIV x MAJ_CAT x SEG in the table (1,530 / 1,530 on 17-Dec), so it is joined
+# on those four and its figures repeat on each SSN row under them - they are averages and PSF / STR
+# ratios, never re-added. A run grouped without all four keys gets the columns blank. Columns are
+# TR_<window>__<kpi> (TR_L7D__0001_AVG_STK_Q); the three without a window are TR_NOW__<kpi>.
+# Horizontal layout only; a turned layout is returned as it was.
+DCTR_SLUGS = {"dc-mj"}
+DCTR_TBL = "V2RETAIL.REPORTING.T_DC_MJ_TR"
+DCTR_KEYS = ["DIV", "SUB_DIV", "MAJ_CAT", "SEG"]
+DCTR_SRC = ["AVG_FIXTURE", "AVG_DENSITY", "PER_PC_AREA",
+            "L7D 0001-AVG-STK-Q", "L30D 0001-AVG-STK-Q", "MTD 0001-AVG-STK-Q",
+            "L7D 0001-AVG-STK-V", "L30D 0001-AVG-STK-V", "MTD 0001-AVG-STK-V",
+            "L30D AVG-FIX-PER-PC", "L7D TTL-AREA", "L30D TTL-AREA", "MTD TTL-AREA",
+            "TD AVG-GP-PSF", "L7D AVG-GP-PSF", "L30D AVG-GP-PSF", "MTD AVG-GP-PSF",
+            "TD AVG-SALE-PSF", "L7D AVG-SALE-PSF", "L30D AVG-SALE-PSF", "MTD AVG-SALE-PSF",
+            "L7D PER-AVG-SALE-V", "L30D PER-AVG-SALE-V", "MTD PER-AVG-SALE-V",
+            "L7D PER-AVG-SALE-Q", "L30D PER-AVG-SALE-Q", "MTD PER-AVG-SALE-Q",
+            "TD 0001-AVG-STK-PSF", "L7D 0001-AVG-STK-PSF", "L30D 0001-AVG-STK-PSF", "MTD 0001-AVG-STK-PSF",
+            "L7D 0001-AVG-STR", "L30D 0001-AVG-STR", "MTD 0001-AVG-STR"]
+# Stored as TEXT in the table (the trend view formats them); read back as numbers.
+DCTR_TEXT = {"L7D 0001-AVG-STR", "L30D 0001-AVG-STR", "MTD 0001-AVG-STR"}
+
+
+def _dctr_id(src):
+    """The KPI's id in dctr_measures - its column name without TR_ (L7D__0001_AVG_STK_Q)."""
+    win, _, kpi = src.partition(" ")
+    if not kpi:
+        win, kpi = "NOW", src
+    return f"{win}__" + re.sub(r"[^A-Z0-9]+", "_", kpi.upper()).strip("_")
+
+
+def _dctr_name(src):
+    return f"TR_{_dctr_id(src)}"
+
+
+DCTR_BY_ID = {_dctr_id(s): s for s in DCTR_SRC}
+DCTR_MEASURES = list(DCTR_BY_ID)
+# The editor's "DC-MJ Trend" section (shown only on dc-mj): picked per report in dctr_measures. A
+# definition WITHOUT the key - DC-MJ as saved before the section existed - keeps all 34.
+DCTR_MEASURE_GROUPS = {g: [m for m in DCTR_MEASURES if m.split("__")[0] == w]
+                       for g, w in (("Now (no window)", "NOW"), ("TD", "TD"), ("L7D", "L7D"),
+                                    ("L30D", "L30D"), ("MTD", "MTD"))}
+DCTR_NOTE = ("DC-MJ only. From REPORTING.T_DC_MJ_TR - the DC-MJ-TR day trend report (VW_DT_DC_MJ_TR), "
+             "copied daily by Report Snapshots, its own filters - read for each row's DIV x SUB_DIV x "
+             "MAJ_CAT x SEG and repeated on every SSN row. Blank when the report is not grouped by all four.")
+
+
+def _dctr_picked(defn):
+    v = defn.get("dctr_measures")
+    return DCTR_MEASURES if v is None else [m for m in DCTR_MEASURES if m in set(v)]
+
+
+def _dctr_wrap(defn, res):
+    """Append the TR_ columns to a dc-mj run (see DC-MJ TREND above); any other report unchanged."""
+    if str(defn.get("_slug") or "").lower() not in DCTR_SLUGS or _is_turned(defn):
+        return res
+    sql, keys, cols = res
+    picked = _dctr_picked(defn)
+    if not picked:
+        return res
+    srcs = [DCTR_BY_ID[m] for m in picked]
+    names = [_dctr_name(s) for s in srcs]
+    if not all(k in cols for k in DCTR_KEYS):
+        sel = ", ".join(f'CAST(NULL AS NUMBER(38,6)) AS "{n}"' for n in names)
+        return f"SELECT f.*, {sel} FROM ({sql}) f", keys, cols + names
+    sel = ", ".join((f'TRY_TO_DECIMAL(TO_VARCHAR(t."{s}"), 38, 6)' if s in DCTR_TEXT else f't."{s}"')
+                    + f' AS "{n}"' for s, n in zip(srcs, names))
+    part = ", ".join(f't0."{k}"' for k in DCTR_KEYS)
+    # Latest row per key, so a second snapshot day or a repeated key can never fan out DC-MJ's rows.
+    src = (f"SELECT * FROM {DCTR_TBL} t0 QUALIFY ROW_NUMBER() OVER (PARTITION BY {part} "
+           f"ORDER BY t0.SNAPSHOT_DATE DESC, t0.LOAD_TS DESC) = 1")
+    on = " AND ".join(f"COALESCE(TRIM(f.\"{k}\"), '') = COALESCE(TRIM(t.\"{k}\"), '')" for k in DCTR_KEYS)
+    return f"SELECT f.*, {sel} FROM ({sql}) f LEFT JOIN ({src}) t ON {on}", keys, cols + names
+
+
 def build_sql(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
-    """Return (sql, keys, cols) for one run of this definition - see ATTRIBUTE LIFT above."""
+    """Return (sql, keys, cols) for one run of this definition - see ATTRIBUTE LIFT and DC-MJ TREND."""
+    return _dctr_wrap(defn, _build_sql_lift(defn, from_date, to_date, anchor_sql, saved_conds))
+
+
+def _build_sql_lift(defn, from_date, to_date, anchor_sql=None, saved_conds=None):
     full = _build_sql_core(defn, from_date, to_date, anchor_sql, saved_conds)
     lift = _lift_plan(defn, anchor_sql)
     if not lift:
@@ -5420,6 +5512,9 @@ def _mis_catalogue_body():
         "dtwNote": DTW_NOTE,
         "flfMeasures": FLF_MEASURE_GROUPS,
         "flfNote": FLF_NOTE,
+        "dctrMeasures": DCTR_MEASURE_GROUPS,
+        "dctrNote": DCTR_NOTE,
+        "dctrSlugs": sorted(DCTR_SLUGS),
         # RXL - windowed like sale, plus the two calendar-month readings.
         "rxlMeasures": {"Over the sale windows": RXL_WIN_MEASURES,
                         "Calendar month of the To date": RXL_CM_MEASURES},
@@ -5568,6 +5663,7 @@ def _sync_view(cur, slug, defn, old_slug=None):
     name = _view_name(slug)
     try:
         fast = str(slug).lower() in FAST_VIEW_SLUGS
+        defn = {**defn, "_slug": str(slug).strip().lower()}
         cur.execute(f"CREATE OR REPLACE VIEW {name}{' COPY GRANTS' if fast else ''} AS {_view_sql(defn, fast)}")
         cur.execute(f"COMMENT ON VIEW {name} IS "
                     f"{base._q('Auto-published from BRONZE.MIS_REPORT_DEF slug ' + str(slug) + '. Anchored on the LAST DAY OF THE PREVIOUS MONTH, resolved at read time, so it rolls over by itself. Edit the report in the app - do not ALTER this view, it is replaced on every save.')}")
@@ -5813,7 +5909,8 @@ def mis_dated_sql(req: DatedSqlReq):
     finally:
         conn.close()
     defn = _clean_def(d["definition"])
-    defn = {**defn, "group_by": [c for c in defn["group_by"] if c != "DT"], "layout": "horizontal"}
+    defn = {**defn, "group_by": [c for c in defn["group_by"] if c != "DT"], "layout": "horizontal",
+            "_slug": str(req.slug).strip().lower()}
     sql, _keys, cols = build_sql(defn, req.as_of, req.as_of)
     where = _col_where_sql(cols, defn.get("col_filters"))
     return {"name": d.get("name"), "columns": cols,
@@ -5886,7 +5983,10 @@ def _resolve(cur, req):
         return {**defn, "layout": v} if v in LAYOUTS else defn
 
     if req.definition is not None:
-        return {"name": "Preview", "definition": _lay(_clean_def(req.definition))}
+        pv = _lay(_clean_def(req.definition))
+        if req.slug:                       # the editor previewing a saved report keeps its own extras
+            pv = {**pv, "_slug": str(req.slug).strip().lower()}
+        return {"name": "Preview", "definition": pv}
     if not req.slug:
         raise HTTPException(400, "either slug or definition is required")
     d = _load_def(cur, str(req.slug).strip().lower())
@@ -5950,7 +6050,8 @@ def _resolve(cur, req):
         pick = [c for c in dict.fromkeys(str(x) for x in gb) if c in saved]
         if pick and pick != saved:
             defn = {**defn, "group_by": pick}
-    d["definition"] = _lay(defn)
+    # _slug is never saved (_clean_def drops it); it is how build_sql adds a report's own extras.
+    d["definition"] = {**_lay(defn), "_slug": str(req.slug).strip().lower()}
     return d
 
 
