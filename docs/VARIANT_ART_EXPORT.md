@@ -4,6 +4,7 @@ Sidebar: **Report Builders > Variant Art Export** (`/variant-art-export`). It ha
 (`sfwg_mis_var_export:view / upload / export`, set in Role Management); scheduling also needs `dump_sched:manage`.
 
 Upload (xlsx / csv / txt) or paste rows and get only those rows of the saved report `st-mj-var-art-retail`.
+The same page at generic article level is [Gen Art Export](GEN_ART_EXPORT.md) (18-Dec-2026).
 
 | Column | |
 |---|---|

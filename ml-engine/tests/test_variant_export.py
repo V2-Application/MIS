@@ -144,5 +144,53 @@ class Job(unittest.TestCase):
                 V.check_folder(bad)
 
 
+class GenLevel(unittest.TestCase):
+    """Gen Art Export (18-Dec-2026): ST_CD and GEN_ART_NUMBER optional, CLR needed, no variants."""
+
+    def test_upload(self):
+        keys, dup = V.parse_rows([["Store", "Generic Article", "CLR"], ["hb05", 1241093127.0, "a_mix"], ["", "", "WHT"],
+                                  [None, "1210054449", "ASSORTED MIX"], ["", "", "wht"]], V.GEN)
+        self.assertEqual(keys, [("HB05", None, 1241093127, "A_MIX"), (None, None, None, "WHT"), (None, None, 1210054449, "ASSORTED MIX")])
+        self.assertEqual(dup, 1)
+        self.assertEqual(V.parse_rows([["121", "WHT"]], V.GEN)[0], [(None, None, 121, "WHT")])
+        self.assertEqual(V.parse_rows([["HB05", "", "WHT"]], V.GEN)[0], [("HB05", None, None, "WHT")])
+        for rows, why in (([["ST_CD", "GEN_ART_NUMBER", "CLR"], ["HB05", "121", ""]], "CLR is missing"),
+                          ([["ST_CD", "GEN_ART_NUMBER"], ["HB05", "121"]], "heading CLR"),
+                          ([["ST_CD", "ARTICLE_NUMBER", "GEN_ART_NUMBER", "CLR"], ["", "1", "121", "WHT"]], "generic article level"),
+                          ([["CLR", "GEN_ART_NUMBER"], ["WHT", "1.21E+12"]], "Excel shortened it")):
+            with self.assertRaises(V.ExportError) as e:
+                V.parse_rows(rows, V.GEN)
+            self.assertIn(why, e.exception.message)
+
+    def test_no_generic_narrows_by_store_only_or_not_at_all(self):
+        sql = "SELECT * FROM V2RETAIL.BRONZE.DAY_WISE_ST_VAR_SALE f JOIN (SELECT 1 FROM V2RETAIL.SILVER.VW_MATDOC_MOVEMENT m) x"
+        self.assertEqual(V.narrow(sql, "K", False, None), (sql, 0))
+        out, hits = V.narrow(sql, "K", True, None)
+        self.assertEqual(hits, 2)
+        self.assertNotIn("GEN", out)
+        out, _ = V.narrow(sql, "K", False, "G")
+        self.assertIn("GEN_ART_NUMBER IN (SELECT GEN FROM G)", out)
+
+    def test_the_category_block_is_cut_to_categories_not_articles(self):
+        sql = ("WITH cm AS (SELECT 1 AN, 2 MAJ_CAT FROM X),\n u AS (SELECT DT, ST_CD, ARTICLE_NUMBER, GEN_ART_NUMBER, MAJ_CAT FROM Y),\n dd AS (SELECT * "
+               "FROM u LEFT JOIN cm ON cm.AN = u.ARTICLE_NUMBER), k AS (SELECT 1 FROM V2RETAIL.BRONZE.DAY_WISE_ST_VAR_STOCK s JOIN p) SELECT 1")
+        cur = mock.Mock()
+        out, hits = V.deep_narrow(cur, sql, "K", False, "G", "T")
+        self.assertEqual(hits, 2)
+        self.assertIn("FROM (SELECT * FROM V2RETAIL.BRONZE.DAY_WISE_ST_VAR_STOCK WHERE GEN_ART_NUMBER IN (SELECT GEN FROM G)) s JOIN", out)
+        self.assertIn("MAJ_CAT)) IN (SELECT MC FROM T_MC)", out)
+        self.assertNotIn("u WHERE GEN_ART_NUMBER", out)                 # the category average needs every article in it
+        self.assertIn("LEFT JOIN (SELECT 1 AN, 2 MAJ_CAT FROM X) cm", cur.execute.call_args[0][0])
+        self.assertEqual(V.deep_narrow(mock.Mock(), sql, "K", False, None, "T"), (sql, 0))
+
+    def test_schedule_and_dispatch(self):
+        cfg = {**Job.CFG, "slug": V.GEN_SLUG, "slugs": [V.GEN_SLUG]}
+        v = Job.check(Job, cfg)
+        self.assertTrue(v["ok"], v)
+        self.assertIs(V.profile_for(V.GEN_SLUG), V.GEN)
+        with self.assertRaises(V.ExportError):
+            V.profile_for("st-mj-gen-clr")
+
+
 if __name__ == "__main__":
     unittest.main()

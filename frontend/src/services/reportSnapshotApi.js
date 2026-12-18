@@ -30,3 +30,4 @@ export const rsRemoveSchedule = (id)           => api.delete(`${B}/reports/${id}
 export const rsNewTable    = (id)              => api.post(`${B}/reports/${id}/new-table`, {}, { timeout: 120000 });
 export const rsColumns     = (src)             => api.post(`${B}/columns`, src, { timeout: 660000 });
 export const rsReportColumns = (id)            => api.get(`${B}/reports/${id}/columns`, { timeout: 660000 });
+export const rsColumnValues = (id, column, q) => api.get(`${B}/reports/${id}/values`, { params: { column, q: q || undefined }, timeout: 150000 });

@@ -76,7 +76,7 @@ function RouteFallback() {
 // render outside that boundary.
 const SfVarKpiReport = lazy(() => import('./pages/SfVarKpiReport'));
 const SfAllocReport = lazy(() => import('./pages/SfAllocReport'));
-const SfMisGenExport = lazy(() => import('./pages/SfMisGenExport'));
+const GenArtExport = lazy(() => import('./pages/GenArtExport'));
 const VariantArtExport = lazy(() => import('./pages/VariantArtExport'));
 const SfMisReportManager = lazy(() => import('./pages/SfMisReports').then(m => ({ default: m.SfMisReportManager })));
 const SfMisReportView = lazy(() => import('./pages/SfMisReports').then(m => ({ default: m.SfMisReportView })));
@@ -123,7 +123,9 @@ function MainRoutes() {
               <Route path='/sf-mis'         element={<ProtectedRoute perm='sfwg_mis_reports:view'><SfMisReportManager /></ProtectedRoute>} />
               {/* ST-MJ line-item GAP dashboard - the MRST dashboard workbook, off the ST-MJ engine. */}
               <Route path='/sf-stmj-gap'    element={<ProtectedRoute perm='sfwg_mis_stmj_gap:view'><SfStMjGap /></ProtectedRoute>} />
-              <Route path='/sf-mis-gen-export' element={<ProtectedRoute perm='sfwg_mis_gen_export:view'><SfMisGenExport /></ProtectedRoute>} />
+              <Route path='/gen-art-export' element={<ProtectedRoute perm='sfwg_mis_gen_export:view'><GenArtExport /></ProtectedRoute>} />
+              {/* 18-Dec-2026: the old view-based Gen Art Export page was replaced by /gen-art-export. */}
+              <Route path='/sf-mis-gen-export' element={<Navigate to='/gen-art-export' replace />} />
               <Route path='/variant-art-export' element={<ProtectedRoute perm='sfwg_mis_var_export:view'><VariantArtExport /></ProtectedRoute>} />
               <Route path='/sf-mis/:slug'   element={<ProtectedRoute perm='sfwg_mis_reports:view'><SfMisReportView /></ProtectedRoute>} />
               {/* The MODULE MONITOR. Same permission as the reports it guards, deliberately: anyone

@@ -224,6 +224,8 @@ app.include_router(_api_custom_reports.router, prefix="/api/custom-reports", tag
 # Variant Art Export (16-Dec-2026): uploaded articles of ST-MJ-VAR-ART-RETAIL, downloaded or dumped daily.
 from .api import variant_export as _api_variant_export  # noqa: E402
 app.include_router(_api_variant_export.router, prefix="/api/variant-export", tags=["api"])
+# Gen Art Export (18-Dec-2026): the same at generic article level, on ST-MJ-GEN-CLR-RETAIL.
+app.include_router(_api_variant_export.gen_router, prefix="/api/gen-art-export", tags=["api"])
 # MIS Store Master (/sf-mis-store-master): the 'mis-store-master' slug of routes/akash/masterData.js
 # plus the shared /last-load. The other /api/aks-upload slugs are AKASH pages and stay in Node.
 from .api import store_master as _api_store_master  # noqa: E402

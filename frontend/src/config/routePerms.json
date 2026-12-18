@@ -7,7 +7,7 @@
     "signed-in user can reach it by typing the URL even when the menu hides it.",
     "inlineGated: permissions a page checks in its own code instead."
   ],
-  "generatedAt": "2026-12-14",
+  "generatedAt": "2026-12-18",
   "routes": {
     "/": [
       "home:view"
@@ -18,6 +18,9 @@
     "/report-snapshots": [
       "report_snap:view"
     ],
+    "/custom-reports": [
+      "custom_report:view"
+    ],
     "/sf-mis-variant-article": [
       "sfwg_mis_var_kpi:view"
     ],
@@ -27,9 +30,10 @@
     "/sf-stmj-gap": [
       "sfwg_mis_stmj_gap:view"
     ],
-    "/sf-mis-gen-export": [
+    "/gen-art-export": [
       "sfwg_mis_gen_export:view"
     ],
+    "/sf-mis-gen-export": [],
     "/variant-art-export": [
       "sfwg_mis_var_export:view"
     ],
@@ -170,7 +174,7 @@
     "sfwg_mis_ceo:view",
     "sfwg_mis_day_trend_reports:view",
     "sfwg_mis_inv_reports:view",
-    "sfwg_mis_monitor:view",
+    "sfwg_mis_monitor:manage",
     "sfwg_mis_reports:view",
     "sfwg_mis_tna_reports:view",
     "sfwg_mis_var_po_pend_reports:view",

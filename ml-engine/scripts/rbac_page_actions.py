@@ -66,9 +66,10 @@ SPEC: list[tuple[str, str, str, list | str | None]] = [
     ("sfwg_mis_stmj_gap", "view",   "Open ST-MJ Gap Dashboard.", [["sfwg_mis_reports:view"]]),
     ("sfwg_mis_stmj_gap", "export", "ST-MJ Gap Dashboard: Excel export.", [["sfwg_mis_reports:view"]]),
     ("sfwg_mis_stmj_gap", "sync",   "ST-MJ Gap Dashboard: Refresh (rebuilds the gap tables, 4-8 min).", [["sfwg_mis_reports:view"]]),
-    ("sfwg_mis_gen_export", "view",   "Open Gen Art Export.", [["sfwg_mis_reports:view"]]),
-    ("sfwg_mis_gen_export", "upload", "Gen Art Export: pick the GEN_ART file; download the upload template.", [["sfwg_mis_reports:view"]]),
-    ("sfwg_mis_gen_export", "export", "Gen Art Export: Export CSV.", [["sfwg_mis_reports:view"]]),
+    # 18-Dec-2026: the page became the generic-level Variant Art Export (ST-MJ-GEN-CLR-RETAIL, saved lists, schedules).
+    ("sfwg_mis_gen_export", "view",   "Open Gen Art Export and see the scheduled lists.", [["sfwg_mis_reports:view"]]),
+    ("sfwg_mis_gen_export", "upload", "Gen Art Export: upload a list; save, replace or delete a scheduled list (scheduling also needs Dump Scheduler manage).", [["sfwg_mis_reports:view"]]),
+    ("sfwg_mis_gen_export", "export", "Gen Art Export: Export now, and download a saved list's data.", [["sfwg_mis_reports:view"]]),
     # 16-Dec-2026: its own rights, not Gen Art Export's. Administrators only; everyone else is given it by hand.
     ("sfwg_mis_var_export", "view",   "Open Variant Art Export and see the scheduled lists.", [["admin:manage"]]),
     ("sfwg_mis_var_export", "upload", "Variant Art Export: upload a list; save, replace or delete a scheduled list (scheduling also needs Dump Scheduler manage).", [["admin:manage"]]),

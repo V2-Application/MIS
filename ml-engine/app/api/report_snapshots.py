@@ -126,6 +126,18 @@ def report_columns(rid: str, user: dict = Depends(can_view)):
             "table": E.table_columns(rep["TARGET_DATABASE"], rep["TARGET_SCHEMA"], rep["TARGET_TABLE"], snap)}
 
 
+@router.get("/reports/{rid}/values")
+@_api
+def column_values(rid: str, request: Request, user: dict = Depends(can_view)):
+    """Distinct values of one column in the report's latest copy, for the dump's Optional Filters.
+    Without ?column=, the static table's columns (null = not created yet)."""
+    from ..report_snapshot import dump as DP
+    q = request.query_params
+    if not q.get("column"):
+        return DP.table_columns(S.get_report(_int(rid), with_ddl=False))
+    return DP.column_values(S.get_report(_int(rid), with_ddl=False), str(q.get("column") or ""), str(q.get("q") or "")[:100])
+
+
 @router.get("/dashboard")
 @_api
 def dashboard(user: dict = Depends(can_view)):
@@ -189,7 +201,7 @@ def batch(bid: str, user: dict = Depends(can_view)):
 @_api
 def schedules(user: dict = Depends(can_view)):
     have = user.get("permissions") or []
-    return {"schedules": SCH.list_schedules(), "runHost": SCH.RUN_HOST,
+    return {"schedules": SCH.list_schedules(user), "runHost": SCH.RUN_HOST,
             "canEdit": "report_snap:edit" in have and "dump_sched:manage" in have}
 
 
@@ -301,13 +313,13 @@ def delete(rid: str, request: Request, user: dict = Depends(can_delete)):
 def set_schedule(rid: str, request: Request, body: dict = Body(...), user: dict = Depends(can_edit)):
     """{cronExpr, startAt, endAt, runOnce, timeoutMin, enabled, waitMinutes}"""
     SCH.save(user, _int(rid), body, _who(user), client_ip(request))
-    return {"schedules": SCH.list_schedules()}
+    return {"schedules": SCH.list_schedules(user)}
 
 
 @router.delete("/reports/{rid}/schedule", dependencies=[Depends(can_schedule)])
 @_api
 def remove_schedule(rid: str, request: Request, user: dict = Depends(can_edit)):
-    return {"removed": SCH.remove(_int(rid), _who(user), client_ip(request)), "schedules": SCH.list_schedules()}
+    return {"removed": SCH.remove(_int(rid), _who(user), client_ip(request)), "schedules": SCH.list_schedules(user)}
 
 
 @router.post("/run")

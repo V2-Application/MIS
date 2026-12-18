@@ -1583,7 +1583,7 @@ def _dispatch(view_kind, config):
         return dm.start_cc_rebuild(_defined({"waitMinutes": _cfg(config, "waitMinutes"), "force": _cfg(config, "force")}))
     if view_kind == "report_snapshot":
         return dm.start_report_snapshot(_defined({"group": _cfg(config, "group"), "waitMinutes": _cfg(config, "waitMinutes"),
-                                                  "reportId": _cfg(config, "reportId")}))
+                                                  "reportId": _cfg(config, "reportId"), "dump": _cfg(config, "dump")}))
     if view_kind == "mis_var_po_load":
         return dm.start_var_po_load(_defined({"months": nn(_cfg(config, "monthsBack"), _cfg(config, "months"))}))
     if view_kind == "mis_report" and truthy(get(config, "exportListId") if isinstance(config, dict) else None):

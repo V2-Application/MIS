@@ -3191,9 +3191,9 @@ def start_cc_rebuild(opts=None):
     return start_job("ccrebuild", lambda jid: _run_cc_rebuild(jid, waitMinutes=w, force=force), total=2)
 
 
-def _run_report_snapshot(job_id, *, group=None, report_id=None, waitMinutes=0):
-    """One report's scheduled copy, or a group's (app/report_snapshot/engine.py). Writes no files: `files` counts the
-    reports loaded. Any failed or skipped report fails the job, so the Dump Scheduler marks the run FAILED
+def _run_report_snapshot(job_id, *, group=None, report_id=None, waitMinutes=0, dump=None):
+    """One report's scheduled copy, or a group's (app/report_snapshot/engine.py). `files` counts the reports loaded,
+    or with `dump` (one report, "Also dump to a folder" ticked) the files written after a good copy. Any failed or skipped report fails the job, so the Dump Scheduler marks the run FAILED
     and sends its failure mail with the batch summary (which reports, which step, why)."""
     from ..report_snapshot import engine as RS
     from ..report_snapshot import schedule as SCH
@@ -3232,8 +3232,21 @@ def _run_report_snapshot(job_id, *, group=None, report_id=None, waitMinutes=0):
     if res["status"] != "SUCCESS":
         job["status"] = "failed"
         job["error"] = f"Report Snapshots batch {res['batchId']} {res['status']}: {res['summary']}"
-    else:
-        job["status"] = "done"
+        return
+    if dump and report_id is not None and not job.get("cancel"):
+        from ..report_snapshot import SnapError
+        from ..report_snapshot import dump as DP
+        from ..report_snapshot import store as RSS
+        try:
+            out = DP.write(RSS.get_report(report_id, with_ddl=False), DP.clean(dump), job)
+        except SnapError as e:
+            job["status"] = "failed"
+            job["error"] = f"Copied, but the dump failed: {e}"
+            return
+        job["files"] = len(out["files"])
+        job["note"] = f"{res['summary']} | {out['note']}"[:900]
+        job["current"] = ""
+    job["status"] = "done"
 
 
 def start_report_snapshot(opts=None):
@@ -3243,19 +3256,23 @@ def start_report_snapshot(opts=None):
     who = {"report_id": int(rid)} if rid is not None else {"group": str(_opt(o, "group", "DAILY") or "DAILY").upper()}
     # No dump slot: it can wait hours for data or for another snapshot, and the batch lock already keeps
     # snapshots to one at a time. Ten reports at 07:30 would otherwise hold up every file dump.
-    return start_job(f"reportsnap|{next(iter(who.values()))}", lambda jid: _run_report_snapshot(jid, waitMinutes=w, **who),
+    dump = _opt(o, "dump", None)
+    dump = dump if isinstance(dump, dict) and rid is not None else None
+    return start_job(f"reportsnap|{next(iter(who.values()))}", lambda jid: _run_report_snapshot(jid, waitMinutes=w, dump=dump, **who),
                      total=0, needs_slot=False)
 
 
-def _run_variant_export(job_id, *, list_id, base, dateRule, waitMinutes):
-    """The uploaded rows of ST-MJ-VAR-ART-RETAIL as CSV in <base>/<date>/ (app/variant_export.py)."""
+def _run_variant_export(job_id, *, list_id, base, dateRule, waitMinutes, slug=None):
+    """The uploaded rows of ST-MJ-VAR-ART-RETAIL (or, by slug, ST-MJ-GEN-CLR-RETAIL) as CSV in <base>/<date>/
+    (app/variant_export.py)."""
     from .. import variant_export as VX
     from ..report_snapshot import schedule as SCH
+    p = VX.profile_for(slug or VX.SLUG)
     job = _job(job_id)
     job["status"] = "running"
     job["current"] = "reading the uploaded list"
-    row = VX.get_list(list_id)
-    keys = VX.list_rows(row)
+    row = VX.get_list(list_id, p)
+    keys = VX.list_rows(row, p)
     out_dir = os.path.join(base, date_stamp())
     ensure_out_dir(out_dir)                     # a folder problem should show now, not after the wait
 
@@ -3267,12 +3284,23 @@ def _run_variant_export(job_id, *, list_id, base, dateRule, waitMinutes):
         SCH.wait_for_data(waitMinutes, cancelled=lambda: bool(job.get("cancel")), note=waiting)
     as_of = VX.resolve_date(dateRule)
     job["current"] = f"{row['NAME']}: {locale(len(keys))} uploaded row(s) as at {as_of}"
-    n, chunks = VX.run_export(keys, as_of)
+    n, chunks = VX.run_export(keys, as_of, p)
     if not n:
         raise Exception(f"No data for the {locale(len(keys))} row(s) of list {row['NAME']} as at {as_of} - nothing was written")
 
-    # One file, or _PART1, _PART2 ... when it is more than an Excel sheet holds. Renamed only when every part is whole.
     stem = os.path.join(out_dir, f"{file_head(job, mis_safe(row['NAME']))}_{as_of}")
+    paths = write_csv_parts(job, stem, n, chunks)
+    if paths is not None:
+        job["files"] = len(paths)
+        job["note"] = f"{locale(n)} rows" + (f" in {len(paths)} files" if len(paths) > 1 else "")
+    _finish(job)
+
+
+def write_csv_parts(job, stem, n, chunks):
+    """CSV byte chunks -> <stem>.csv, or <stem>_PART1.csv, _PART2 ... when `n` rows are more than an Excel
+    sheet holds. Renamed only when every part is whole; a second run on one day removes the first run's
+    extra parts. Returns the paths written, or None when the job was stopped. Always closes `chunks`."""
+    from .. import variant_export as VX
     many = n > VX.PART_ROWS
     paths, out = [], None
     try:
@@ -3290,26 +3318,26 @@ def _run_variant_export(job_id, *, list_id, base, dateRule, waitMinutes):
         if out:
             out.close()
             out = None
-        if not job.get("cancel"):
-            for p in paths:
-                fs_rename(f"{p}.part", p)
-            # A second run on one day can need fewer files: the first run's extra ones must not stay beside it.
-            old = [f"{stem}.csv"] if many else []
-            k = len(paths) + 1 if many else 1
-            while os.path.exists(f"{stem}_PART{k}.csv"):
-                old.append(f"{stem}_PART{k}.csv")
-                k += 1
-            for p in old:
-                fs_unlink_quiet(p)
-            job["files"] = len(paths)
-            job["note"] = f"{locale(n)} rows" + (f" in {len(paths)} files" if many else "")
+        if job.get("cancel"):
+            return None
+        for p in paths:
+            fs_rename(f"{p}.part", p)
+        old = [f"{stem}.csv"] if many else []
+        k = len(paths) + 1 if many else 1
+        while os.path.exists(f"{stem}_PART{k}.csv"):
+            old.append(f"{stem}_PART{k}.csv")
+            k += 1
+        for p in old:
+            fs_unlink_quiet(p)
+        return paths
     finally:
         if out:
             out.close()
         for p in paths:
             fs_unlink_quiet(f"{p}.part")
-        chunks.close()
-    _finish(job)
+        close = getattr(chunks, "close", None)
+        if close:
+            close()
 
 
 def start_variant_export(opts=None):
@@ -3320,9 +3348,10 @@ def start_variant_export(opts=None):
     lid = int(_opt(o, "exportListId", 0))
     rule = js_str(_opt(o, "dateRule", "yesterday"))
     wait = _clamp_int(_opt(o, "waitMinutes", 0), 0, 0, 600)
-    # No dump slot: it may wait hours for the morning data, and the query itself is under a minute.
-    return start_job(f"varexport|{lid}|{base}|{rule}", lambda jid: _run_variant_export(
-        jid, list_id=lid, base=base, dateRule=rule, waitMinutes=wait), done=0, total=1, needs_slot=False)
+    slug = js_str(_opt(o, "slug", "st-mj-var-art-retail")).lower()
+    # No dump slot: it may wait hours for the morning data, and the query itself is a minute or two.
+    return start_job(f"varexport|{slug}|{lid}|{base}|{rule}", lambda jid: _run_variant_export(
+        jid, list_id=lid, base=base, dateRule=rule, waitMinutes=wait, slug=slug), done=0, total=1, needs_slot=False)
 
 
 def _run_vert_inv_build(job_id, *, dateRule):

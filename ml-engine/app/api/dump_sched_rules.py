@@ -423,7 +423,14 @@ def validate_kind(body, mis_book_plan):
         # One report (set on the Report Snapshots page), or every active report of a group (default DAILY).
         rid = engine.js_parse_int(g("reportId"))
         if rid is not None:
-            return done({"reportId": rid, "waitMinutes": wait})
+            # dump: the optional file after the copy (report_snapshot/dump.py); absent = snapshot only.
+            from ..report_snapshot import SnapError
+            from ..report_snapshot import dump as DP
+            try:
+                dump = DP.clean(g("dump"))
+            except SnapError as e:
+                return {"ok": False, "error": str(e.message if hasattr(e, "message") else e)}
+            return done({"reportId": rid, "waitMinutes": wait, **({"dump": dump} if dump else {})})
         grp = trim(js_str(g("group") or "DAILY")).upper() or "DAILY"
         if not re.match(r"^[A-Z_][A-Z0-9_]{0,39}\Z", grp):
             return {"ok": False, "error": "Group must be a short name like DAILY"}
@@ -503,12 +510,12 @@ def validate_kind(body, mis_book_plan):
                 config["units"] = units
         else:
             config = {"slug": slug, "slugs": slugs, "dateRule": date_rule, "format": fmt, "base": base, "levels": levels}
-            # An uploaded list of articles (Variant Art Export page): only those rows are written.
+            # An uploaded list of articles (Variant / Gen Art Export page): only those rows are written.
             lid = engine.js_parse_int(g("exportListId"))
             if lid is not None:
                 from .. import variant_export as VX
-                if slugs != [VX.SLUG] or sheets or levels:
-                    return {"ok": False, "error": "This job exports an uploaded article list - change it on the Variant Art Export page"}
+                if len(slugs) != 1 or slugs[0] not in VX.PROFILES or sheets or levels:
+                    return {"ok": False, "error": "This job exports an uploaded article list - change it on the Variant / Gen Art Export page"}
                 return done({**config, "exportListId": lid, "waitMinutes": _clamp_int(g("waitMinutes"), 0, 0, 600)})
         if level_values:
             config["levelValues"] = level_values

@@ -1,0 +1,30 @@
+# Gen Art Export
+
+Sidebar: **Report Builders > Gen Art Export** (`/gen-art-export`; the old `/sf-mis-gen-export` address forwards here).
+Permissions: `sfwg_mis_gen_export:view / upload / export` (the old page's module, so the same roles keep it);
+scheduling also needs `dump_sched:manage`.
+
+Since 18-Dec-2026 it is the Variant Art Export page one level up (see [VARIANT_ART_EXPORT.md](VARIANT_ART_EXPORT.md)):
+upload or paste rows and get only those rows of the saved report `st-mj-gen-clr-retail`, every column.
+
+| Column | |
+|---|---|
+| `CLR` | needed on every row: the code (`A_MIX`) or the name (`ASSORTED MIX`); `NA` = no colour |
+| `ST_CD` | optional, blank = all stores |
+| `GEN_ART_NUMBER` | optional, blank = every generic article that has that colour (large without a store) |
+
+Export now, Save and schedule to a folder, ZIP / `_PART` files past 10,00,000 rows: all as on Variant Art Export.
+Lists: `APP_OPS.GEN_EXPORT_LIST` and `_ROW` (created on first use). Schedules are Dump Scheduler jobs of kind
+`mis_report` with `exportListId`; the config `slug` tells which page's list it is.
+
+## How it works (`ml-engine/app/variant_export.py`, profile `GEN`)
+* The published view `SILVER.VW_MIS_ST_MJ_GEN_CLR_RETAIL` is not read: it is always as at the last day of the
+  previous month, and a filter on it cannot reach its sources. The report is built for the chosen date (default
+  yesterday) with the wanted articles / stores applied inside sale, stock and goods movements, as Variant Art Export does.
+* The colour name is turned into its code(s) from the product master, because the report shows the code only.
+  A row without a generic article wants every article with a variant in that colour (`gen_keys`).
+* This report also has a 28-day sale-per-area block that rates each article against its major category in the store.
+  It cannot be cut to the uploaded articles (the category average needs every article in it), so it is cut to the
+  categories of those articles (`deep_narrow`).
+* Checked 18-Dec-2026 against the unfiltered report as at 17-Dec: 2 generic articles, 305 rows, every column
+  identical, 64 s instead of 485 s.

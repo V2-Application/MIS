@@ -86,7 +86,7 @@ P = {
     "pop": ("Variant Article PO Pending", "/sf-mis-var-po-pend"),
     "tna": ("TNA Report", "/sf-mis-tna"),
     "scm": ("SCM Report", "/sf-mis-scm"),
-    "gen": ("Gen Art Export", "/sf-mis-gen-export"),
+    "gen": ("Gen Art Export", "/gen-art-export"),
     "alloc": ("Allocation Reports", "/sf-alloc-reports"),
     "gap": ("ST-MJ Gap Dashboard", "/sf-stmj-gap"),
     "pm": ("Product Master", "/sf-mis-product-master"),

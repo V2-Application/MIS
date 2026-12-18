@@ -58,8 +58,12 @@ def _iso(v):
     return v.isoformat() if hasattr(v, "isoformat") else (str(v) if v else None)
 
 
-def list_schedules() -> dict:
-    """{report id: schedule}, with the Dump Scheduler's column names so both pages read it the same way."""
+SHARE_KEYS = ("visibility", "allowedRoles", "sharedUsers", "everyoneAccess", "owner")
+
+
+def list_schedules(user: dict | None = None) -> dict:
+    """{report id: schedule}, with the Dump Scheduler's column names so both pages read it the same way.
+    With `user`, also who owns it, who else sees it and what this caller may do (MY_ACCESS)."""
     from ..api import dump_sched_rules as R
     from ..api import dump_scheduler as DS
     rows = _rows()
@@ -70,28 +74,40 @@ def list_schedules() -> dict:
             f"SELECT ID, ERROR_MSG, DURATION_MS FROM {DS.D.T['RUN']} WHERE ID IN ({','.join(map(str, ids))})")}
     out = {}
     for rid, row in rows.items():
-        row = R.with_next_run(row)
+        row = R.with_next_run(R.for_caller(user, row) if user else row)
         run = runs.get(int(row.get("LAST_RUN_ID") or 0), {})
         out[str(rid)] = {
             **{k: row.get(k) for k in ("ID", "NAME", "CRON_EXPR", "LAST_STATUS", "RUN_HOST", "TIMEOUT_MIN")},
             **{k: _iso(row.get(k)) for k in ("CREATED_AT", "UPDATED_AT", "START_AT", "END_AT", "LAST_RUN_AT", "NEXT_RUN", "PREV_RUN")},
             "TIMEZONE": row.get("TIMEZONE") or TZ, "ENABLED": bool(row.get("ENABLED")), "RUN_ONCE": bool(row.get("RUN_ONCE")),
             "WAIT_MINUTES": int(_config(row).get("waitMinutes") or 0), "LAST_ERROR": run.get("ERROR_MSG"),
-            "LAST_DURATION_MS": run.get("DURATION_MS")}
+            "LAST_DURATION_MS": run.get("DURATION_MS"), "DUMP": _config(row).get("dump") or None,
+            **{k: row.get(k) for k in ("OWNER_USERNAME", "VISIBILITY", "SHARED_USERS", "EVERYONE_ACCESS", "MY_ACCESS")},
+            "ALLOWED_ROLES": R.parse_roles(row.get("ALLOWED_ROLES"))}
     return out
 
 
 # ── write ────────────────────────────────────────────────────────────────────────────────────────
 def _brief(row):
     return None if not row else {"cron": row.get("CRON_EXPR"), "enabled": bool(row.get("ENABLED")), "host": row.get("RUN_HOST"),
-                                 "waitMinutes": int(_config(row).get("waitMinutes") or 0)}
+                                 "waitMinutes": int(_config(row).get("waitMinutes") or 0),
+                                 "dump": _config(row).get("dump") or None, "owner": row.get("OWNER_USERNAME"),
+                                 "visibility": row.get("VISIBILITY")}
 
 
 def save(user: dict, report_id: int, body: dict, who: str, ip) -> None:
     """Create or change the report's schedule: {cronExpr, startAt, endAt, runOnce, timeoutMin, enabled,
-    waitMinutes}. The server is not a choice: always RUN_HOST. The cron, window and timeout are checked by the Dump Scheduler's own rules."""
+    waitMinutes, dump, visibility, allowedRoles, sharedUsers, everyoneAccess, owner}. The server is not a choice:
+    always RUN_HOST. The cron, window, timeout, owner and sharing are checked by the Dump Scheduler's own rules
+    (a sharing key left out keeps what is stored). dump: null = snapshot only, else report_snapshot/dump.py."""
     from ..api import dump_scheduler as DS
+    from ..api import dumps as DM
+    from . import dump as DP
     rep = S.get_report(report_id, with_ddl=False)
+    dump = DP.clean(body.get("dump"))
+    if dump and not DM.out_dir_allowed(dump["base"]):
+        raise SnapError(400, f"'{dump['base']}' is not an allowed dump folder. Dumps may write only under: "
+                             + "; ".join(DM._dump_roots()) + " (DUMP_ALLOWED_ROOTS in ml-engine/.env).")
     wait = body.get("waitMinutes", 0)
     if isinstance(wait, bool) or not isinstance(wait, int) or not 0 <= wait <= MAX_WAIT_MIN:
         raise SnapError(400, f"Wait must be 0 to {MAX_WAIT_MIN} minutes")
@@ -103,8 +119,10 @@ def save(user: dict, report_id: int, body: dict, who: str, ip) -> None:
          "runOnce": body.get("runOnce") is True, "timeoutMin": body.get("timeoutMin"),
          "runHost": RUN_HOST,
          "description": (old or {}).get("DESCRIPTION") or "One report's daily copy. Set on the Report Snapshots page.",
-         "config": {**(_config(old) if old else {}), "reportId": report_id, "waitMinutes": wait}}
-    # Owner, sharing and folder are left out of an update: the Dump Scheduler keeps what is stored.
+         "config": {**{k: v for k, v in (_config(old) if old else {}).items() if k != "dump"},
+                    "reportId": report_id, "waitMinutes": wait, **({"dump": dump} if dump else {})},
+         **{k: body[k] for k in SHARE_KEYS if k in body}}
+    # The folder is left out of an update: the Dump Scheduler keeps what is stored.
     res = DS._update(user, old["ID"], b) if old else DS._create(user, {**b, "folder": "Report Snapshots"})
     status = getattr(res, "status_code", 200)
     if status >= 400:

@@ -11,7 +11,13 @@ movement), and the exact row match applied to the finished result. The inner fil
 outer match would drop, so they change the time (about 45 s) and never a number. If the report is edited and a
 source is no longer recognised, the result is still right, only slower.
 
-SAVED LISTS live in APP_OPS.VARIANT_EXPORT_LIST / _ROW. A list's schedule is an ordinary Dump Scheduler row of
+GEN ART EXPORT (18-Dec-2026) is the same thing one level up, on ST-MJ-GEN-CLR-RETAIL: rows of ST_CD (optional),
+GEN_ART_NUMBER (optional) and CLR (needed). A blank GEN_ART_NUMBER means every generic article in that colour. That
+report also has a 28-day sale-per-area block that compares each article with its major category in the store, so
+that block is narrowed to the categories of the uploaded articles, not to the articles (`deep_narrow`): 2 articles
+64 s against 485 s, every row identical (checked 18-Dec-2026). The two pages differ only in their `Profile`.
+
+SAVED LISTS live in APP_OPS.VARIANT_EXPORT_LIST / _ROW (GEN_EXPORT_LIST / _ROW for the generic page). A list's schedule is an ordinary Dump Scheduler row of
 kind `mis_report` with `exportListId` in its config - deliberately not a new kind: the Planning app shares the
 scheduler tables and fires every kind that is missing from its own list of MIS kinds.
 """
@@ -35,12 +41,42 @@ log = logging.getLogger("variant-export")
 
 SLUG = "st-mj-var-art-retail"
 VIEW = "V2RETAIL.SILVER.VW_MIS_ST_MJ_VAR_ART_RETAIL"
+GEN_SLUG = "st-mj-gen-clr-retail"
 MAX_ROWS = 50_000
 KIND = "mis_report"
 TZ = "Asia/Kolkata"
 DATE_RULES = ("yesterday", "last_month")
 MAX_WAIT_MIN = 600
 _YMD = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+SCHEMA = os.getenv("VARIANT_EXPORT_SCHEMA") or "V2RETAIL.APP_OPS"
+
+
+class Profile:
+    """What differs between the Variant Art Export and the Gen Art Export page."""
+
+    def __init__(self, key, slug, view, page, table, sched_name, variants, sources):
+        self.key, self.slug, self.view, self.page = key, slug, view, page
+        self.variants = variants                   # ARTICLE_NUMBER in the upload and the report; GEN_ART_NUMBER needed
+        self.sources = sources                     # how many sources narrow() should find in the report
+        self.t_list, self.t_row, self.seq = f"{SCHEMA}.{table}", f"{SCHEMA}.{table}_ROW", f"{SCHEMA}.SEQ_{table}"
+        self.sched_name = sched_name
+
+    def __repr__(self):
+        return f"Profile({self.key})"
+
+
+VAR = Profile("var", SLUG, VIEW, "Variant Art Export", "VARIANT_EXPORT_LIST", "VARIANT LIST", True, 3)
+GEN = Profile("gen", GEN_SLUG, "V2RETAIL.SILVER.VW_MIS_ST_MJ_GEN_CLR_RETAIL", "Gen Art Export", "GEN_EXPORT_LIST", "GEN LIST", False, 5)
+PROFILES = {VAR.slug: VAR, GEN.slug: GEN}
+
+
+def profile_for(slug) -> Profile:
+    p = PROFILES.get(str(slug or "").strip().lower())
+    if not p:
+        raise ExportError(400, f"{slug} is not an uploaded-list report.")
+    return p
 
 
 class ExportError(Exception):
@@ -59,11 +95,14 @@ GEN_HDR = ("GEN_ART_NUMBER", "GENERIC_ARTICLE", "GENRIC_ARTICLE", "GENERIC_ARTIC
            "GEN_ARTICLE_NUMBER", "GEN_ART", "GEN_ART_NO", "GENERIC", "GENRIC")
 
 
-def parse_rows(rows) -> tuple[list[tuple], int]:
-    """([(ST_CD|None, ARTICLE|None, GEN, CLR)], duplicates dropped) from a 2-D list.
+def parse_rows(rows, p: Profile = VAR) -> tuple[list[tuple], int]:
+    """([(ST_CD|None, ARTICLE|None, GEN|None, CLR)], duplicates dropped) from a 2-D list.
 
-    Columns by header, else in the order ST_CD, ARTICLE_NUMBER, GEN_ART_NUMBER, CLR (or just GEN, CLR).
+    Variant page: columns by header, else in the order ST_CD, ARTICLE_NUMBER, GEN_ART_NUMBER, CLR (or just GEN, CLR).
+    Generic page: ST_CD, GEN_ART_NUMBER, CLR (or GEN, CLR); ARTICLE is always None and GEN may be.
     Nothing is skipped quietly: a row that cannot be used refuses the file, with its row number."""
+    if not p.variants:
+        return _parse_gen_rows(rows)
     from .routes import sf_mis_report as M
     src = [(n, list(r)) for n, r in enumerate(rows, 1) if r and any(str(c if c is not None else "").strip() for c in r)]
     if not src:
@@ -108,6 +147,53 @@ def parse_rows(rows) -> tuple[list[tuple], int]:
     return uniq, len(out) - len(uniq)
 
 
+def _parse_gen_rows(rows) -> tuple[list[tuple], int]:
+    from .routes import sf_mis_report as M
+    src = [(n, list(r)) for n, r in enumerate(rows, 1) if r and any(str(c if c is not None else "").strip() for c in r)]
+    if not src:
+        return [], 0
+    hdr = [str(c if c is not None else "").strip().upper() for c in src[0][1]]
+    g, c, s = M._hdr_idx(hdr, GEN_HDR), M._hdr_idx(hdr, M._CLR_HDR), M._hdr_idx(hdr, M._ST_HDR)
+    if M._hdr_idx(hdr, ART_HDR) is not None:
+        raise ExportError(400, "This page is at generic article level - remove the ARTICLE_NUMBER (variant) column, or use Variant Art Export.")
+    if any(x is not None for x in (g, c, s)):
+        if c is None:
+            raise ExportError(400, "The first row needs the heading CLR (ST_CD and GEN_ART_NUMBER are optional).")
+        src = src[1:]
+    else:
+        width = max(len(r) for _, r in src)
+        if width == 2:
+            g, c = 0, 1
+        elif width == 3:
+            s, g, c = 0, 1, 2
+        else:
+            raise ExportError(400, "Add a heading row: ST_CD, GEN_ART_NUMBER, CLR.")
+
+    def cell(r, i):
+        v = r[i] if i is not None and i < len(r) else None
+        return "" if v is None else str(v).strip()
+
+    out, bad = [], []
+    for n, r in src:
+        raw_s, raw_g, raw_c = cell(r, s), cell(r, g), cell(r, c)
+        st, gen, clr = M._st_norm(raw_s), M._gen_norm(raw_g), M._clr_norm(raw_c)
+        why = ("CLR is missing" if not raw_c else "CLR is too long" if not clr else
+               "GEN_ART_NUMBER is not a number" if raw_g and not gen else
+               "ST_CD is not a store code" if raw_s and not st else None)
+        if why:
+            if re.search(r"\dE\+?\d", raw_g, re.I):
+                why += " (Excel shortened it, e.g. 1.21E+12: format the column as a number and save again)"
+            bad.append(f"row {n}: {why}")
+            continue
+        out.append((st, None, int(gen) if gen else None, clr))
+    if bad:
+        raise ExportError(400, f"{len(bad)} row(s) cannot be used - " + "; ".join(bad[:5]) + ("; ..." if len(bad) > 5 else ""))
+    uniq = list(dict.fromkeys(out))
+    if len(uniq) > MAX_ROWS:
+        raise ExportError(400, f"{len(uniq):,} rows - the limit is {MAX_ROWS:,}.")
+    return uniq, len(out) - len(uniq)
+
+
 def _split_text(text: str) -> list[list[str]]:
     """Tab, semicolon or comma separated. Never on spaces: a colour can be DARK GREY, and a blank first
     cell must stay a cell."""
@@ -116,7 +202,7 @@ def _split_text(text: str) -> list[list[str]]:
     return list(csv.reader(io.StringIO(text), delimiter=sep))
 
 
-def parse_upload(body: dict) -> tuple[list[tuple], int]:
+def parse_upload(body: dict, p: Profile = VAR) -> tuple[list[tuple], int]:
     """Rows from {file_b64, file_name} or {paste}."""
     import base64
     if body.get("file_b64"):
@@ -139,16 +225,16 @@ def parse_upload(body: dict) -> tuple[list[tuple], int]:
             rows = _split_text(raw.decode("utf-8-sig", errors="replace"))
     else:
         rows = _split_text(str(body.get("paste") or ""))
-    keys, dup = parse_rows(rows)
+    keys, dup = parse_rows(rows, p)
     if not keys:
-        raise ExportError(400, "No rows found - upload a file or paste rows with GEN_ART_NUMBER and CLR.")
+        raise ExportError(400, "No rows found - upload a file or paste rows with " + ("GEN_ART_NUMBER and CLR." if p.variants else "CLR."))
     return keys, dup
 
 
 def summary(keys) -> dict:
     return {"rows": len(keys), "stores": len({k[0] for k in keys if k[0]}), "allStoreRows": sum(1 for k in keys if not k[0]),
-            "articles": len({k[1] for k in keys if k[1]}), "generics": len({k[2] for k in keys}),
-            "colours": len({k[3] for k in keys})}
+            "articles": len({k[1] for k in keys if k[1]}), "generics": len({k[2] for k in keys if k[2]}),
+            "allGenericRows": sum(1 for k in keys if not k[2]), "colours": len({k[3] for k in keys})}
 
 
 # ── the date ─────────────────────────────────────────────────────────────────────────────────────
@@ -178,26 +264,108 @@ def resolve_date(rule) -> str:
 _PM = "V2RETAIL.AKS_SILVER.SLV_PRODUCT_MASTER_SNAP"
 
 
-def narrow(sql: str, keys: str, by_store: bool) -> tuple[str, int]:
-    """The report's SQL with the key table applied inside its big sources; and how many were narrowed."""
-    gen = f"GEN_ART_NUMBER IN (SELECT GEN FROM {keys})"
-    arts = (f"SELECT TRY_TO_NUMBER(ARTICLE_NUMBER) FROM {_PM} WHERE TRY_TO_NUMBER(GEN_ARTICLE_NUMBER) IN (SELECT GEN FROM {keys})")
+def narrow(sql: str, keys: str, by_store: bool, gens: str | None = "") -> tuple[str, int]:
+    """The report's SQL with the key table applied inside its big sources; and how many were narrowed.
+
+    `gens` is a table of the generic articles wanted (column GEN): by default the key table itself; None when
+    every article may be wanted (then only the stores narrow, or nothing does)."""
+    gens = keys if gens == "" else gens
+
+    def where(*conds):
+        return " AND ".join(c for c in conds if c)
 
     def st(col):
-        return f" AND UPPER(TRIM({col})) IN (SELECT ST FROM {keys})" if by_store else ""
+        return f"UPPER(TRIM({col})) IN (SELECT ST FROM {keys})" if by_store else ""
+    gen = f"GEN_ART_NUMBER IN (SELECT GEN FROM {gens})" if gens else ""
+    arts = (f"TRY_TO_NUMBER(LTRIM(MATNR,'0')) IN (SELECT TRY_TO_NUMBER(ARTICLE_NUMBER) FROM {_PM} "
+            f"WHERE TRY_TO_NUMBER(GEN_ARTICLE_NUMBER) IN (SELECT GEN FROM {gens}))") if gens else ""
     hits = 0
-    for table, alias, where in (
-            ("V2RETAIL.BRONZE.DAY_WISE_ST_VAR_SALE", "f", gen + st("ST_CD")),
-            ("V2RETAIL.BRONZE.DAY_WISE_ST_VAR_STOCK", "f", gen + st("ST_CD")),
-            ("V2RETAIL.SILVER.VW_MATDOC_MOVEMENT", "m", f"TRY_TO_NUMBER(LTRIM(MATNR,'0')) IN ({arts})" + st("WERKS"))):
-        new = f"FROM (SELECT * FROM {table} WHERE {where}) {alias}"
+    for table, alias, cond in (
+            ("V2RETAIL.BRONZE.DAY_WISE_ST_VAR_SALE", "f", where(gen, st("ST_CD"))),
+            ("V2RETAIL.BRONZE.DAY_WISE_ST_VAR_STOCK", "f", where(gen, st("ST_CD"))),
+            ("V2RETAIL.SILVER.VW_MATDOC_MOVEMENT", "m", where(arts, st("WERKS")))):
+        if not cond:
+            continue
+        new = f"FROM (SELECT * FROM {table} WHERE {cond}) {alias}"
         sql, n = re.subn(rf"FROM {re.escape(table)} {alias}\b", lambda _m, new=new: new, sql)
         hits += n
     # The goods movements already cut to the report's dates (prune_moves): the articles go beside the dates.
-    moves = f"TRY_TO_NUMBER(LTRIM(MATNR,'0')) IN ({arts})" + st("WERKS")
+    moves = where(arts, st("WERKS"))
     raw = "FROM V2RETAIL.BRONZE.MATDOC WHERE BUDAT BETWEEN "
+    if not moves:
+        return sql, hits
     hits += sql.count(raw)
     return sql.replace(raw, f"FROM V2RETAIL.BRONZE.MATDOC WHERE {moves} AND BUDAT BETWEEN "), hits
+
+
+def _cte(sql: str, name: str):
+    """The body of `name AS (SELECT ...)` in a WITH list, or None."""
+    m = re.search(rf"\b{name} AS \((SELECT .*?)\),\s+\w+ AS \(", sql, re.S)
+    return m[1] if m else None
+
+
+_U_FROM = "FROM u LEFT JOIN cm ON cm.AN = u.ARTICLE_NUMBER"
+_K_FROM = "FROM V2RETAIL.BRONZE.DAY_WISE_ST_VAR_STOCK s JOIN"
+
+
+def deep_narrow(cur, sql: str, keys: str, by_store: bool, gens: str | None, tmp: str) -> tuple[str, int]:
+    """The 28-day sale-per-area block of the generic report (CTEs u, cm ... k), narrowed too.
+
+    It rates each article against the average of its MAJOR CATEGORY in the store (CTE c), so its sale and
+    stock (u) cannot be cut to the uploaded articles: it is cut to every row that can fall in one of their
+    categories - the article's category in the product master, or the row's own when the master has none,
+    exactly as the block picks it. The stock on the day (k) is per store + article and is cut to the articles."""
+    if not gens and not by_store:
+        return sql, 0
+    hits = 0
+    st = f" AND UPPER(TRIM(ST_CD)) IN (SELECT ST FROM {keys})" if by_store else ""
+    if gens and _K_FROM in sql:
+        sql = sql.replace(_K_FROM, f"FROM (SELECT * FROM V2RETAIL.BRONZE.DAY_WISE_ST_VAR_STOCK WHERE GEN_ART_NUMBER IN (SELECT GEN FROM {gens}){st}) s JOIN")
+        hits += 1
+    elif by_store and _K_FROM in sql:
+        sql = sql.replace(_K_FROM, f"FROM (SELECT * FROM V2RETAIL.BRONZE.DAY_WISE_ST_VAR_STOCK WHERE TRUE{st}) s JOIN")
+        hits += 1
+    u, cm = _cte(sql, "u"), _cte(sql, "cm")
+    if _U_FROM not in sql or not u or not cm:
+        return sql, hits
+    cond = "TRUE"
+    if gens:
+        mc = f"{tmp}_MC"
+        cur.execute(f"""CREATE TEMPORARY TABLE {mc} AS SELECT DISTINCT UPPER(TRIM(COALESCE(cm.MAJ_CAT, u.MAJ_CAT))) MC
+                        FROM ({u}) u LEFT JOIN ({cm}) cm ON cm.AN = u.ARTICLE_NUMBER WHERE u.GEN_ART_NUMBER IN (SELECT GEN FROM {gens})""")
+        cond = (f"(UPPER(TRIM(MAJ_CAT)) IN (SELECT MC FROM {mc}) OR ARTICLE_NUMBER IN (SELECT TRY_TO_NUMBER(ARTICLE_NUMBER) FROM {_PM} "
+                f"WHERE UPPER(TRIM(MAJOR_CATEGORY_DESCRIPTION)) IN (SELECT MC FROM {mc})))")
+    sql = sql.replace(_U_FROM, f"FROM (SELECT * FROM u WHERE {cond}{st}) u LEFT JOIN cm ON cm.AN = u.ARTICLE_NUMBER")
+    return sql, hits + 1
+
+
+_COLOURS = (f"SELECT DISTINCT UPPER(TRIM(COALESCE(NULLIF(TRIM(NEW_COLOR_CODE), ''), 'NA'))) CODE, "
+            f"UPPER(TRIM(COALESCE(NULLIF(TRIM(COLOR), ''), 'NA'))) NM FROM {_PM}")
+
+
+def gen_keys(cur, keys: str) -> tuple[str, str | None]:
+    """(key table with the colour as a CODE, table of the generic articles wanted or None for all) - generic page.
+
+    The report shows the colour code only, so a colour name (ASSORTED MIX) is turned into its code(s) here.
+    A row without a generic article wants every article that has a variant in that colour."""
+    kc, g = keys.replace("VX_KEYS_", "VX_KC_"), keys.replace("VX_KEYS_", "VX_GEN_")
+    cur.execute(f"""CREATE TEMPORARY TABLE {kc} AS SELECT q.ST, q.GEN, q.CLR CODE FROM {keys} q
+                    UNION SELECT q.ST, q.GEN, c.CODE FROM {keys} q JOIN ({_COLOURS}) c ON c.NM = q.CLR""")
+    cur.execute(f"SELECT COUNT_IF(GEN IS NULL), COUNT_IF(GEN IS NULL AND CODE = 'NA') FROM {kc}")
+    any_clr, na = cur.fetchone()
+    if na:               # an article missing from the product master shows as NA: it cannot be listed in advance
+        return kc, None
+    cur.execute(f"""CREATE TEMPORARY TABLE {g} AS SELECT GEN FROM {kc} WHERE GEN IS NOT NULL
+                    UNION SELECT TRY_TO_NUMBER(GEN_ARTICLE_NUMBER) FROM {_PM}
+                     WHERE {'TRUE' if any_clr else 'FALSE'} AND UPPER(TRIM(COALESCE(NULLIF(TRIM(NEW_COLOR_CODE), ''), 'NA'))) IN (SELECT CODE FROM {kc} WHERE GEN IS NULL)
+                       AND TRY_TO_NUMBER(GEN_ARTICLE_NUMBER) IS NOT NULL""")
+    return kc, g
+
+
+def gen_match_sql(kc: str) -> str:
+    return (f"EXISTS (SELECT 1 FROM {kc} q WHERE (q.GEN IS NULL OR q.GEN = v.GEN_ART_NUMBER) "
+            "AND (q.ST IS NULL OR q.ST = UPPER(TRIM(v.ST_CD))) "
+            "AND q.CODE = UPPER(TRIM(COALESCE(NULLIF(TRIM(v.NEW_COLOR_CODE), ''), 'NA'))))")
 
 
 def match_sql(keys: str) -> str:
@@ -224,6 +392,13 @@ def unknown(keys) -> dict:
     try:
         cur = conn.cursor()
         t = _key_table(cur, keys)
+        extra = []
+        if any(k[2] is None for k in keys):          # generic page: a colour alone
+            cur.execute(f"""WITH c AS (SELECT CODE C FROM ({_COLOURS}) UNION SELECT NM FROM ({_COLOURS})),
+                                 s AS (SELECT DISTINCT UPPER(TRIM(ST_CD)) S FROM {M.base.STORE_TBL})
+                SELECT q.ST, q.ART, q.GEN, q.CLR, CASE WHEN c.C IS NULL THEN 'colour not found' WHEN q.ST IS NOT NULL AND s.S IS NULL THEN 'store not found' END WHY
+                  FROM {t} q LEFT JOIN c ON c.C = q.CLR LEFT JOIN s ON s.S = q.ST WHERE q.GEN IS NULL AND WHY IS NOT NULL ORDER BY q.CLR""")
+            extra = cur.fetchall()
         cur.execute(f"""WITH p AS (SELECT TRY_TO_NUMBER(GEN_ARTICLE_NUMBER) G, TRY_TO_NUMBER(ARTICLE_NUMBER) A,
                           UPPER(TRIM(COALESCE(NULLIF(TRIM(NEW_COLOR_CODE), ''), 'NA'))) C1, UPPER(TRIM(COALESCE(NULLIF(TRIM(COLOR), ''), 'NA'))) C2
                           FROM {_PM} WHERE TRY_TO_NUMBER(GEN_ARTICLE_NUMBER) IN (SELECT GEN FROM {t})),
@@ -234,15 +409,15 @@ def unknown(keys) -> dict:
                         WHEN q.ART IS NOT NULL AND COUNT_IF(q.CLR IN (p.C1, p.C2) AND p.A = q.ART) = 0 THEN 'variant not found for this article + colour'
                         WHEN q.ST IS NOT NULL AND COUNT(s.S) = 0 THEN 'store not found' END WHY
               FROM {t} q LEFT JOIN p ON p.G = q.GEN LEFT JOIN s ON s.S = q.ST
-             GROUP BY q.ST, q.ART, q.GEN, q.CLR HAVING WHY IS NOT NULL ORDER BY q.GEN, q.CLR""")
-        rows = cur.fetchall()
+             WHERE q.GEN IS NOT NULL GROUP BY q.ST, q.ART, q.GEN, q.CLR HAVING WHY IS NOT NULL ORDER BY q.GEN, q.CLR""")
+        rows = extra + cur.fetchall()
     finally:
         conn.close()
     return {"unknownCount": len(rows), "unknown": [
-        {"st": r[0], "article": int(r[1]) if r[1] is not None else None, "gen": int(r[2]), "clr": r[3], "why": r[4]} for r in rows[:100]]}
+        {"st": r[0], "article": int(r[1]) if r[1] is not None else None, "gen": int(r[2]) if r[2] is not None else None, "clr": r[3], "why": r[4]} for r in rows[:100]]}
 
 
-def run_export(keys, as_of: str):
+def run_export(keys, as_of: str, p: Profile = VAR):
     """(rows, a generator of CSV bytes) of the report as at `as_of`, for these keys only."""
     from .routes import sf_mis_report as M
     conn = M.base._conn()
@@ -250,23 +425,33 @@ def run_export(keys, as_of: str):
         cur = conn.cursor()
         cur.execute(f"ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = {M.MIS_EXPORT_TIMEOUT_S}")
         try:
-            defn = M._load_def(cur, SLUG)["definition"]
+            defn = M._load_def(cur, p.slug)["definition"]
         except HTTPException:
-            raise ExportError(404, f"The report {SLUG} was deleted or renamed in Report Builders.") from None
+            raise ExportError(404, f"The report {p.slug} was deleted or renamed in Report Builders.") from None
         sql = M.build_sql(M._clean_def(defn), as_of, as_of)[0]
         t = _key_table(cur, keys)
-        sql, hits = narrow(M.prune_moves(sql), t, all(k[0] for k in keys))
-        if hits < 3:
-            log.warning("[variant-export] only %d of 3 sources narrowed - %s was edited, this run will be slow", hits, SLUG)
+        by_store = all(k[0] for k in keys)
+        if p.variants:
+            sql, hits = narrow(M.prune_moves(sql), t, by_store)
+            match, order = match_sql(t), "v.ST_CD, v.GEN_ART_NUMBER, v.ARTICLE_NUMBER"
+        else:
+            kc, gens = gen_keys(cur, t)
+            sql, hits = narrow(M.prune_moves(sql), t, by_store, gens)
+            sql, more = deep_narrow(cur, sql, t, by_store, gens, t)
+            hits += more
+            match, order = gen_match_sql(kc), "v.ST_CD, v.GEN_ART_NUMBER, v.NEW_COLOR_CODE"
+        if hits < p.sources:
+            log.warning("[variant-export] only %d of %d sources narrowed - %s was edited, or the rows name no article: this run will be slow",
+                        hits, p.sources, p.slug)
         out = t.replace("VX_KEYS_", "VX_OUT_")
-        cur.execute(f"CREATE TEMPORARY TABLE {out} AS SELECT v.* FROM ({sql}) v WHERE {match_sql(t)} ORDER BY v.ST_CD, v.GEN_ART_NUMBER, v.ARTICLE_NUMBER")
+        cur.execute(f"CREATE TEMPORARY TABLE {out} AS SELECT v.* FROM ({sql}) v WHERE {match} ORDER BY {order}")
         cur.execute(f"SELECT COUNT(*) FROM {out}")
         n = int(cur.fetchone()[0])
         if not n:
             conn.close()
             return 0, iter(())
         _rows, chunks = M._gen_unload(conn, cur, out, "TRUE")      # closes conn when it has been read
-        log.info("[variant-export] %s as at %s: %d keys -> %d rows", SLUG, as_of, len(keys), n)
+        log.info("[variant-export] %s as at %s: %d keys -> %d rows", p.slug, as_of, len(keys), n)
         return n, chunks
     except BaseException:
         conn.close()
@@ -354,40 +539,38 @@ def zip_parts(chunks, stem: str, limit: int = 0):
 
 
 # ── saved lists ──────────────────────────────────────────────────────────────────────────────────
-SCHEMA = os.getenv("VARIANT_EXPORT_SCHEMA") or "V2RETAIL.APP_OPS"
-T_LIST, T_ROW = f"{SCHEMA}.VARIANT_EXPORT_LIST", f"{SCHEMA}.VARIANT_EXPORT_LIST_ROW"
-SEQ = f"{SCHEMA}.SEQ_VARIANT_EXPORT_LIST"
-_ready = False
+T_LIST, T_ROW, SEQ = VAR.t_list, VAR.t_row, VAR.seq
+_ready: set = set()
 _ready_lock = threading.Lock()
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{1,79}$")
 
 
-def ensure_tables() -> None:
-    global _ready
+def ensure_tables(p: Profile = VAR) -> None:
     with _ready_lock:
-        if _ready:
+        if p.key in _ready:
             return
-        sfdb.execute(f"CREATE SEQUENCE IF NOT EXISTS {SEQ}")
-        sfdb.execute(f"""CREATE TABLE IF NOT EXISTS {T_LIST} (LIST_ID NUMBER(38,0) NOT NULL, NAME VARCHAR(80) NOT NULL,
+        sfdb.execute(f"CREATE SEQUENCE IF NOT EXISTS {p.seq}")
+        sfdb.execute(f"""CREATE TABLE IF NOT EXISTS {p.t_list} (LIST_ID NUMBER(38,0) NOT NULL, NAME VARCHAR(80) NOT NULL,
             FILE_NAME VARCHAR(255), ROW_COUNT NUMBER(38,0), STORE_COUNT NUMBER(38,0), GEN_COUNT NUMBER(38,0), VERSION NUMBER(38,0) NOT NULL,
             CREATED_BY VARCHAR(100), CREATED_AT TIMESTAMP_LTZ, UPDATED_BY VARCHAR(100), UPDATED_AT TIMESTAMP_LTZ)""")
-        sfdb.execute(f"""CREATE TABLE IF NOT EXISTS {T_ROW} (LIST_ID NUMBER(38,0) NOT NULL, VERSION NUMBER(38,0) NOT NULL,
-            ST_CD VARCHAR(20), ARTICLE_NUMBER NUMBER(38,0), GEN_ART_NUMBER NUMBER(38,0) NOT NULL, CLR VARCHAR(60) NOT NULL)""")
-        _ready = True
+        sfdb.execute(f"""CREATE TABLE IF NOT EXISTS {p.t_row} (LIST_ID NUMBER(38,0) NOT NULL, VERSION NUMBER(38,0) NOT NULL,
+            ST_CD VARCHAR(20), ARTICLE_NUMBER NUMBER(38,0), GEN_ART_NUMBER NUMBER(38,0){' NOT NULL' if p.variants else ''}, CLR VARCHAR(60) NOT NULL)""")
+        _ready.add(p.key)
 
 
-def get_list(list_id: int) -> dict:
-    ensure_tables()
-    r = sfdb.query_one(f"SELECT * FROM {T_LIST} WHERE LIST_ID = @id", {"id": int(list_id)})
+def get_list(list_id: int, p: Profile = VAR) -> dict:
+    ensure_tables(p)
+    r = sfdb.query_one(f"SELECT * FROM {p.t_list} WHERE LIST_ID = @id", {"id": int(list_id)})
     if not r:
-        raise ExportError(404, "This list no longer exists - it was deleted on the Variant Art Export page.")
+        raise ExportError(404, f"This list no longer exists - it was deleted on the {p.page} page.")
     return dict(r)
 
 
-def list_rows(row: dict) -> list[tuple]:
-    rs = sfdb.query(f"""SELECT ST_CD, ARTICLE_NUMBER, GEN_ART_NUMBER, CLR FROM {T_ROW} WHERE LIST_ID = @id AND VERSION = @v
+def list_rows(row: dict, p: Profile = VAR) -> list[tuple]:
+    rs = sfdb.query(f"""SELECT ST_CD, ARTICLE_NUMBER, GEN_ART_NUMBER, CLR FROM {p.t_row} WHERE LIST_ID = @id AND VERSION = @v
                         ORDER BY GEN_ART_NUMBER, CLR, ST_CD, ARTICLE_NUMBER""", {"id": row["LIST_ID"], "v": row["VERSION"]})
-    keys = [(r["ST_CD"], int(r["ARTICLE_NUMBER"]) if r["ARTICLE_NUMBER"] is not None else None, int(r["GEN_ART_NUMBER"]), r["CLR"]) for r in rs]
+    keys = [(r["ST_CD"], int(r["ARTICLE_NUMBER"]) if r["ARTICLE_NUMBER"] is not None else None,
+             int(r["GEN_ART_NUMBER"]) if r["GEN_ART_NUMBER"] is not None else None, r["CLR"]) for r in rs]
     if len(keys) != int(row["ROW_COUNT"]):
         raise ExportError(409, f"List {row['NAME']} has {len(keys)} of its {row['ROW_COUNT']} rows - upload the file again.")
     return keys
@@ -400,38 +583,38 @@ def _clean_name(name) -> str:
     return n
 
 
-def _write_rows(list_id, version, keys) -> None:
-    sfdb.write_rows(T_ROW, ["LIST_ID", "VERSION", "ST_CD", "ARTICLE_NUMBER", "GEN_ART_NUMBER", "CLR"],
+def _write_rows(list_id, version, keys, p: Profile = VAR) -> None:
+    sfdb.write_rows(p.t_row, ["LIST_ID", "VERSION", "ST_CD", "ARTICLE_NUMBER", "GEN_ART_NUMBER", "CLR"],
                     ((list_id, version, *k) for k in keys))
 
 
-def create_list(name, file_name, keys, who) -> int:
-    ensure_tables()
+def create_list(name, file_name, keys, who, p: Profile = VAR) -> int:
+    ensure_tables(p)
     name = _clean_name(name)
-    if sfdb.query_one(f"SELECT 1 X FROM {T_LIST} WHERE UPPER(NAME) = UPPER(@n)", {"n": name}):
+    if sfdb.query_one(f"SELECT 1 X FROM {p.t_list} WHERE UPPER(NAME) = UPPER(@n)", {"n": name}):
         raise ExportError(409, f"A list named {name} already exists. Use another name, or replace that list's file.")
-    list_id = int(sfdb.scalar(f"SELECT {SEQ}.NEXTVAL"))
-    _write_rows(list_id, 1, keys)            # rows first: a list is only visible once it is complete
+    list_id = int(sfdb.scalar(f"SELECT {p.seq}.NEXTVAL"))
+    _write_rows(list_id, 1, keys, p)            # rows first: a list is only visible once it is complete
     s = summary(keys)
-    sfdb.execute(f"""INSERT INTO {T_LIST} (LIST_ID, NAME, FILE_NAME, ROW_COUNT, STORE_COUNT, GEN_COUNT, VERSION, CREATED_BY, CREATED_AT, UPDATED_BY, UPDATED_AT)
+    sfdb.execute(f"""INSERT INTO {p.t_list} (LIST_ID, NAME, FILE_NAME, ROW_COUNT, STORE_COUNT, GEN_COUNT, VERSION, CREATED_BY, CREATED_AT, UPDATED_BY, UPDATED_AT)
                      VALUES (@id, @n, @f, @r, @s, @g, 1, @w, CURRENT_TIMESTAMP(), @w, CURRENT_TIMESTAMP())""",
                  {"id": list_id, "n": name, "f": (str(file_name)[:255] if file_name else None), "r": s["rows"], "s": s["stores"], "g": s["generics"], "w": who})
     return list_id
 
 
-def replace_rows(row: dict, file_name, keys, who) -> None:
+def replace_rows(row: dict, file_name, keys, who, p: Profile = VAR) -> None:
     """New rows under a new version, then one UPDATE switches to them - a run sees the old list or the new one."""
     v, s = int(row["VERSION"]) + 1, summary(keys)
-    sfdb.execute(f"DELETE FROM {T_ROW} WHERE LIST_ID = @id AND VERSION <> @v", {"id": row["LIST_ID"], "v": row["VERSION"]})
-    _write_rows(row["LIST_ID"], v, keys)
-    sfdb.execute(f"""UPDATE {T_LIST} SET FILE_NAME = @f, ROW_COUNT = @r, STORE_COUNT = @s, GEN_COUNT = @g, VERSION = @v, UPDATED_BY = @w,
+    sfdb.execute(f"DELETE FROM {p.t_row} WHERE LIST_ID = @id AND VERSION <> @v", {"id": row["LIST_ID"], "v": row["VERSION"]})
+    _write_rows(row["LIST_ID"], v, keys, p)
+    sfdb.execute(f"""UPDATE {p.t_list} SET FILE_NAME = @f, ROW_COUNT = @r, STORE_COUNT = @s, GEN_COUNT = @g, VERSION = @v, UPDATED_BY = @w,
                      UPDATED_AT = CURRENT_TIMESTAMP() WHERE LIST_ID = @id""",
                  {"f": (str(file_name)[:255] if file_name else None), "r": s["rows"], "s": s["stores"], "g": s["generics"], "v": v, "w": who, "id": row["LIST_ID"]})
 
 
-def delete_list(list_id: int) -> None:
-    sfdb.execute(f"DELETE FROM {T_LIST} WHERE LIST_ID = @id", {"id": int(list_id)})
-    sfdb.execute(f"DELETE FROM {T_ROW} WHERE LIST_ID = @id", {"id": int(list_id)})
+def delete_list(list_id: int, p: Profile = VAR) -> None:
+    sfdb.execute(f"DELETE FROM {p.t_list} WHERE LIST_ID = @id", {"id": int(list_id)})
+    sfdb.execute(f"DELETE FROM {p.t_row} WHERE LIST_ID = @id", {"id": int(list_id)})
 
 
 # ── schedules (Dump Scheduler rows) ──────────────────────────────────────────────────────────────
@@ -443,13 +626,15 @@ def _config(row) -> dict:
         return {}
 
 
-def _sched_rows() -> dict:
+def _sched_rows(p: Profile = VAR) -> dict:
+    """{list id: its Dump Scheduler row}. The report (config slug) tells the two pages' lists apart."""
     from .api import dump_scheduler as DS
     DS.ensure_cols()
     out: dict = {}
     for row in DS.D.query(f"SELECT {DS.sched_cols()} FROM {DS.D.T['SCHEDULE']} WHERE CONTAINS(CONFIG_JSON, 'exportListId') ORDER BY ID"):
-        lid = _config(row).get("exportListId")
-        if isinstance(lid, int) and not isinstance(lid, bool):
+        c = _config(row)
+        lid = c.get("exportListId")
+        if isinstance(lid, int) and not isinstance(lid, bool) and str(c.get("slug") or "").lower() == p.slug:
             out.setdefault(lid, row)
     return out
 
@@ -458,12 +643,12 @@ def _iso(v):
     return v.isoformat() if hasattr(v, "isoformat") else (str(v) if v is not None else None)
 
 
-def all_lists() -> list[dict]:
+def all_lists(p: Profile = VAR) -> list[dict]:
     """Every saved list with its schedule and last run."""
     from .api import dump_sched_rules as R
     from .api import dump_scheduler as DS
-    ensure_tables()
-    rows, sched, runs = sfdb.query(f"SELECT * FROM {T_LIST} ORDER BY UPPER(NAME)"), _sched_rows(), {}
+    ensure_tables(p)
+    rows, sched, runs = sfdb.query(f"SELECT * FROM {p.t_list} ORDER BY UPPER(NAME)"), _sched_rows(p), {}
     ids = [int(r["LAST_RUN_ID"]) for r in sched.values() if r.get("LAST_RUN_ID")]
     if ids:
         runs = {int(r["ID"]): r for r in DS.D.query(f"SELECT ID, ERROR_MSG, DURATION_MS FROM {DS.D.T['RUN']} WHERE ID IN ({','.join(map(str, ids))})")}
@@ -493,7 +678,7 @@ def check_folder(base) -> str:
     return b
 
 
-def save_schedule(user: dict, row: dict, body: dict) -> None:
+def save_schedule(user: dict, row: dict, body: dict, p: Profile = VAR) -> None:
     """Create or change the list's schedule: {cronExpr, startAt, endAt, runOnce, timeoutMin, enabled, waitMinutes, base, dateRule}."""
     from .api import dump_scheduler as DS
     from .report_snapshot.schedule import RUN_HOST      # the live MIS server's real name
@@ -504,22 +689,22 @@ def save_schedule(user: dict, row: dict, body: dict) -> None:
         raise ExportError(400, f"Wait must be 0 to {MAX_WAIT_MIN} minutes.")
     if not isinstance(body.get("enabled"), bool):
         raise ExportError(400, "enabled must be true or false.")
-    old = _sched_rows().get(int(row["LIST_ID"]))
-    b = {"name": f"VARIANT LIST - {row['NAME']}", "viewKind": KIND, "cronExpr": body.get("cronExpr"), "timezone": TZ, "enabled": body["enabled"],
+    old = _sched_rows(p).get(int(row["LIST_ID"]))
+    b = {"name": f"{p.sched_name} - {row['NAME']}", "viewKind": KIND, "cronExpr": body.get("cronExpr"), "timezone": TZ, "enabled": body["enabled"],
          "startAt": body.get("startAt"), "endAt": body.get("endAt"), "runOnce": body.get("runOnce") is True, "timeoutMin": body.get("timeoutMin"),
-         "runHost": RUN_HOST, "description": (old or {}).get("DESCRIPTION") or "Uploaded articles only. Set on the Variant Art Export page.",
-         "config": {"slug": SLUG, "slugs": [SLUG], "dateRule": rule, "format": "raw", "base": base, "levels": [],
+         "runHost": RUN_HOST, "description": (old or {}).get("DESCRIPTION") or f"Uploaded articles only. Set on the {p.page} page.",
+         "config": {"slug": p.slug, "slugs": [p.slug], "dateRule": rule, "format": "raw", "base": base, "levels": [],
                     "exportListId": int(row["LIST_ID"]), "waitMinutes": wait}}
-    res = DS._update(user, old["ID"], b) if old else DS._create(user, {**b, "folder": "Variant Art Export"})
+    res = DS._update(user, old["ID"], b) if old else DS._create(user, {**b, "folder": p.page})
     status = getattr(res, "status_code", 200)
     if status >= 400:
         raise ExportError(status, json.loads(res.body).get("error") or "The schedule was not saved.")
 
 
-def remove_schedule(user: dict, list_id: int) -> bool:
+def remove_schedule(user: dict, list_id: int, p: Profile = VAR) -> bool:
     """Through the Dump Scheduler's own delete, so only its owner or an administrator can."""
     from .api import dump_scheduler as DS
-    old = _sched_rows().get(int(list_id))
+    old = _sched_rows(p).get(int(list_id))
     if not old:
         return False
     res = DS._delete(user, old["ID"])

@@ -145,6 +145,7 @@ export default function ReportTable({ reports, loaded, schedules, runHost, canSc
                           <span title={s.CRON_EXPR} className="text-gray-600 border-b border-dotted border-gray-300">{describeCron(s.CRON_EXPR, s.RUN_ONCE)}</span>
                           <span className="block text-[10px] text-gray-400" title={s.ENABLED ? fmt(s.NEXT_RUN) : undefined}>{s.ENABLED ? (s.NEXT_RUN ? `next ${relTime(s.NEXT_RUN)}` : 'no next run') : 'paused'} · {s.RUN_HOST === runHost ? 'MIS' : (s.RUN_HOST || 'any server')}</span>
                           {s.END_AT && !s.RUN_ONCE && <span className="block text-[10px] text-amber-600">expires {fmt(s.END_AT)}</span>}
+                          {s.DUMP && <span className="block text-[10px] text-blue-600" title={s.DUMP.base}>+ dump {s.DUMP.format === 'template' ? 'template' : 'raw'}{Object.keys(s.DUMP.filters || {}).length ? ', filtered' : ', full data'}</span>}
                         </>
                       ) : (
                         <button onClick={() => onSchedule(r)} disabled={!canSchedule} className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-gray-300 text-gray-700 font-medium hover:bg-gray-50 disabled:opacity-40"><CalendarClock size={13} />Set time</button>

@@ -137,5 +137,56 @@ class Sync(unittest.TestCase):
             self.assertNotIn(1, eng.tasks)
 
 
+class Dump(unittest.TestCase):
+    """The optional file after the copy (report_snapshot/dump.py, 18-Dec-2026)."""
+    def test_clean(self):
+        from app.report_snapshot import dump as DP
+        self.assertIsNone(DP.clean(None))
+        self.assertIsNone(DP.clean({"on": False, "base": "x"}))
+        self.assertEqual(DP.clean({"base": " D:\\dumps ", "filters": {"ST_CD": ["HA10", "", "HA10"], "MAJ_CAT": []}}),
+                         {"base": "D:\\dumps", "format": "raw", "filters": {"ST_CD": ["HA10"]}})
+        self.assertEqual(DP.clean({"base": "x", "format": "template"})["format"], "template")
+        for bad in ({"base": ""}, {"base": "x", "format": "pdf"}, {"base": "x", "filters": {"A;DROP": ["1"]}},
+                    {"base": "x", "filters": {"A": "1"}}):
+            with self.assertRaises(SnapError):
+                DP.clean(bad)
+
+    def test_where_quotes_values_and_skips_gone_columns(self):
+        from app.report_snapshot import dump as DP
+        w, gone = DP.where_sql({"ST_CD": ["HA10", "O'B\\X"], "OLD": ["1"]}, ["ST_CD", "QTY"])
+        self.assertEqual(w, """TO_VARCHAR("ST_CD") IN ('HA10', 'O''B\\\\X')""")
+        self.assertEqual(gone, ["OLD"])
+        self.assertEqual(DP.where_sql({}, ["A"]), ("TRUE", []))
+
+    def test_rules_keep_the_dump(self):
+        from app.api import dump_sched_rules as R
+        v = lambda c: R.validate({"name": "x", "viewKind": "report_snapshot", "cronExpr": "30 7 * * *", "config": c}, None)  # noqa: E731
+        ok = v({"reportId": 3, "dump": {"base": "D:\\d", "format": "template", "filters": {"ST_CD": ["HA10"]}}})
+        self.assertEqual(ok["data"]["config"]["dump"], {"base": "D:\\d", "format": "template", "filters": {"ST_CD": ["HA10"]}})
+        self.assertNotIn("dump", v({"reportId": 3, "dump": None})["data"]["config"])
+        self.assertFalse(v({"reportId": 3, "dump": {"base": ""}})["ok"])
+
+    def test_save_passes_dump_and_sharing(self):
+        from app.api import dump_scheduler as DS
+        from app.api import dumps as DM
+        old = {"ID": 9, "CONFIG_JSON": '{"reportId": 5, "waitMinutes": 0, "dump": {"base": "x", "format": "raw", "filters": {}}}'}
+        with mock.patch.object(SCH.S, "get_report", return_value={"REPORT_NAME": "A", "IS_ACTIVE": True}), \
+                mock.patch.object(SCH.S, "audit"), mock.patch.object(SCH, "_rows", return_value={5: old}), \
+                mock.patch.object(DM, "out_dir_allowed", return_value=True), \
+                mock.patch.object(DS, "_update", return_value={}) as upd:
+            SCH.save({}, 5, {"cronExpr": "30 7 * * *", "enabled": True, "waitMinutes": 0, "visibility": "roles",
+                             "allowedRoles": ["MIS"], "dump": {"base": "D:\\d"}}, "me", None)
+            b = upd.call_args[0][2]
+            self.assertEqual(b["config"]["dump"], {"base": "D:\\d", "format": "raw", "filters": {}})
+            self.assertEqual((b["visibility"], b["allowedRoles"]), ("roles", ["MIS"]))
+            self.assertNotIn("owner", b)
+            SCH.save({}, 5, {"cronExpr": "30 7 * * *", "enabled": True, "waitMinutes": 0, "dump": None}, "me", None)
+            self.assertNotIn("dump", upd.call_args[0][2]["config"])
+        with mock.patch.object(SCH.S, "get_report", return_value={"REPORT_NAME": "A", "IS_ACTIVE": True}), \
+                mock.patch.object(DM, "out_dir_allowed", return_value=False), mock.patch.object(DM, "_dump_roots", return_value=["D:\\"]):
+            with self.assertRaises(SnapError):
+                SCH.save({}, 5, {"cronExpr": "30 7 * * *", "enabled": True, "waitMinutes": 0, "dump": {"base": "C:\\x"}}, "me", None)
+
+
 if __name__ == "__main__":
     unittest.main()

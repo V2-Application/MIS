@@ -91,6 +91,19 @@ Every step writes a row to the run log, with its Snowflake query id. One failure
 Only one batch runs at a time across all servers: a lock row with a heartbeat, taken over after 20 minutes of
 silence.
 
+## Dump to a folder, owner and sharing (18-Dec-2026)
+
+A report's schedule dialog has a **Dump** section. Unticked = the run only copies the report into its table (as before).
+Ticked = after a good copy the run also writes a file **from the table** (never the view), like the Dump Scheduler:
+
+- **Optional Filters** - pick any column of the table and its values. They narrow the FILE only; the table keeps
+  every row. No filters = the full data.
+- **Output** - Raw (CSV, `_PART1`, `_PART2` ... past an Excel sheet) or Template (the MIS / Inventory report's
+  uploaded format template, the same one the Dump Scheduler uses; a report with no template gets CSV and the run
+  note says so). Folder must be under DUMP_ALLOWED_ROOTS; files go to `<folder>/YYYY_MM_DD/<REPORT>_<date>.csv|xlsx`.
+- Stored in the Dump Scheduler row's CONFIG_JSON as `dump: {base, format, filters}` (report_snapshot/dump.py).
+- **Owner** and **Who can see this** are the Dump Scheduler's own (components/schedule/OwnerShare.jsx, shared by both pages).
+
 ## Objects (all in existing schemas)
 
 * **Tables, in `V2RETAIL.APP_OPS`**:

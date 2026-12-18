@@ -6,6 +6,7 @@ import toast from 'react-hot-toast';
 import { previewDumpSchedule } from '../../services/api';
 import { apiError } from '../../lib/apiError';
 import { buildTrigger, parseCronToForm, describeCron, toLocalInput, fmt, DOW, DEFAULT_TZ } from '../../lib/dumpSchedule';
+import OwnerShare, { sharingFromRow, sharingBody, sharingProblem, useSharingOptions } from './OwnerShare';
 
 export const lbl = 'block text-[11px] font-medium text-gray-600 mb-1';
 export const inp = 'w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:border-blue-500';
@@ -14,7 +15,7 @@ const small = 'border border-gray-300 rounded px-2 py-1 text-sm';
 const FREQS = ['once', 'hourly', 'daily', 'weekly', 'monthly', 'advanced'];
 const WAITS = [0, 30, 60, 120, 180, 240];
 
-function Section({ n, title, hint }) {
+export function Section({ n, title, hint }) {
   return (
     <div className="flex items-center gap-2 border-b border-gray-200 pb-1.5 pt-2 first:pt-0">
       <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[10px] font-bold text-white">{n}</span>
@@ -29,12 +30,21 @@ const initial = (s, wait) => ({
   ...(s ? (s.RUN_ONCE ? { freq: 'once', onceAt: toLocalInput(s.START_AT) } : parseCronToForm(s.CRON_EXPR)) : {}),
   startDate: s && !s.RUN_ONCE ? toLocalInput(s.START_AT) : '', endDate: s && !s.RUN_ONCE ? toLocalInput(s.END_AT) : '',
   timeoutMin: s?.TIMEOUT_MIN || '', enabled: s ? s.ENABLED : true, waitMinutes: s ? s.WAIT_MINUTES : wait,
+  ...sharingFromRow(s),
 });
 
 /* onSave({cronExpr, startAt, endAt, runOnce, timeoutMin, enabled, waitMinutes}) and onRemove() return a promise; a
-   rejection is shown here and the dialog stays open. onSave may return false when the Details are not complete. */
-export default function ScheduleDialog({ name, schedule, canEdit, denyTitle, details, detailsHint, defaultWait = 120, onTimeout, onSave, onRemove, onClose }) {
+   rejection is shown here and the dialog stays open. onSave may return false when the Details are not complete.
+   extra: more numbered sections between Settings and Schedule (extraCount of them, numbered from 3).
+   sharing: show Owner + Who can see this, as the Dump Scheduler does, and send them with the save. */
+export default function ScheduleDialog({ name, schedule, canEdit, denyTitle, details, detailsHint, defaultWait = 120, onTimeout, onSave, onRemove, onClose,
+                                         extra = null, extraCount = 0, sharing = false }) {
   const [form, setForm] = useState(() => initial(schedule, defaultWait));
+  const share = useSharingOptions(sharing);
+  // A new schedule is the caller's own until an administrator picks someone else.
+  useEffect(() => {
+    if (sharing && share.ready && !schedule) setForm(f => (f.owner ? f : { ...f, owner: share.myName }));
+  }, [sharing, share.ready, share.myName, schedule]);
   const [next, setNext] = useState([]);
   const [busy, setBusy] = useState('');
   const [sure, setSure] = useState(false);
@@ -56,9 +66,12 @@ export default function ScheduleDialog({ name, schedule, canEdit, denyTitle, det
   async function save() {
     if (!trig.cronExpr) { toast.error(isOnce ? 'Pick a date & time' : 'Set a schedule'); return; }
     if (form.freq === 'weekly' && !form.days.length) { toast.error('Pick at least one day'); return; }
+    const shareBad = sharing ? sharingProblem(form, share.can.anyOwner) : '';
+    if (shareBad) { toast.error(shareBad); return; }
     setBusy('save');
     try {
-      if (await onSave({ ...trig, enabled: form.enabled, waitMinutes: form.waitMinutes }) === false) { setBusy(''); return; }
+      const body = { ...trig, enabled: form.enabled, waitMinutes: form.waitMinutes, ...(sharing ? sharingBody(form, share.can.anyOwner) : {}) };
+      if (await onSave(body) === false) { setBusy(''); return; }
       toast.success(`${name}: ${form.enabled ? describeCron(trig.cronExpr, trig.runOnce) : 'saved, paused'}`);
       onClose();
     } catch (e) { toast.error(apiError(e, 'Save')); setBusy(''); }
@@ -95,7 +108,9 @@ export default function ScheduleDialog({ name, schedule, canEdit, denyTitle, det
               {waits.map(w => <option key={w} value={w}>{w ? `Wait up to ${w % 60 ? `${w} min` : `${w / 60} h`}, then ${onTimeout}` : 'Do not check, run at the set time'}</option>)}
             </select></label>
 
-          <Section n={3} title="Schedule" hint="when it runs (India time)" />
+          {extra}
+
+          <Section n={3 + extraCount} title="Schedule" hint="when it runs (India time)" />
           <div><span className={lbl}>Frequency</span>
             <div className="flex flex-wrap gap-1.5">
               {FREQS.map(fr => (
@@ -158,6 +173,12 @@ export default function ScheduleDialog({ name, schedule, canEdit, denyTitle, det
 
           <label className="flex items-center gap-2 text-xs text-gray-600">
             <input type="checkbox" checked={form.enabled} onChange={e => set({ enabled: e.target.checked })} /> Enabled (start running on the schedule)</label>
+
+          {sharing && (
+            <OwnerShare form={form} setForm={setForm} canManage={canEdit && form.myAccess !== 'view'} canAnyOwner={share.can.anyOwner}
+              userOptions={share.users} myName={share.myName} roleOptions={share.roles.length ? share.roles : share.myRoles}
+              myRoles={share.myRoles} shareAvailable={share.can.share !== false} />
+          )}
         </fieldset>
 
         <div className="px-4 py-3 border-t border-gray-100 flex justify-end gap-2 sticky bottom-0 bg-white">
