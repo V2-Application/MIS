@@ -74,7 +74,7 @@ const isMetric = (c) => (c.startsWith('S_') || c.startsWith('K_') || c.startsWit
                          || c.startsWith('O_') || c.startsWith('L_') || c.startsWith('D_')
                          || c.startsWith('W_') || c.startsWith('V_') || c.startsWith('A_') || c.startsWith('U_') || c.startsWith('N_') || c.startsWith('Y_') || c.startsWith('T_') || c.startsWith('C_') || c.startsWith('B_') || c.startsWith('I_')
                          || c.startsWith('X_') || c.startsWith('H_') || c.startsWith('J_') || c.startsWith('Z_')
-                         || c.startsWith('Q_') || c.startsWith('TR_'))
+                         || c.startsWith('Q_') || c.startsWith('TR_') || c.startsWith('TS_'))
                          && c.includes('__') && !isPvDate(c);
 /* A count of DAYS, never of pieces or rupees - so the K/L divisor must leave it alone. Sale has
    three (SAL_DAYS, GM_DAYS, DATA_DAYS) and GRC has one, and all four are spelled the same way. */
@@ -164,10 +164,13 @@ const isDtwPlain = (c) => c.startsWith('W_') && c.includes('__') && !/_(Q|V)$/.t
    sale window, or X_CM__<measure> for the To date's calendar month (full / remaining). Values are
    rupees and meet the K/L divisor like sale; PSF is rupees per sq ft and is never divided. */
 const RXL_PERIOD = 'CM';
-/* A DC-MJ TREND column: TR_<window>__<kpi> (TR_NOW__ for the three without a window) - only the dc-mj
-   report has them: REPORTING.T_DC_MJ_TR (the Day Wise Trend VW_DT_DC_MJ_TR, snapshotted daily) joined
-   on DIV x SUB_DIV x MAJ_CAT x SEG. Like W_: _Q / _V averages meet the K/L divisor; the rest are plain. */
-const isDcTrCol = (c) => c.startsWith('TR_') && c.includes('__');
+/* A REPORT TREND column: TR_<window>__<kpi> (TR_NOW__ for the three without a window) - only dc-mj
+   (REPORTING.T_DC_MJ_TR on DIV x SUB_DIV x MAJ_CAT x SEG), st-mj (REPORTING.T_ST_MJ_TR on
+   ST_CD x MAJ_CAT x SEG) and st-mj-gen-clr (REPORTING.T_ST_MJ_GEN_CLR_TR on ST_CD x GEN_ART_NUMBER x
+   NEW_COLOR_CODE x MAJ_CAT x SEG) have them, Day Wise Trend reports snapshotted daily. TS_ is a
+   report's SECOND trend table - st-mj-gen-clr also reads ST-MJ's (T_ST_MJ_TR on ST_CD x MAJ_CAT x SEG).
+   Like W_: _Q / _V averages meet the K/L divisor; the rest are plain. */
+const isDcTrCol = (c) => (c.startsWith('TR_') || c.startsWith('TS_')) && c.includes('__');
 const isDcTrPlain = (c) => isDcTrCol(c) && !/_(Q|V)$/.test(c);
 const isRxlCol = (c) => c.startsWith('X_') && c.includes('__');
 const isRxlPlain = (c) => isRxlCol(c) && c.endsWith('__RXL_PSF');
@@ -647,7 +650,8 @@ function headLabel(c) {
   if (!isMetric(c)) return c;
   if (isDcTrCol(c)) {
     const j = c.indexOf('__'), w = c.slice(3, j), k = c.slice(j + 2).replace(/_/g, '-');
-    return w === 'NOW' ? `TR · ${k}` : `TR · ${w} · ${k}`;
+    const p = c.startsWith('TS_') ? 'ST-MJ TR' : 'TR';
+    return w === 'NOW' ? `${p} · ${k}` : `${p} · ${w} · ${k}`;
   }
   const i = c.indexOf('__');
   const tag = c.slice(2, i), meas = c.slice(i + 2);
@@ -1033,11 +1037,14 @@ function ResultGrid({ res, busy, scaled, onSort, sortCol, sortDir, conds, onCond
                       + ' A current snapshot, not as at the To date. It fills rows other measures produce; '
                       + 'blank below the category (article, colour, size …).'
                     : isDcTrCol(c)
-                      ? `${headLabel(c)}  —  DC-MJ trend: REPORTING.T_DC_MJ_TR (the Day Wise Trend `
-                      + 'report VW_DT_DC_MJ_TR, copied daily by Report Snapshots, its own filters), read '
-                      + 'for this row’s DIV × SUB_DIV × MAJ_CAT × SEG and repeated on each SSN row - an '
-                      + 'average / ratio, never re-added. Blank where the trend has no such category, '
-                      + 'or when the run is not grouped by all four.'
+                      ? `${headLabel(c)}  —  Report trend: DC-MJ reads REPORTING.T_DC_MJ_TR per `
+                      + 'DIV × SUB_DIV × MAJ_CAT × SEG, ST-MJ reads REPORTING.T_ST_MJ_TR per ST_CD × '
+                      + 'MAJ_CAT × SEG, ST-MJ-GEN-CLR reads REPORTING.T_ST_MJ_GEN_CLR_TR per ST_CD × '
+                      + 'GEN_ART_NUMBER × NEW_COLOR_CODE × MAJ_CAT × SEG; "ST-MJ TR" columns on '
+                      + 'ST-MJ-GEN-CLR read REPORTING.T_ST_MJ_TR per ST_CD × MAJ_CAT × SEG (Day Wise Trend reports copied '
+                      + 'daily by Report Snapshots, their own '
+                      + 'filters), repeated on each SSN row - an average / ratio, never re-added. Blank '
+                      + 'where the trend has no such row, or when the run is not grouped by all the keys.'
                     : isFlfCol(c)
                       ? `${headLabel(c)}  —  Store floor family: the ST-FLR-TR day trend report `
                       + '(VW_DT_ST_FLR_TR, store × floor, its own filters) for the FLOOR this row sits on - '
@@ -2088,9 +2095,10 @@ export function SfMisReportManager() {
     if ((d.gnd_measures || []).length) measGroups.GND = d.gnd_measures.map(m => `J_NOW__${m}`);
     // Store floor family after it, as the engine's _flf_cols.
     if ((d.flf_measures || []).length) measGroups['Store Floor Family'] = d.flf_measures.map(m => `Z_${m}`);
-    if ((cat.dctrSlugs || []).includes(String(editing.slug || '').trim().toLowerCase())) {
-      const tr = d.dctr_measures ?? Object.values(cat.dctrMeasures || {}).flat();
-      if (tr.length) measGroups['DC-MJ Trend'] = tr.map(m => `TR_${m}`);
+    for (const trSet of ((cat.dctrSets || {})[String(editing.slug || '').trim().toLowerCase()] || [])) {
+      const all = Object.values(trSet.measures || {}).flat();
+      const tr = d[trSet.key] ? d[trSet.key].filter(m => all.includes(m)) : all;
+      if (tr.length) measGroups[trSet.label] = tr.map(m => `${trSet.prefix}${m}`);
     }
     // Article H/V after it, as the engine's _ahv_cols.
     if ((d.ahv_measures || []).length) measGroups['Article H/V'] = d.ahv_measures.map(m => `E_NOW__${m}`);
@@ -2309,11 +2317,13 @@ export function SfMisReportManager() {
         + 'storage type each DC names it by, as one column instead of two half-empty ones')
       .join('. ');
   const pair = (a, b) => <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">{a}{b}</div>;
-  /* DC-MJ TREND - one report only (the engine's DCTR_SLUGS, sent as cat.dctrSlugs). A definition
-     without dctr_measures (DC-MJ before this section existed) means ALL of them, so the ticks start full. */
-  const dctrOn = (cat.dctrSlugs || []).includes(String(editing.slug || '').trim().toLowerCase());
-  const dctrAll = Object.values(cat.dctrMeasures || {}).flat();
-  const dctrVal = d.dctr_measures ?? dctrAll;
+  /* REPORT TREND - only the reports in the engine's TREND_SETS (sent as cat.dctrSets: slug -> its
+     tables), one section per table, each saved under its own key. A definition without that key (the
+     report before the section existed) means ALL of that table's KPIs, so the ticks start full. */
+  const dctrSets = ((cat.dctrSets || {})[String(editing.slug || '').trim().toLowerCase()] || []).map(ts => {
+    const all = Object.values(ts.measures || {}).flat();
+    return { ...ts, sec: `dctr_${ts.key}`, val: d[ts.key] ? d[ts.key].filter(m => all.includes(m)) : all };
+  });
   const dctrLabel = (o) => o.split('__')[1].replace(/_/g, '-');
   const sections = [
     { id: 'rows', label: 'Rows', icon: Rows3, count: (d.group_by || []).length,
@@ -2364,11 +2374,11 @@ export function SfMisReportManager() {
       body: <PickList title="Store Floor Family KPIs" groups={cat.flfMeasures || {}} labelOf={dtwLabel}
               value={d.flf_measures || []} onChange={v => setDef('flf_measures', v)}
               height="max-h-[30rem]" cols={WIDE} /> },
-    ...(dctrOn ? [{ id: 'dctr', label: 'DC-MJ Trend', icon: TrendingUp, count: dctrVal.length,
-      hint: cat.dctrNote || 'DC-MJ only: the DC-MJ-TR day trend KPIs (REPORTING.T_DC_MJ_TR) per DIV x SUB_DIV x MAJ_CAT x SEG.',
-      body: <PickList title="DC-MJ Trend KPIs" groups={cat.dctrMeasures || {}} labelOf={dctrLabel}
-              value={dctrVal} onChange={v => setDef('dctr_measures', v)}
-              height="max-h-[30rem]" cols={WIDE} /> }] : []),
+    ...dctrSets.map(ts => ({ id: ts.sec, label: ts.label, icon: TrendingUp, count: ts.val.length,
+      hint: ts.note,
+      body: <PickList title={`${ts.label} KPIs`} groups={ts.measures || {}} labelOf={dctrLabel}
+              value={ts.val} onChange={v => setDef(ts.key, v)}
+              height="max-h-[30rem]" cols={WIDE} /> })),
     { id: 'rxl', label: 'RXL', icon: Target, count: (d.rxl_measures || []).length,
       hint: cat.rxlNote || 'Store x day RXL sale, over the same windows as sale, plus the To date’s full and remaining month.',
       body: <PickList title="RXL KPIs" groups={cat.rxlMeasures || {}} labelOf={optLabel}
@@ -2558,9 +2568,9 @@ export function SfMisReportManager() {
     { key: 'ref_measures', sec: 'ref', title: 'Day Ref', items: d.ref_measures || [], labelOf: optLabel, remove: drop('ref_measures') },
     { key: 'dtw_measures', sec: 'dtw', title: 'Day Trend', items: d.dtw_measures || [], labelOf: (o) => `${o.split('__')[0]} · ${dtwLabel(o)}`, remove: drop('dtw_measures') },
     { key: 'flf_measures', sec: 'flf', title: 'Store Floor Family', items: d.flf_measures || [], labelOf: (o) => (MEAS_LABEL[o] || o.endsWith('__GP_PSF_ACH_PCT') ? dtwLabel(o) : `${o.split('__')[0]} · ${dtwLabel(o)}`), remove: drop('flf_measures') },
-    ...(dctrOn ? [{ key: 'dctr_measures', sec: 'dctr', title: 'DC-MJ Trend', items: dctrVal,
+    ...dctrSets.map(ts => ({ key: ts.key, sec: ts.sec, title: ts.label, items: ts.val,
       labelOf: (o) => `${o.split('__')[0]} · ${dctrLabel(o)}`,
-      remove: (o) => setDef('dctr_measures', dctrVal.filter(x => x !== o)) }] : []),
+      remove: (o) => setDef(ts.key, ts.val.filter(x => x !== o)) })),
     { key: 'rxl_measures', sec: 'rxl', title: 'RXL', items: d.rxl_measures || [], labelOf: optLabel, remove: drop('rxl_measures') },
     { key: 'ach_measures', sec: 'ach', title: 'Sale ACH', items: d.ach_measures || [], labelOf: optLabel, remove: drop('ach_measures') },
     { key: 'gnd_measures', sec: 'gnd', title: 'GND', items: d.gnd_measures || [], labelOf: optLabel, remove: drop('gnd_measures') },
