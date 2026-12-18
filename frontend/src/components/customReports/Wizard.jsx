@@ -106,18 +106,24 @@ export default function Wizard({ reportId: initialId, onClose, onSaved }) {
         if (blocking.length) { toast.error(`${blocking.length} problem(s) on this step - see the list`); return; }
       } catch (e) { toast.error(apiError(e, 'Check')); return; } finally { setBusy(''); }
     }
+    if (key === 'validate' && (!val || stale)) {
+      const v = await validate(true);
+      if (!v?.ok) return;
+    }
     setStep(s => Math.min(s + 1, STEPS.length - 1));
   }
 
-  async function validate() {
+  // quick = static checks + Snowflake compile only; the slow join checks and the preview are skipped
+  async function validate(quick = false) {
     const saved = await saveDraft(true);
-    if (!saved) return;
-    setBusy('validate'); setVal(null);
+    if (!saved) return null;
+    setBusy(quick ? 'quick' : 'validate'); setVal(null);
     try {
-      const { data } = await crValidate(saved.REPORT_ID);
+      const { data } = await crValidate(saved.REPORT_ID, quick);
       setVal(data); setStale(false); setIssues(data.issues.filter(i => i.severity !== 'INFO' && !['validate'].includes(i.step)));
-      if (data.ok) toast.success(`Validated in ${data.seconds}s`); else toast.error('Validation found errors');
-    } catch (e) { toast.error(apiError(e, 'Validate')); } finally { setBusy(''); }
+      if (data.ok) toast.success(`${quick ? 'Quick check passed' : 'Validated'} in ${data.seconds}s`); else toast.error('Validation found errors');
+      return data;
+    } catch (e) { toast.error(apiError(e, 'Validate')); return null; } finally { setBusy(''); }
   }
 
   async function publish() {
@@ -261,10 +267,14 @@ export default function Wizard({ reportId: initialId, onClose, onSaved }) {
             {key === 'validate' && (
               <div className="space-y-3">
                 <div className="flex items-center gap-2">
-                  <button onClick={validate} disabled={!!busy || !pageCan('manage')} className={primary}>
+                  <button onClick={() => validate(false)} disabled={!!busy || !pageCan('manage')} className={primary}>
                     {busy === 'validate' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}{val ? 'Validate again' : 'Run validation'}</button>
-                  <span className="text-[11px] text-gray-500">Saves the draft, then: model checks, Snowflake compile, key repeat (fan-out) and match rate per join, scan size, 100-row preview. Read only.</span>
+                  <button onClick={() => validate(true)} disabled={!!busy || !pageCan('manage')} className={btn}
+                          title="Model checks + Snowflake compile only (seconds). Key repeat, match rate, scan size and preview are skipped.">
+                    {busy === 'quick' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}Quick check (skip slow checks)</button>
+                  <span className="text-[11px] text-gray-500">Full: model checks, Snowflake compile, key repeat (fan-out) and match rate per join, scan size, 100-row preview. Quick (or Next): model checks + compile only. Read only.</span>
                 </div>
+                {busy === 'quick' && <div className="text-[11px] text-gray-500"><Loader2 className="w-3.5 h-3.5 animate-spin inline" /> quick check - compiling…</div>}
                 {busy === 'validate' && <div className="text-[11px] text-gray-500"><Loader2 className="w-3.5 h-3.5 animate-spin inline" /> checking - joins on large datasets can take a minute…</div>}
                 {val && (
                   <>
@@ -339,7 +349,7 @@ export default function Wizard({ reportId: initialId, onClose, onSaved }) {
             <span className="text-[11px] text-gray-500">{model.joins.length} join(s) · {model.columns.length} column(s) · {model.filters.length} filter(s)</span>
             {step < STEPS.length - 1 && (
               <button onClick={next} disabled={!!busy} className={`${primary} ml-auto`}>
-                {busy === 'check' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}Next<ChevronRight className="w-3.5 h-3.5" /></button>
+                {busy === 'check' || busy === 'quick' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}Next<ChevronRight className="w-3.5 h-3.5" /></button>
             )}
           </div>
         </div>

@@ -72,8 +72,10 @@ def _scan_gb(cur, sql: str):
         return None, None, None
 
 
-def validate(mdl: dict, user: str, rid=None) -> dict:
-    """{ok, validationId, modelHash, issues, sql, preview}. Saves the run (CR_VALIDATION_RUN)."""
+def validate(mdl: dict, user: str, rid=None, quick: bool = False) -> dict:
+    """{ok, validationId, modelHash, issues, sql, preview}. Saves the run (CR_VALIDATION_RUN).
+    quick=True: static checks + Snowflake compile only (seconds); fan-out, match rate, scan size and preview
+    are skipped and that is recorded as a warning, so publishing asks for a reason like any other warning."""
     t0 = time.time()
     m = M.normalise(mdl)
     ids = [m["base"]["dataset"]] + [j["dataset"] for j in m["joins"]]
@@ -100,7 +102,11 @@ def validate(mdl: dict, user: str, rid=None) -> dict:
             except Exception as e:  # noqa: BLE001
                 issues.append(M.issue("COMPILE", "ERROR", "validate", f"Snowflake could not compile the report: {RE._short(e)}",
                                       "Usually a dataset changed since it was picked - reload the columns and check the mapping."))
-            if not M.errors(issues):
+            if quick and not M.errors(issues):
+                issues.append(M.issue("QUICK_CHECK", "WARNING", "validate",
+                                      "Quick check: key repeat (fan-out), match rate, scan size and the preview were skipped.",
+                                      "Run the full validation if the joins or keys are new or unsure."))
+            elif not M.errors(issues):
                 al = {m["base"]["alias"]: m["base"]["dataset"], **{j["alias"]: j["dataset"] for j in m["joins"]}}
                 for n, j in enumerate(m["joins"], start=1):
                     d = meta[j["dataset"]]

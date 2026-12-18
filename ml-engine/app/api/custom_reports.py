@@ -97,10 +97,11 @@ def save(rid: str, request: Request, body: dict = Body(...), user: dict = Depend
 
 @router.post("/reports/{rid}/validate")
 @_api
-def validate(rid: str, user: dict = Depends(can_manage)):
-    """Validate the SAVED draft (the page saves first), so what is validated is what gets published."""
+def validate(rid: str, body: dict = Body(default={}), user: dict = Depends(can_manage)):
+    """Validate the SAVED draft (the page saves first), so what is validated is what gets published.
+    {quick: true} = static checks + compile only (the slow join checks and preview are skipped)."""
     r = S.report(_int(rid))
-    return K.validate(r.get("DRAFT_MODEL") or {}, _who(user), _int(rid))
+    return K.validate(r.get("DRAFT_MODEL") or {}, _who(user), _int(rid), quick=bool((body or {}).get("quick")))
 
 
 @router.post("/check")

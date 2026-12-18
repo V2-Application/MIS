@@ -11,7 +11,7 @@ export const crVersion       = (id, v)           => api.get(`${B}/reports/${id}/
 export const crCreate        = (body)            => api.post(`${B}/reports`, body, T);
 export const crSave          = (id, body)        => api.put(`${B}/reports/${id}`, body, T);
 export const crCheck         = (model)           => api.post(`${B}/check`, { model }, T);
-export const crValidate      = (id)              => api.post(`${B}/reports/${id}/validate`, {}, { timeout: 900000 });
+export const crValidate      = (id, quick=false) => api.post(`${B}/reports/${id}/validate`, { quick }, { timeout: 900000 });
 export const crPublish       = (id, body)        => api.post(`${B}/reports/${id}/publish`, body, { timeout: 300000 });
 export const crRestore       = (id, version)     => api.post(`${B}/reports/${id}/restore`, { version }, T);
 export const crDelete        = (id)              => api.delete(`${B}/reports/${id}`, T);
