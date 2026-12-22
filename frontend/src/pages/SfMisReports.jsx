@@ -74,8 +74,8 @@ const isMetric = (c) => (c.startsWith('S_') || c.startsWith('K_') || c.startsWit
                          || c.startsWith('O_') || c.startsWith('L_') || c.startsWith('D_')
                          || c.startsWith('W_') || c.startsWith('V_') || c.startsWith('A_') || c.startsWith('U_') || c.startsWith('N_') || c.startsWith('Y_') || c.startsWith('T_') || c.startsWith('C_') || c.startsWith('B_') || c.startsWith('I_')
                          || c.startsWith('X_') || c.startsWith('H_') || c.startsWith('J_') || c.startsWith('Z_')
-                         || c.startsWith('Q_') || c.startsWith('TR_') || c.startsWith('TS_'))
-                         && c.includes('__') && !isPvDate(c);
+                         || c.startsWith('Q_') || c.startsWith('TR_') || c.startsWith('TS_') || c.startsWith('TC_'))
+                         && c.includes('__') && !isPvDate(c) && !isDcTrHv(c);
 /* A count of DAYS, never of pieces or rupees - so the K/L divisor must leave it alone. Sale has
    three (SAL_DAYS, GM_DAYS, DATA_DAYS) and GRC has one, and all four are spelled the same way. */
 const isDayCount = (c) => (c.startsWith('S_') || c.startsWith('G_'))
@@ -167,11 +167,19 @@ const RXL_PERIOD = 'CM';
 /* A REPORT TREND column: TR_<window>__<kpi> (TR_NOW__ for the three without a window) - only dc-mj
    (REPORTING.T_DC_MJ_TR on DIV x SUB_DIV x MAJ_CAT x SEG), st-mj (REPORTING.T_ST_MJ_TR on
    ST_CD x MAJ_CAT x SEG) and st-mj-gen-clr (REPORTING.T_ST_MJ_GEN_CLR_TR on ST_CD x GEN_ART_NUMBER x
-   NEW_COLOR_CODE x MAJ_CAT x SEG) have them, Day Wise Trend reports snapshotted daily. TS_ is a
+   NEW_COLOR_CODE x MAJ_CAT x SEG) and dc-mj-gen-clr (T_DC_MJ_GEN_CLR_TR, same keys less ST_CD; its TC_
+   columns are DC-MJ's T_DC_MJ_TR) have them, Day Wise Trend reports snapshotted daily. TS_ is a
    report's SECOND trend table - st-mj-gen-clr also reads ST-MJ's (T_ST_MJ_TR on ST_CD x MAJ_CAT x SEG).
    Like W_: _Q / _V averages meet the K/L divisor; the rest are plain. */
-const isDcTrCol = (c) => (c.startsWith('TR_') || c.startsWith('TS_')) && c.includes('__');
+/* dc-mj-gen-clr and st-mj-gen-clr only: H/V STATUS, a TEXT label (D / VV / V / N / H / HH / G / NA) - so, like E_, not in
+   isMetric. A function declaration: isMetric sits above this line. */
+function isDcTrHv(c) { return c === 'TR_NOW__HV_STATUS'; }
+const isDcTrCol = (c) => /^T[RSC]_/.test(c) && c.includes('__');
 const isDcTrPlain = (c) => isDcTrCol(c) && !/_(Q|V)$/.test(c);
+/* st-mj-gen-clr / dc-mj-gen-clr only: AVG SALE / GP PSF as a % of the same KPI of the row's category in the
+   ST-MJ / DC-MJ trend (x 100). */
+const isDcTrPct = (c) => isDcTrCol(c) && c.endsWith('_PSF_PCT');
+const dcTrKpi = (k) => k === 'HV_STATUS' ? 'H/V STATUS' : k.replace(/_PCT$/, '%').replace(/_/g, '-');
 const isRxlCol = (c) => c.startsWith('X_') && c.includes('__');
 const isRxlPlain = (c) => isRxlCol(c) && c.endsWith('__RXL_PSF');
 /* A SALE ACH column: H_MTD__MTD_SALE_ACH_QTY_PCT / _VAL - (MTD sale / MTD days x days in month) /
@@ -185,8 +193,8 @@ const isGndCol = (c) => c.startsWith('J_') && c.includes('__');
 /* An ALLOCATION column: Q_ALC__<measure> - the LATEST ARS run (BRONZE.ARS_ST_GEN_CLR, newest
    session) at store x gen article x NEW_COLOR_CODE, the row's own quantities summed. Units, never K/L. */
 const isAlcCol = (c) => c.startsWith('Q_') && c.includes('__');
-/* An ALLOC DISP column: Q_ADP__<measure> - VW_ALLOC_DESP (Planning > Open Stock > Alloc Disp), the
-   latest month, per store x MAJ_CAT. Shares the Q_ family (plain numbers, never K/L). */
+/* An ALLOC DISP column: Q_ADP__<measure> - VW_ALLOC_DESP_CUR_MONTH (Planning > Open Stock > Alloc
+   Disp), the current month, per store x MAJ_CAT. Shares the Q_ family (plain numbers, never K/L). */
 const isAdpCol = (c) => c.startsWith('Q_ADP__');
 const ADP_LABEL = { DISP_Q: 'DISP Q', DISP_V: 'DISP V', FIXTURE: 'FIXTURE',
                     DISP_CONSIDERATION: 'DISP CONSIDERATION %', ACC_DENSITY: 'ACC DENSITY' };
@@ -647,10 +655,11 @@ function TagPlantPicker({ scope, label, value, onChange, plants = [] }) {
 function headLabel(c) {
   if (isPvCol(c)) return c.slice(6);
   if (isAhvCol(c)) return ahvLabel(c);
+  if (isDcTrHv(c)) return 'H/V STATUS';
   if (!isMetric(c)) return c;
   if (isDcTrCol(c)) {
-    const j = c.indexOf('__'), w = c.slice(3, j), k = c.slice(j + 2).replace(/_/g, '-');
-    const p = c.startsWith('TS_') ? 'ST-MJ TR' : 'TR';
+    const j = c.indexOf('__'), w = c.slice(3, j), k = dcTrKpi(c.slice(j + 2));
+    const p = c.startsWith('TS_') ? 'ST-MJ TR' : c.startsWith('TC_') ? 'DC-MJ TR' : 'TR';
     return w === 'NOW' ? `${p} · ${k}` : `${p} · ${w} · ${k}`;
   }
   const i = c.indexOf('__');
@@ -706,7 +715,7 @@ function fmtCell(c, v, scaled) {
   // which would render 3.74% as '0.00 L'.
   if (isRefPct(c)) return `${(n * 100).toFixed(2)}%`;
   if (isDvsPct(c)) return `${n.toFixed(1)}%`;
-  if (isAchCol(c) || isFlfPct(c)) return `${n.toLocaleString('en-IN', { maximumFractionDigits: 1 })}%`;
+  if (isAchCol(c) || isFlfPct(c) || isDcTrPct(c)) return `${n.toLocaleString('en-IN', { maximumFractionDigits: 1 })}%`;
   if (isGndCol(c) || isAlcCol(c)) return n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
   if (!scaled || isDayCount(c) || isCountCol(c)
       || (isMonthCol(c) && MONTH_PLAIN.has(monthMeasOf(c)))
@@ -1018,8 +1027,8 @@ function ResultGrid({ res, busy, scaled, onSort, sortCol, sortDir, conds, onCond
                       + 'vs that store’s category; without: across all stores. Blank unless grouped by '
                       + 'GEN_ART_NUMBER or ARTICLE_NUMBER (plus article / store attributes only).'
                     : isAdpCol(c)
-                      ? `${headLabel(c)}  —  Alloc Disp (VW_ALLOC_DESP, Planning > Open Stock > Alloc Disp), `
-                      + 'the latest month, per store × MAJ_CAT. DISP Q / DISP V / FIXTURE are summed; DISP '
+                      ? `${headLabel(c)}  —  Alloc Disp (VW_ALLOC_DESP_CUR_MONTH, Planning > Open Stock > Alloc Disp), `
+                      + 'the current month (blank until it is uploaded), per store × MAJ_CAT. DISP Q / DISP V / FIXTURE are summed; DISP '
                       + 'CONSIDERATION and ACC DENSITY are averaged above store × category. The same on every '
                       + 'DATE row; blank when grouped below the category (article, colour, size …).'
                     : isAlcCol(c)
@@ -1036,12 +1045,25 @@ function ResultGrid({ res, busy, scaled, onSort, sortCol, sortDir, conds, onCond
                           + 'store × category’s latest entry in RETAIL_HUB.GONDOLA_ACTUALS, summed.')
                       + ' A current snapshot, not as at the To date. It fills rows other measures produce; '
                       + 'blank below the category (article, colour, size …).'
+                    : isDcTrHv(c)
+                      ? 'H/V STATUS  —  from this row’s AVG GP PSF % (GEN-CLR trend ÷ its category’s trend: DC-MJ, or ST-MJ per store) for TD, L7D and '
+                      + 'L30D. All three in one band: ≤25% D, ≤50% VV, ≤90% V, ≤125% N, ≤170% H, ≤200% HH, '
+                      + '>200% G; otherwise, or when any of the three is blank, NA. Not reliable where the '
+                      + 'category’s GP PSF is negative.'
+                    : isDcTrPct(c)
+                      ? `${headLabel(c)}  —  this row’s ${dcTrKpi(c.slice(c.indexOf('__') + 2)).slice(0, -1)} in the `
+                      + 'report’s own GEN-CLR trend ÷ the same KPI of its category, × 100: ST-MJ-GEN-CLR divides by the '
+                      + 'ST-MJ trend (ST_CD × MAJ_CAT × SEG), DC-MJ-GEN-CLR by the DC-MJ trend (DIV × SUB_DIV × '
+                      + 'MAJ_CAT × SEG). Blank where either trend has no such row or the category figure is 0; '
+                      + 'where the category figure is negative the % is not meaningful.'
                     : isDcTrCol(c)
                       ? `${headLabel(c)}  —  Report trend: DC-MJ reads REPORTING.T_DC_MJ_TR per `
                       + 'DIV × SUB_DIV × MAJ_CAT × SEG, ST-MJ reads REPORTING.T_ST_MJ_TR per ST_CD × '
                       + 'MAJ_CAT × SEG, ST-MJ-GEN-CLR reads REPORTING.T_ST_MJ_GEN_CLR_TR per ST_CD × '
                       + 'GEN_ART_NUMBER × NEW_COLOR_CODE × MAJ_CAT × SEG; "ST-MJ TR" columns on '
-                      + 'ST-MJ-GEN-CLR read REPORTING.T_ST_MJ_TR per ST_CD × MAJ_CAT × SEG (Day Wise Trend reports copied '
+                      + 'ST-MJ-GEN-CLR read REPORTING.T_ST_MJ_TR per ST_CD × MAJ_CAT × SEG; DC-MJ-GEN-CLR reads '
+                      + 'REPORTING.T_DC_MJ_GEN_CLR_TR per GEN_ART_NUMBER × NEW_COLOR_CODE × MAJ_CAT × SEG, and its '
+                      + '"DC-MJ TR" columns REPORTING.T_DC_MJ_TR per DIV × SUB_DIV × MAJ_CAT × SEG (Day Wise Trend reports copied '
                       + 'daily by Report Snapshots, their own '
                       + 'filters), repeated on each SSN row - an average / ratio, never re-added. Blank '
                       + 'where the trend has no such row, or when the run is not grouped by all the keys.'
@@ -1584,6 +1606,10 @@ export function SfMisReportManager() {
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(null);
   const [previewBusy, setPreviewBusy] = useState(false);
+  // What the preview on screen was run with, so its download is that same report even if the
+  // editor has been changed since.
+  const [pvReq, setPvReq] = useState(null);
+  const [pvDl, setPvDl] = useState(null);     // 'xlsx' | 'csv' while that file is being built
   const [scaled, setScaled] = useState(false);
   /* WHICH COLUMNS HAVE A FILTER PANEL — dimensions AND the report's own measure columns. Only the
      panels: what is TICKED or TYPED in them lives in cond2, the one home a filter has in a
@@ -1668,17 +1694,42 @@ export function SfMisReportManager() {
       const filters = { ...saved.filters };
       for (const [k, v] of Object.entries(hf))
         filters[k] = filters[k] ? v.filter(x => filters[k].includes(x)) : v;
-      const { data } = await runSfMisReport({
+      const body = {
         definition: { ...editing.definition, ...saved, filters },
         // Lets the engine add a report's own extras (DC-MJ Trend) to the preview, as on a saved run.
         slug: editing.slug || undefined,
         col_filters: hc.length ? hc : undefined,
         sort_col: srt.col || undefined, sort_dir: srt.dir || undefined,
-        from_date: editing.from, to_date: editing.to,
-        limit: PAGE_SIZE });
-      setPreview(data);
+        from_date: editing.from, to_date: editing.to };
+      const { data } = await runSfMisReport({ ...body, limit: PAGE_SIZE });
+      setPreview(data); setPvReq(body);
     } catch (e) { toast.error(e.response?.data?.detail || e.message); }
     finally { setPreviewBusy(false); }
+  };
+
+  /* The whole previewed report (every row, not just the page on screen) as Excel or CSV. */
+  const downloadPreview = async (fmt) => {
+    if (!pvReq) return;
+    setPvDl(fmt);
+    const t = toast.loading(fmt === 'xlsx' ? 'Building Excel…' : 'Building CSV…');
+    try {
+      const { data } = await exportSfMisReport(pvReq, undefined, fmt);
+      const lay = preview?.layout && preview.layout !== 'horizontal' ? `_${preview.layout}` : '';
+      const url = URL.createObjectURL(data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${pvReq.slug || 'report'}_preview${lay}_${pvReq.from_date}_to_${pvReq.to_date}.${fmt}`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 20000);
+      toast.success('Downloaded', { id: t });
+    } catch (e) {
+      // The error body arrives as a blob too, so it has to be read before it says anything.
+      let msg = e.message;
+      if (e.response?.data instanceof Blob) {
+        try { const j = JSON.parse(await e.response.data.text()); msg = j.detail || j.error || msg; } catch { /* keep */ }
+      }
+      toast.error(msg, { id: t, duration: 12000 });
+    } finally { setPvDl(null); }
   };
 
   const pvSetCond = (col, cond) => {
@@ -2324,7 +2375,7 @@ export function SfMisReportManager() {
     const all = Object.values(ts.measures || {}).flat();
     return { ...ts, sec: `dctr_${ts.key}`, val: d[ts.key] ? d[ts.key].filter(m => all.includes(m)) : all };
   });
-  const dctrLabel = (o) => o.split('__')[1].replace(/_/g, '-');
+  const dctrLabel = (o) => dcTrKpi(o.split('__')[1]);
   const sections = [
     { id: 'rows', label: 'Rows', icon: Rows3, count: (d.group_by || []).length,
       hint: 'What one row of the report is. Pick dimensions in the order the columns should appear.',
@@ -2405,8 +2456,8 @@ export function SfMisReportManager() {
               value={d.alc_measures || []} onChange={v => setDef('alc_measures', v)}
               height="max-h-[30rem]" cols={WIDE} /> },
     { id: 'adp', label: 'Alloc Disp', icon: Truck, count: (d.adp_measures || []).length,
-      hint: cat.adpNote || 'Alloc Disp (VW_ALLOC_DESP), the latest month per store x MAJ_CAT. Fills rows other measures produce.',
-      body: <PickList title="Alloc Disp KPIs (latest month)" groups={cat.adpMeasures || {}} labelOf={adpLabel}
+      hint: cat.adpNote || 'Alloc Disp (VW_ALLOC_DESP_CUR_MONTH), the current month per store x MAJ_CAT. Fills rows other measures produce.',
+      body: <PickList title="Alloc Disp KPIs (current month)" groups={cat.adpMeasures || {}} labelOf={adpLabel}
               value={d.adp_measures || []} onChange={v => setDef('adp_measures', v)}
               height="max-h-[30rem]" cols={WIDE} /> },
     { id: 'pv', label: 'PO / GRC', icon: Truck, count: (d.pv_measures || []).length,
@@ -2948,9 +2999,21 @@ export function SfMisReportManager() {
             )}
           </span>
           {preview && (
-            <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
-              <input type="checkbox" checked={scaled} onChange={e => setScaled(e.target.checked)} /> K / L
-            </label>
+            <div className="flex items-center gap-2">
+              {[['xlsx', 'Excel'], ['csv', 'CSV']].map(([fmt, label]) => (
+                <button key={fmt} type="button" onClick={() => downloadPreview(fmt)}
+                  disabled={!!pvDl || previewBusy || !preview.total || !pageCan('export')}
+                  title={!pageCan('export') ? pageDenyTitle('export')
+                    : `Download all ${preview.total.toLocaleString('en-IN')} previewed rows as ${label}, with the column menu's filters and sort`
+                      + (fmt === 'csv' ? ' - for reports too big for one Excel file' : '')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 dark:border-gray-600 px-2.5 py-1 text-[11px] font-semibold hover:bg-white dark:hover:bg-gray-700 disabled:opacity-50">
+                  {pvDl === fmt ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />} {label}
+                </button>
+              ))}
+              <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                <input type="checkbox" checked={scaled} onChange={e => setScaled(e.target.checked)} /> K / L
+              </label>
+            </div>
           )}
         </div>
         <ResultGrid res={preview} busy={previewBusy} scaled={scaled}

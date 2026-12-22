@@ -52,7 +52,7 @@ from typing import List, Optional
 
 from .. import sf_cancel
 from ..sf_gandola_conn import get_sf_read_connection
-from .sf_gandola import _stream_csv
+from .sf_gandola import _na_fixer, _stream_csv
 from . import sf_var_combined as base
 from . import mis_snapshot as _snap
 
@@ -2140,11 +2140,12 @@ def _alc_block(defn, dims):
 
 # ── ALLOC DISP: the display norm per store x category (asked 14-Dec-2026 for ST-MJ) ─────────────
 #
-# V2RETAIL.AKS_GOLD.VW_ALLOC_DESP (live over AKS_OPS.ALLOC_DESP, Planning > Open Stock > Alloc
-# Disp uploads): one row per ST_CD x MAJ_CAT x MONTH_YEAR. Measured 14-Dec-2026: one month
-# (DEC-2026), 233,382 rows, 516 stores x 453 categories, no duplicate keys. Always the LATEST
-# MONTH_YEAR in the view - a norm as it stands now, like the ARS run, so a by-DATE report repeats it
-# on every day.
+# V2RETAIL.AKS_GOLD.VW_ALLOC_DESP_CUR_MONTH (live over AKS_OPS.ALLOC_DESP, Planning > Open Stock >
+# Alloc Disp uploads): one row per ST_CD x MAJ_CAT, the CURRENT calendar month (IST) only - the view
+# does the month filter. Switched 22-Dec-2026 from VW_ALLOC_DESP + "latest MONTH_YEAR", which showed
+# FEB-2027 in December once future months were uploaded. Measured then: DEC-2026, 354,879 rows, 642
+# stores x 557 categories, no duplicate keys. EMPTY (blank columns) until the current month is
+# uploaded. A by-DATE report repeats the norm on every day.
 #
 # ENRICH ONLY, as Allocation: LEFT JOINed onto the rows the other measures produce. Resolves the
 # store (ST_CD, its master attributes, ST_TYP, plant) and the category with its master SEG / DIV /
@@ -2152,7 +2153,7 @@ def _alc_block(defn, dims):
 # such a column (ST-MJ's ART_TYPE list) is skipped inside the block - see _adp_block.
 # DISP Q / DISP V / FIXTURE add up; DISP CONSIDERATION (a %) and ACC DENSITY are norms, so above
 # store x category they read the simple AVERAGE of the store x category rows under the row.
-ADP_VIEW = "V2RETAIL.AKS_GOLD.VW_ALLOC_DESP"
+ADP_VIEW = "V2RETAIL.AKS_GOLD.VW_ALLOC_DESP_CUR_MONTH"
 ADP_PERIOD = "ADP"
 ADP_SUM = ["DISP_Q", "DISP_V", "FIXTURE"]
 ADP_AVG = ["DISP_CONSIDERATION", "ACC_DENSITY"]
@@ -2161,8 +2162,9 @@ ADP_MEASURE_GROUPS = {"Display (summed)": ADP_SUM,
                       "Norms (average above store x category)": ADP_AVG}
 ADP_DIMS = ({"ST_CD", "MAJ_CAT", "DT"} | set(base.STORE_ATTRS) | {base.PLANT_COL}
             | set(LIVE_HIER_DIMS))
-ADP_NOTE = ("Alloc Disp is VW_ALLOC_DESP (Planning > Open Stock > Alloc Disp), the latest month, per "
-            "store x MAJ_CAT - the same on every DATE row. DISP Q, DISP V and FIXTURE add up; DISP "
+ADP_NOTE = ("Alloc Disp is VW_ALLOC_DESP_CUR_MONTH (Planning > Open Stock > Alloc Disp), the current "
+            "month, per store x MAJ_CAT - the same on every DATE row, blank until that month is "
+            "uploaded. DISP Q, DISP V and FIXTURE add up; DISP "
             "CONSIDERATION and ACC DENSITY are averaged above store x category. It fills the rows "
             "other measures produce: pick at least one other measure. Store, category and its "
             "SEG / DIV / SUB_DIV / SSN only - grouping on an article, colour, size, vendor ... blanks "
@@ -2174,7 +2176,7 @@ def _adp_cols(defn):
 
 
 def _adp_block(defn, dims):
-    """(sql | None, null_sel): the latest Alloc Disp month grouped to the dims (never DT), or NULL
+    """(sql | None, null_sel): the current Alloc Disp month grouped to the dims (never DT), or NULL
     columns when the report groups / filters on something it cannot resolve."""
     cols = _adp_cols(defn)
     if not cols:
@@ -2209,9 +2211,7 @@ def _adp_block(defn, dims):
     src = (f"(SELECT UPPER(TRIM(a.ST_CD)) AS ST_CD, COALESCE(cm.MAJ_CAT, a.MAJ_CAT) AS MAJ_CAT, "
            f"{hier}, " + ", ".join(f'CAST(a."{m}" AS FLOAT) AS "{m}"' for m in meas)
            + f" FROM {ADP_VIEW} a LEFT JOIN {_gnd_cat_map(False)} cm "
-           f"ON cm.K = UPPER(TRIM(a.MAJ_CAT)) "
-           f"WHERE a.MONTH_YEAR = (SELECT MONTH_YEAR FROM {ADP_VIEW} "
-           f"ORDER BY TRY_TO_DATE(MONTH_YEAR, 'MON-YYYY') DESC NULLS LAST LIMIT 1))")
+           f"ON cm.K = UPPER(TRIM(a.MAJ_CAT)))")
     sel_d = ", ".join(f"{e(c)} AS {c}" for c in dims)
     grp_d = ", ".join(e(c) for c in dims)
     agg = lambda m: "AVG" if m in ADP_AVG else "SUM"
@@ -3934,12 +3934,16 @@ def _lift_plan(defn, anchor_sql):
 # fill only at store x category, so on a report with no ST_CD they are blank; this table is the same
 # family worked out at DC (category) grain.
 # Asked for 18-Dec-2026: the same for the ST-MJ report (slug st-mj, view SILVER.VW_MIS_ST_MJ) from
-# REPORTING.T_ST_MJ_TR - ONE ROW PER ST_CD x MAJ_CAT x SEG (247,667 / 247,667 on 18-Dec). It carries
-# 32 of DC-MJ's 34 KPIs (no L30D AVG-FIX-PER-PC, no MTD PER-AVG-SALE-V).
+# REPORTING.T_ST_MJ_TR - ONE ROW PER ST_CD x MAJ_CAT x SEG (247,667 / 247,667 on 18-Dec). 34 KPIs:
+# all but L30D AVG-FIX-PER-PC. MTD PER-AVG-SALE-V and TD 0001-AVG-STR were added to the table 22-Dec-2026.
 # Asked for 18-Dec-2026: ST-MJ-GEN-CLR (slug st-mj-gen-clr) from REPORTING.T_ST_MJ_GEN_CLR_TR - ONE ROW
 # PER ST_CD x GEN_ART_NUMBER x NEW_COLOR_CODE x MAJ_CAT x SEG (9,688,335 / 9,688,335 on 18-Dec, a blank
 # colour counted as its own value - 165,925 rows have none). 34 KPIs: all but TD 0001-AVG-STK-PSF, plus
-# TD 0001-AVG-STR, which only this table has.
+# TD 0001-AVG-STR, and 8 ratio KPIs against ST-MJ's (DCTR_RATIOS).
+#
+# Asked for 22-Dec-2026: DC-MJ-GEN-CLR (slug dc-mj-gen-clr) from REPORTING.T_DC_MJ_GEN_CLR_TR - ONE ROW PER
+# GEN_ART_NUMBER x NEW_COLOR_CODE x MAJ_CAT x SEG (247,595 / 247,595 on 22-Dec), 40 KPIs: all of them,
+# the five in DCTR_TD_EXTRA only here, plus the 8 ratio KPIs against DC-MJ's (DCTR_RATIOS) - and DC-MJ's T_DC_MJ_TR as its second table (TC_).
 #
 # Not in the builder's catalogue: only the reports in TREND_SETS get it, each from its own table. The
 # table is joined on that report's keys and its figures repeat on each SSN row under them - they are
@@ -3948,15 +3952,18 @@ def _lift_plan(defn, anchor_sql):
 # TR_NOW__<kpi>. Picked per report in dctr_measures; a report's second table has its own prefix and key
 # (see TREND_SETS). Horizontal layout only; a turned layout is returned as it was.
 DCTR_SRC = ["AVG_FIXTURE", "AVG_DENSITY", "PER_PC_AREA",
-            "L7D 0001-AVG-STK-Q", "L30D 0001-AVG-STK-Q", "MTD 0001-AVG-STK-Q",
-            "L7D 0001-AVG-STK-V", "L30D 0001-AVG-STK-V", "MTD 0001-AVG-STK-V",
-            "L30D AVG-FIX-PER-PC", "L7D TTL-AREA", "L30D TTL-AREA", "MTD TTL-AREA",
+            "TD 0001-AVG-STK-Q", "L7D 0001-AVG-STK-Q", "L30D 0001-AVG-STK-Q", "MTD 0001-AVG-STK-Q",
+            "TD 0001-AVG-STK-V", "L7D 0001-AVG-STK-V", "L30D 0001-AVG-STK-V", "MTD 0001-AVG-STK-V",
+            "L30D AVG-FIX-PER-PC", "TD TTL-AREA", "L7D TTL-AREA", "L30D TTL-AREA", "MTD TTL-AREA",
             "TD AVG-GP-PSF", "L7D AVG-GP-PSF", "L30D AVG-GP-PSF", "MTD AVG-GP-PSF",
             "TD AVG-SALE-PSF", "L7D AVG-SALE-PSF", "L30D AVG-SALE-PSF", "MTD AVG-SALE-PSF",
-            "L7D PER-AVG-SALE-V", "L30D PER-AVG-SALE-V", "MTD PER-AVG-SALE-V",
-            "L7D PER-AVG-SALE-Q", "L30D PER-AVG-SALE-Q", "MTD PER-AVG-SALE-Q",
+            "TD PER-AVG-SALE-V", "L7D PER-AVG-SALE-V", "L30D PER-AVG-SALE-V", "MTD PER-AVG-SALE-V",
+            "TD PER-AVG-SALE-Q", "L7D PER-AVG-SALE-Q", "L30D PER-AVG-SALE-Q", "MTD PER-AVG-SALE-Q",
             "TD 0001-AVG-STK-PSF", "L7D 0001-AVG-STK-PSF", "L30D 0001-AVG-STK-PSF", "MTD 0001-AVG-STK-PSF",
             "TD 0001-AVG-STR", "L7D 0001-AVG-STR", "L30D 0001-AVG-STR", "MTD 0001-AVG-STR"]
+# Only T_DC_MJ_GEN_CLR_TR is read for these; every other set lists them as missing.
+DCTR_TD_EXTRA = ("TD 0001-AVG-STK-Q", "TD 0001-AVG-STK-V", "TD TTL-AREA", "TD PER-AVG-SALE-V",
+                 "TD PER-AVG-SALE-Q")
 # Stored as TEXT in every table (the trend view formats them); read back as numbers.
 DCTR_TEXT = {"TD 0001-AVG-STR", "L7D 0001-AVG-STR", "L30D 0001-AVG-STR", "MTD 0001-AVG-STR"}
 
@@ -3970,38 +3977,64 @@ def _dctr_id(src):
 
 
 DCTR_BY_ID = {_dctr_id(s): s for s in DCTR_SRC}
+# RATIO KPIs, asked for 22-Dec-2026 on ST-MJ-GEN-CLR and DC-MJ-GEN-CLR only: the row's own trend KPI as a
+# % of the same KPI of its category - 100 * T_ST_MJ_GEN_CLR_TR / T_ST_MJ_TR (per store), or 100 *
+# T_DC_MJ_GEN_CLR_TR / T_DC_MJ_TR - blank when the category's is 0 or missing. Not a stored column: _dctr_one joins the second table itself, so it does not depend on
+# which second-table (TS_ / TC_) KPIs are picked. Only a set given `ratio_to` has them.
+DCTR_RATIOS = {f"{w}__AVG_{k}_PSF_PCT": f"{w} AVG-{k}-PSF"
+               for w in ("TD", "L7D", "L30D", "MTD") for k in ("SALE", "GP")}
+# H/V STATUS, asked for 22-Dec-2026 on DC-MJ-GEN-CLR (sheet New-Algo), then ST-MJ-GEN-CLR: a TEXT label off the row's
+# AVG GP PSF % (the ratio KPIs above, as shown - 2 decimals) for TD, L7D and L30D. All three in ONE band ->
+# <=25 D, <=50 VV, <=90 V, <=125 N, <=170 H, <=200 HH, >200 G; otherwise, or when any % is blank, NA. The
+# same bands as the Variant page's H/V (base._hv_band), without its stock and low-GP gates.
+# The formula is applied as given when the category's GP PSF is negative.
+DCTR_HV = "NOW__HV_STATUS"
+DCTR_HV_PCTS = [f"{w}__AVG_GP_PSF_PCT" for w in ("TD", "L7D", "L30D")]
 # Every KPI any trend table has - what _clean_def keeps; each report then reads only its own.
-DCTR_MEASURES = list(DCTR_BY_ID)
+DCTR_MEASURES = list(DCTR_BY_ID) + list(DCTR_RATIOS) + [DCTR_HV]
 _DCTR_WINS = (("Now (no window)", "NOW"), ("TD", "TD"), ("L7D", "L7D"), ("L30D", "L30D"), ("MTD", "MTD"))
 
 
-def _trend_set(label, table, src_view, keys, missing=(), prefix="TR_", key="dctr_measures"):
-    ms = [m for m in DCTR_MEASURES if DCTR_BY_ID[m] not in set(missing)]
+def _trend_set(label, table, src_view, keys, missing=(), prefix="TR_", key="dctr_measures",
+               ratio_to=None, hv=False):
+    ms = ([m for m in DCTR_BY_ID if DCTR_BY_ID[m] not in set(missing)] + (list(DCTR_RATIOS) if ratio_to else [])
+          + ([DCTR_HV] if hv else []))              # hv needs ratio_to: it reads the ratio KPIs
     kx = " x ".join(keys)
     return {"label": label, "table": table, "keys": keys, "measures": ms,
             # Its columns are <prefix><id>; the KPIs picked are kept in definition[key]. A definition
             # WITHOUT the key - the report as saved before the section existed - keeps all of them.
-            "prefix": prefix, "key": key,
+            "prefix": prefix, "key": key, "ratio_to": ratio_to,
             "groups": {g: [m for m in ms if m.split("__")[0] == w] for g, w in _DCTR_WINS},
             "note": (f"From {table.split('.', 1)[1]} - the day trend report {src_view}, copied daily by "
                      f"Report Snapshots, its own filters - read for each row's {kx} and repeated on "
-                     f"every row under it. Blank when the report is not grouped by all of {kx}.")}
+                     f"every row under it. Blank when the report is not grouped by all of {kx}."
+                     + (f" The % KPIs are this trend's KPI / the same KPI in {ratio_to['label']} for the "
+                        f"row's {' x '.join(ratio_to['keys'])} x 100, blank when that is 0." if ratio_to else "")
+                     + (" H/V STATUS labels the row by its AVG GP PSF % for TD, L7D and L30D: all three "
+                        "<=25 D, <=50 VV, <=90 V, <=125 N, <=170 H, <=200 HH, >200 G, else NA." if hv else ""))}
 
 
 _TS_ST_MJ = dict(label="ST-MJ Trend", table="V2RETAIL.REPORTING.T_ST_MJ_TR", src_view="VW_DT_ST_MJ_TR",
                  keys=["ST_CD", "MAJ_CAT", "SEG"],
-                 missing=("L30D AVG-FIX-PER-PC", "MTD PER-AVG-SALE-V", "TD 0001-AVG-STR"))
+                 missing=("L30D AVG-FIX-PER-PC", *DCTR_TD_EXTRA))
+_TS_DC_MJ = dict(label="DC-MJ Trend", table="V2RETAIL.REPORTING.T_DC_MJ_TR", src_view="VW_DT_DC_MJ_TR",
+                 keys=["DIV", "SUB_DIV", "MAJ_CAT", "SEG"],
+                 missing=DCTR_TD_EXTRA)   # TD 0001-AVG-STR added to the snapshot 22-Dec-2026
 # Report slug -> its trend tables, in column order. A report's FIRST table uses TR_ / dctr_measures;
 # a second one needs its own prefix and key (ST-MJ-GEN-CLR also reads ST-MJ's: TS_ / stmj_tr_measures,
-# asked for 18-Dec-2026 - store x category figures repeated on every gen article x colour under them).
+# asked for 18-Dec-2026 - store x category figures repeated on every gen article x colour under them;
+# DC-MJ-GEN-CLR likewise reads DC-MJ's: TC_ / dcmj_tr_measures, asked for 22-Dec-2026).
 TREND_SETS = {
-    "dc-mj": [_trend_set("DC-MJ Trend", "V2RETAIL.REPORTING.T_DC_MJ_TR", "VW_DT_DC_MJ_TR",
-                         ["DIV", "SUB_DIV", "MAJ_CAT", "SEG"], missing=("TD 0001-AVG-STR",))],
+    "dc-mj": [_trend_set(**_TS_DC_MJ)],
+    "dc-mj-gen-clr": [_trend_set("DC-MJ-GEN-CLR Trend", "V2RETAIL.REPORTING.T_DC_MJ_GEN_CLR_TR",
+                                 "VW_DT_DC_MJ_GEN_CLR_TR",
+                                 ["GEN_ART_NUMBER", "NEW_COLOR_CODE", "MAJ_CAT", "SEG"], ratio_to=_TS_DC_MJ, hv=True),
+                      _trend_set(**_TS_DC_MJ, prefix="TC_", key="dcmj_tr_measures")],
     "st-mj": [_trend_set(**_TS_ST_MJ)],
     "st-mj-gen-clr": [_trend_set("ST-MJ-GEN-CLR Trend", "V2RETAIL.REPORTING.T_ST_MJ_GEN_CLR_TR",
                                  "VW_DT_ST_MJ_GEN_CLR_TR",
                                  ["ST_CD", "GEN_ART_NUMBER", "NEW_COLOR_CODE", "MAJ_CAT", "SEG"],
-                                 missing=("TD 0001-AVG-STK-PSF",)),
+                                 missing=("TD 0001-AVG-STK-PSF", *DCTR_TD_EXTRA), ratio_to=_TS_ST_MJ, hv=True),
                       _trend_set(**_TS_ST_MJ, prefix="TS_", key="stmj_tr_measures")],
 }
 DCTR_SLUGS = set(TREND_SETS)
@@ -4014,25 +4047,53 @@ def _dctr_picked(defn, ts):
     return ts["measures"] if v is None else [m for m in ts["measures"] if m in set(v)]
 
 
+def _dctr_latest(table, keys):
+    """The latest row per key, so a second snapshot day or a repeated key can never fan out the report's rows."""
+    part = ", ".join(f't0."{k}"' for k in keys)
+    return (f"SELECT * FROM {table} t0 QUALIFY ROW_NUMBER() OVER (PARTITION BY {part} "
+            f"ORDER BY t0.SNAPSHOT_DATE DESC, t0.LOAD_TS DESC) = 1")
+
+
+def _dctr_on(a, keys):
+    return " AND ".join(f"COALESCE(TRIM(f.\"{k}\"), '') = COALESCE(TRIM({a}.\"{k}\"), '')" for k in keys)
+
+
 def _dctr_one(defn, ts, res):
     sql, keys, cols = res
     picked = _dctr_picked(defn, ts)
     if not picked:
         return res
-    srcs = [DCTR_BY_ID[m] for m in picked]
-    names = [ts["prefix"] + _dctr_id(s) for s in srcs]
+    names = [ts["prefix"] + m for m in picked]
     tkeys = ts["keys"]
     if not all(k in cols for k in tkeys):
-        sel = ", ".join(f'CAST(NULL AS NUMBER(38,6)) AS "{n}"' for n in names)
+        sel = ", ".join(f'CAST(NULL AS {"VARCHAR" if m == DCTR_HV else "NUMBER(38,6)"}) AS "{n}"'
+                        for m, n in zip(picked, names))
         return f"SELECT f.*, {sel} FROM ({sql}) f", keys, cols + names
-    sel = ", ".join((f'TRY_TO_DECIMAL(TO_VARCHAR(t."{s}"), 38, 6)' if s in DCTR_TEXT else f't."{s}"')
-                    + f' AS "{n}"' for s, n in zip(srcs, names))
-    part = ", ".join(f't0."{k}"' for k in tkeys)
-    # Latest row per key, so a second snapshot day or a repeated key can never fan out the report's rows.
-    src = (f"SELECT * FROM {ts['table']} t0 QUALIFY ROW_NUMBER() OVER (PARTITION BY {part} "
-           f"ORDER BY t0.SNAPSHOT_DATE DESC, t0.LOAD_TS DESC) = 1")
-    on = " AND ".join(f"COALESCE(TRIM(f.\"{k}\"), '') = COALESCE(TRIM(t.\"{k}\"), '')" for k in tkeys)
-    return f"SELECT f.*, {sel} FROM ({sql}) f LEFT JOIN ({src}) t ON {on}", keys, cols + names
+
+    # The ratio's table can need a column the trend's own keys lack (DC-MJ's DIV / SUB_DIV): blank without it.
+    rt = ts["ratio_to"] if any(m in DCTR_RATIOS or m == DCTR_HV for m in picked) else None
+    if rt and not all(k in cols for k in rt["keys"]):
+        rt = None
+
+    def expr(m):
+        if m == DCTR_HV:
+            if not rt:
+                return "CAST(NULL AS VARCHAR)"
+            a, b7, b30 = (base._hv_band(expr(p)) for p in DCTR_HV_PCTS)
+            any_null = " OR ".join(f"{expr(p)} IS NULL" for p in DCTR_HV_PCTS)
+            return f"CASE WHEN {any_null} THEN 'NA' WHEN {a} = {b7} AND {a} = {b30} THEN {a} ELSE 'NA' END"
+        if m in DCTR_RATIOS:
+            if not rt:
+                return "CAST(NULL AS NUMBER(38,6))"
+            s = DCTR_RATIOS[m]
+            return f'ROUND(100 * t."{s}" / NULLIF(b."{s}", 0), 2)'
+        s = DCTR_BY_ID[m]
+        return f'TRY_TO_DECIMAL(TO_VARCHAR(t."{s}"), 38, 6)' if s in DCTR_TEXT else f't."{s}"'
+    sel = ", ".join(f'{expr(m)} AS "{n}"' for m, n in zip(picked, names))
+    join = f"LEFT JOIN ({_dctr_latest(ts['table'], tkeys)}) t ON {_dctr_on('t', tkeys)}"
+    if rt:
+        join += f" LEFT JOIN ({_dctr_latest(rt['table'], rt['keys'])}) b ON {_dctr_on('b', rt['keys'])}"
+    return f"SELECT f.*, {sel} FROM ({sql}) f {join}", keys, cols + names
 
 
 def _dctr_wrap(defn, res):
@@ -5200,7 +5261,7 @@ def _build_sql_core(defn, from_date, to_date, anchor_sql=None, saved_conds=None)
         raise HTTPException(400, "The Allocation columns fill the rows other measures produce - pick "
                                  "at least one other measure (a sale window, a stock tag ...) beside them.")
     alc_sel = [f'alc."{c}" AS "{c}"' for c in _alc_cols(defn)] if alc_blk else []
-    # ALLOC DISP - enrich only, like Allocation (see ADP_MEASURES): latest month, store x category.
+    # ALLOC DISP - enrich only, like Allocation (see ADP_MEASURES): current month, store x category.
     adp_blk, adp_null = _adp_block(defn, dims)
     if not parts and _adp_cols(defn):
         raise HTTPException(400, "The Alloc Disp columns fill the rows other measures produce - pick "
@@ -5573,7 +5634,7 @@ def _mis_catalogue_body():
         # ALLOCATION - the latest ARS run, store x gen article x colour, enrich-only.
         "alcMeasures": ALC_MEASURE_GROUPS,
         "alcNote": ALC_NOTE,
-        # ALLOC DISP - VW_ALLOC_DESP, latest month, store x category, enrich-only.
+        # ALLOC DISP - VW_ALLOC_DESP_CUR_MONTH, current month, store x category, enrich-only.
         "adpMeasures": ADP_MEASURE_GROUPS,
         "adpNote": ADP_NOTE,
     }
@@ -6543,8 +6604,78 @@ def mis_snapshot(req: RunReq):
         conn.close()
 
 
+# THE BUILDER PREVIEW'S EXCEL DOWNLOAD (asked 22-Dec-2026). Excel's own row limit, and a ceiling on
+# cells: ST-MJ is 365k rows x 427 columns = 156M cells, a file no PC opens. Past either, CSV.
+XLSX_MAX_ROWS = 1_048_575
+XLSX_MAX_CELLS = int(os.getenv("MIS_XLSX_MAX_CELLS", "20000000"))
+
+
+def _xlsx_response(cur, conn, sql, filename):
+    """The query's whole result as one plain sheet: raw column names, blanks as in the CSV."""
+    import tempfile
+    import xlsxwriter
+    path, ok = None, False
+    try:
+        cur.execute(sql)
+        head = [c[0] for c in cur.description]
+        total = int(cur.rowcount or 0)          # the SELECT's row count, known before any row is fetched
+        if total > XLSX_MAX_ROWS or total * len(head) > XLSX_MAX_CELLS:
+            raise HTTPException(400, f"{total:,} rows x {len(head)} columns is too big for one Excel file - "
+                                     f"narrow the filters or pick fewer columns, or download it as CSV.")
+        fd, path = tempfile.mkstemp(suffix=".xlsx", prefix="mis_report_")
+        os.close(fd)
+        # strings_to_*: a description starting with "=" or "http" is text, never a formula or a link.
+        wb = xlsxwriter.Workbook(path, {"constant_memory": True, "use_zip64": True, "remove_timezone": True,
+                                        "strings_to_formulas": False, "strings_to_urls": False,
+                                        "nan_inf_to_errors": True, "default_date_format": "dd-mm-yyyy"})
+        ws = wb.add_worksheet("REPORT")
+        body = wb.add_format({"font_name": "Calibri", "font_size": 8})
+        ws.set_column(0, max(0, len(head) - 1), 14, body)
+        hf = wb.add_format({"bold": True, "font_name": "Calibri", "font_size": 8, "bg_color": "#DDEBF7"})
+        for j, c in enumerate(head):
+            ws.write_string(0, j, c, hf)
+        ws.freeze_panes(1, 0)
+        ws.autofilter(0, 0, max(total, 1), len(head) - 1)
+        fix, r = _na_fixer(cur), 1
+        while True:
+            batch = cur.fetchmany(5000)
+            if not batch:
+                break
+            for row in map(fix, batch):
+                for j, v in enumerate(row):
+                    if v is None:
+                        continue
+                    if isinstance(v, (date, datetime)):
+                        ws.write_datetime(r, j, v)      # takes the workbook's date format
+                    else:
+                        ws.write(r, j, v, body)
+                r += 1
+        wb.close()
+        ok = True
+    finally:
+        conn.close()
+        if path and not ok:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def stream():
+        try:
+            with open(path, "rb") as fh:
+                while chunk := fh.read(1 << 20):
+                    yield chunk
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    return StreamingResponse(stream(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 @router.post("/export")
-def mis_export(req: RunReq):
+def mis_export(req: RunReq, fmt: str = "csv"):
     conn = base._conn()
     cur = conn.cursor()
     try:
@@ -6579,6 +6710,14 @@ def mis_export(req: RunReq):
                                      f"{', '.join(missing)}")
         lead = ", ".join(f'"{c}"' for c in first)
         order = f" ORDER BY {lead}" + (", " + order[len(" ORDER BY "):] if order else "")
+    elif req.sort_col and str(req.sort_col) in cols:
+        # The builder preview's own sort (only that screen sends one): the file reads as the grid does.
+        direction = "DESC" if str(req.sort_dir or "").lower() == "desc" else "ASC"
+        order = f' ORDER BY "{req.sort_col}" {direction} NULLS LAST{tail}'
+    if fmt == "xlsx":
+        a, b = base._range(req.from_date, req.to_date)
+        return _xlsx_response(cur, conn, f"SELECT {sel} FROM ({sql}){where}{order}",
+                              f"{_slugify(meta['name'])}_{a}_to_{b}.xlsx")
     cur.execute(f"SELECT {sel} FROM ({sql}){where}{order}")
     # RAW column names, matching the grid and the base report's own exports.
     hdr = [c[0] for c in cur.description]

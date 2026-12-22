@@ -67,7 +67,6 @@ _csv_export("/sf-inv-report-export", "/sf-inv-report/export", "INVENTORY_REPORT.
 _csv_export("/sf-alloc-export", "/sf-ars-alloc/export", "ARS_ALLOCATION.csv", perm=("sfwg_mis_alloc", "sfwg_mis_alloc_gen_clr"))
 # These keep the engine's own Content-Type when it sends one.
 _csv_export("/sf-var-kpi-export", "/sf-var-combined/export", "VAR_KPI.csv", forced_ct=None, perm=("sfwg_mis_var_kpi",))
-_csv_export("/sf-mis-export", "/sf-mis-report/export", "MIS_REPORT.csv", forced_ct=None, perm=("sfwg_mis_reports",))
 # The old view-based Gen Art Export page (/sf-mis-gen-export) was removed 18-Dec-2026: Gen Art Export is now
 # /api/gen-art-export (app/api/variant_export.py), built for the chosen day like Variant Art Export.
 _csv_export("/sf-mis-trend-export", "/sf-mis-trend/export", "MIS_TREND.csv", forced_ct=None, perm=("sfwg_mis_sale_trend", "sfwg_mis_stock_trend"))
@@ -94,6 +93,10 @@ _fmt_export("/sf-var-po-pend-export", "/sf-var-po-pend/export", "PO_PENDING", pe
 _fmt_export("/sf-tna-export", "/sf-tna/export", "TNA_REPORT", perm=("sfwg_mis_tna", "sfwg_mis_tna_reports"))
 _fmt_export("/sf-alloc-report-export", "/sf-alloc-report/export", "ALLOCATION_REPORT", perm=("sfwg_mis_alloc_reports",))
 _fmt_export("/sf-scm-export", "/sf-scm/export", "SCM_REPORT", default_fmt="csv", perm=("sfwg_mis_scm",))
+
+
+# CSV unless ?fmt=xlsx (the report builder's Preview > Excel).
+_fmt_export("/sf-mis-export", "/sf-mis-report/export", "MIS_REPORT", default_fmt="csv", perm=("sfwg_mis_reports",))
 
 
 @router.get("/sf-mis-majcat-month-export")

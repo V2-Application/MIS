@@ -18,6 +18,7 @@ from . import model as M
 from . import store as S
 
 CHECK_TIMEOUT_S = 90
+COMPILE_TIMEOUT_S = 300
 PREVIEW_TIMEOUT_S = 120
 PREVIEW_ROWS = 100
 MATCH_WARN = 0.95
@@ -90,23 +91,30 @@ def validate(mdl: dict, user: str, rid=None, quick: bool = False) -> dict:
                                   "Fine if that is intended; otherwise filter on the base dataset."))
             break
     sql, preview = None, None
-    if not M.errors(issues):
+    if not M.errors(issues) and quick:
+        # no Snowflake at all: names/types are already checked against the catalogue (model.validate);
+        # the real compile happens when Publish creates the view
+        sql = C.compile_sql(m, meta)
+        issues.append(M.issue("QUICK_CHECK", "WARNING", "validate",
+                              "Quick check: Snowflake compile, key repeat (fan-out), match rate, scan size and the preview were skipped "
+                              "(Snowflake compiles the view when it is published).",
+                              "Run the full validation if the joins or keys are new or unsure."))
+    elif not M.errors(issues):
         sql = C.compile_sql(m, meta)
         with sfdb.session(warehouse=sfdb.READ_WH) as conn:
             cur = conn.cursor()
-            _session_timeout(cur, CHECK_TIMEOUT_S)
+            _session_timeout(cur, COMPILE_TIMEOUT_S)
             try:
-                cols = RE.describe(cur, f"(\n{sql}\n)")
+                # compile only (describe-only), never executed. 18-Dec ST-GEN-ART: the VW_DT_*_TR views take
+                # 33-43 s each just to compile, the whole report 108 s - over the old 90 s budget
+                cols = cur.describe(sql) or []
                 issues.append(M.issue("COMPILE_OK", "INFO", "validate", f"Snowflake compiles the report: {len(cols)} columns.",
                                       queryId=cur.sfqid))
             except Exception as e:  # noqa: BLE001
                 issues.append(M.issue("COMPILE", "ERROR", "validate", f"Snowflake could not compile the report: {RE._short(e)}",
                                       "Usually a dataset changed since it was picked - reload the columns and check the mapping."))
-            if quick and not M.errors(issues):
-                issues.append(M.issue("QUICK_CHECK", "WARNING", "validate",
-                                      "Quick check: key repeat (fan-out), match rate, scan size and the preview were skipped.",
-                                      "Run the full validation if the joins or keys are new or unsure."))
-            elif not M.errors(issues):
+            _session_timeout(cur, CHECK_TIMEOUT_S)
+            if not M.errors(issues):
                 al = {m["base"]["alias"]: m["base"]["dataset"], **{j["alias"]: j["dataset"] for j in m["joins"]}}
                 for n, j in enumerate(m["joins"], start=1):
                     d = meta[j["dataset"]]

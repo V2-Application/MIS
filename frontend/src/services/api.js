@@ -213,7 +213,7 @@ export const listSfMisReports  = (user)         => api.get('/saleplan/sf-mis-rep
 export const saveSfMisReport   = (data)         => api.post('/saleplan/sf-mis-reports', data);
 export const deleteSfMisReport = (id, user)     => api.delete(`/saleplan/sf-mis-reports/${id}`, { params: { user } });
 export const runSfMisReport    = (data, signal) => api.post('/saleplan/sf-mis-run', data, { signal, timeout: 600000 });
-export const exportSfMisReport = (data, signal) => api.post('/saleplan/sf-mis-export', data, { responseType: 'blob', signal, timeout: 1800000 });
+export const exportSfMisReport = (data, signal, fmt) => api.post('/saleplan/sf-mis-export', data, { params: fmt ? { fmt } : undefined, responseType: 'blob', signal, timeout: 1800000 });
 
 // ── MIS Sale Trend / Stock Trend ─────────────────────────────────────────────────────────────
 // The same day-wise facts as the builder above, read along the TIME axis: the range chopped into
