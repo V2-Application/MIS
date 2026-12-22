@@ -1048,7 +1048,8 @@ function ResultGrid({ res, busy, scaled, onSort, sortCol, sortDir, conds, onCond
                     : isDcTrHv(c)
                       ? 'H/V STATUS  —  from this row’s AVG GP PSF % (GEN-CLR trend ÷ its category’s trend: DC-MJ, or ST-MJ per store) for TD, L7D and '
                       + 'L30D. All three in one band: ≤25% D, ≤50% VV, ≤90% V, ≤125% N, ≤170% H, ≤200% HH, '
-                      + '>200% G; otherwise, or when any of the three is blank, NA. Not reliable where the '
+                      + '>200% G; otherwise, or when any of the three is blank, NA. ST-MJ-GEN-CLR checks two things first: '
+                      + '0001 STOCK Q of 0 or less is NA, then AVG GP PSF below 6 for all of TD, L7D and L30D is VV. Not reliable where the '
                       + 'category’s GP PSF is negative.'
                     : isDcTrPct(c)
                       ? `${headLabel(c)}  —  this row’s ${dcTrKpi(c.slice(c.indexOf('__') + 2)).slice(0, -1)} in the `

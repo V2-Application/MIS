@@ -3988,6 +3988,12 @@ DCTR_RATIOS = {f"{w}__AVG_{k}_PSF_PCT": f"{w} AVG-{k}-PSF"
 # <=25 D, <=50 VV, <=90 V, <=125 N, <=170 H, <=200 HH, >200 G; otherwise, or when any % is blank, NA. The
 # same bands as the Variant page's H/V (base._hv_band), without its stock and low-GP gates.
 # The formula is applied as given when the category's GP PSF is negative.
+# ST-MJ-GEN-CLR ONLY has its own formula (hv="stock", asked for later on 22-Dec-2026), two rules before the bands:
+#   1  the row's own 0001 STOCK Q <= 0 (or none)                     NA
+#   2  TD, L7D and L30D AVG-GP-PSF all < 6 (blank counts as 0)       VV
+# A row with no line in the trend table has no GP to judge: NA, not VV. A report without stock tag 0001: blank.
+DCTR_HV_STK = "K_0001__STOCK_Q"
+DCTR_HV_LOW_GP = 6
 DCTR_HV = "NOW__HV_STATUS"
 DCTR_HV_PCTS = [f"{w}__AVG_GP_PSF_PCT" for w in ("TD", "L7D", "L30D")]
 # Every KPI any trend table has - what _clean_def keeps; each report then reads only its own.
@@ -3996,21 +4002,24 @@ _DCTR_WINS = (("Now (no window)", "NOW"), ("TD", "TD"), ("L7D", "L7D"), ("L30D",
 
 
 def _trend_set(label, table, src_view, keys, missing=(), prefix="TR_", key="dctr_measures",
-               ratio_to=None, hv=False):
+               ratio_to=None, hv=None):
     ms = ([m for m in DCTR_BY_ID if DCTR_BY_ID[m] not in set(missing)] + (list(DCTR_RATIOS) if ratio_to else [])
           + ([DCTR_HV] if hv else []))              # hv needs ratio_to: it reads the ratio KPIs
     kx = " x ".join(keys)
+    hv_first = (f"NA when the row's 0001 STOCK Q is 0 or less; VV when its AVG GP PSF is below {DCTR_HV_LOW_GP} for all of "
+                "TD, L7D and L30D; otherwise " if hv == "stock" else "")
     return {"label": label, "table": table, "keys": keys, "measures": ms,
             # Its columns are <prefix><id>; the KPIs picked are kept in definition[key]. A definition
             # WITHOUT the key - the report as saved before the section existed - keeps all of them.
-            "prefix": prefix, "key": key, "ratio_to": ratio_to,
+            "prefix": prefix, "key": key, "ratio_to": ratio_to, "hv": hv,
             "groups": {g: [m for m in ms if m.split("__")[0] == w] for g, w in _DCTR_WINS},
             "note": (f"From {table.split('.', 1)[1]} - the day trend report {src_view}, copied daily by "
                      f"Report Snapshots, its own filters - read for each row's {kx} and repeated on "
                      f"every row under it. Blank when the report is not grouped by all of {kx}."
                      + (f" The % KPIs are this trend's KPI / the same KPI in {ratio_to['label']} for the "
                         f"row's {' x '.join(ratio_to['keys'])} x 100, blank when that is 0." if ratio_to else "")
-                     + (" H/V STATUS labels the row by its AVG GP PSF % for TD, L7D and L30D: all three "
+                     + ((f" H/V STATUS: {hv_first}by" if hv_first else " H/V STATUS labels the row by")
+                        + " its AVG GP PSF % for TD, L7D and L30D: all three "
                         "<=25 D, <=50 VV, <=90 V, <=125 N, <=170 H, <=200 HH, >200 G, else NA." if hv else ""))}
 
 
@@ -4028,13 +4037,13 @@ TREND_SETS = {
     "dc-mj": [_trend_set(**_TS_DC_MJ)],
     "dc-mj-gen-clr": [_trend_set("DC-MJ-GEN-CLR Trend", "V2RETAIL.REPORTING.T_DC_MJ_GEN_CLR_TR",
                                  "VW_DT_DC_MJ_GEN_CLR_TR",
-                                 ["GEN_ART_NUMBER", "NEW_COLOR_CODE", "MAJ_CAT", "SEG"], ratio_to=_TS_DC_MJ, hv=True),
+                                 ["GEN_ART_NUMBER", "NEW_COLOR_CODE", "MAJ_CAT", "SEG"], ratio_to=_TS_DC_MJ, hv="band"),
                       _trend_set(**_TS_DC_MJ, prefix="TC_", key="dcmj_tr_measures")],
     "st-mj": [_trend_set(**_TS_ST_MJ)],
     "st-mj-gen-clr": [_trend_set("ST-MJ-GEN-CLR Trend", "V2RETAIL.REPORTING.T_ST_MJ_GEN_CLR_TR",
                                  "VW_DT_ST_MJ_GEN_CLR_TR",
                                  ["ST_CD", "GEN_ART_NUMBER", "NEW_COLOR_CODE", "MAJ_CAT", "SEG"],
-                                 missing=("TD 0001-AVG-STK-PSF", *DCTR_TD_EXTRA), ratio_to=_TS_ST_MJ, hv=True),
+                                 missing=("TD 0001-AVG-STK-PSF", *DCTR_TD_EXTRA), ratio_to=_TS_ST_MJ, hv="stock"),
                       _trend_set(**_TS_ST_MJ, prefix="TS_", key="stmj_tr_measures")],
 }
 DCTR_SLUGS = set(TREND_SETS)
@@ -4081,7 +4090,14 @@ def _dctr_one(defn, ts, res):
                 return "CAST(NULL AS VARCHAR)"
             a, b7, b30 = (base._hv_band(expr(p)) for p in DCTR_HV_PCTS)
             any_null = " OR ".join(f"{expr(p)} IS NULL" for p in DCTR_HV_PCTS)
-            return f"CASE WHEN {any_null} THEN 'NA' WHEN {a} = {b7} AND {a} = {b30} THEN {a} ELSE 'NA' END"
+            first = ""
+            if ts["hv"] == "stock":
+                if DCTR_HV_STK not in cols:
+                    return "CAST(NULL AS VARCHAR)"
+                low = " AND ".join(f'NVL(t."{DCTR_RATIOS[p]}", 0) < {DCTR_HV_LOW_GP}' for p in DCTR_HV_PCTS)
+                first = (f"WHEN NVL(f.\"{DCTR_HV_STK}\", 0) <= 0 OR t.SNAPSHOT_DATE IS NULL THEN 'NA' "
+                         f"WHEN {low} THEN 'VV' ")
+            return f"CASE {first}WHEN {any_null} THEN 'NA' WHEN {a} = {b7} AND {a} = {b30} THEN {a} ELSE 'NA' END"
         if m in DCTR_RATIOS:
             if not rt:
                 return "CAST(NULL AS NUMBER(38,6))"
