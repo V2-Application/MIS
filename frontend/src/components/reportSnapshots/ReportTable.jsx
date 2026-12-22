@@ -9,6 +9,8 @@ import { STATUS_COLOR, STATUS_ICON, isBusy, slotState, describeCron, relTime, wh
 
 const num = (v) => (v == null ? '' : Number(v).toLocaleString('en-IN'));
 const ms = (v) => (v ? new Date(v).getTime() : 0);
+// A run whose server stopped is stored as FAILED with an error starting 'Interrupted' (engine.close_interrupted).
+const interrupted = (st, err) => st === 'FAILED' && String(err || '').startsWith('Interrupted');
 const TO_DUMP = { SUCCESS: 'DONE' };            // the run log says SUCCESS where the scheduler says DONE
 
 /** One state per report, in the Dump Scheduler's terms. The schedule's own row wins when it is the later
@@ -46,7 +48,7 @@ function LastRun({ x }) {
   if (!last.st) return <span className="text-gray-400 text-xs">never run</span>;
   return (
     <>
-      <Pill st={last.st} />
+      {interrupted(last.st, last.err) ? <Pill>INTERRUPTED</Pill> : <Pill st={last.st} />}
       <span className="block text-[10px] text-gray-400 mt-0.5" title={fmt(last.at)}>{whenLabel(last.at)}
         {!isBusy(last.st) && last.dur != null && <span className="text-gray-500"> · took {fmtDur(last.dur)}</span>}
         {last.st === 'DONE' && x.r.LAST_ROWS != null && <span className="text-gray-500"> · {num(x.r.LAST_ROWS)} rows</span>}</span>
@@ -74,7 +76,7 @@ function Runs({ id, stamp }) {
           <tbody className="divide-y divide-gray-100">{rows.map(r => (
             <tr key={r.LOG_ID} className="text-gray-500 whitespace-nowrap">
               <td className="px-2 py-1 font-mono text-gray-400">{r.BATCH_ID}</td><td className="px-2 py-1">{r.TRIGGERED_BY}</td><td className="px-2 py-1">{r.RUN_TYPE}</td>
-              <td className="px-2 py-1"><Pill st={TO_DUMP[r.STATUS] || r.STATUS} /></td>
+              <td className="px-2 py-1">{interrupted(r.STATUS, r.ERROR_MESSAGE) ? <Pill>INTERRUPTED</Pill> : <Pill st={TO_DUMP[r.STATUS] || r.STATUS} />}</td>
               <td className="px-2 py-1">{fmt(r.START_TIME)}</td><td className="px-2 py-1">{fmt(r.END_TIME)}</td>
               <td className="px-2 py-1">{fmtDur(r.DURATION_SEC == null ? null : r.DURATION_SEC * 1000)}</td><td className="px-2 py-1 font-mono">{num(r.ROWS_INSERTED)}</td>
               <td className="px-2 py-1 text-red-500 max-w-xs truncate" title={r.ERROR_MESSAGE || ''}>{r.ERROR_MESSAGE}</td>

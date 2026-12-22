@@ -70,7 +70,7 @@ def _int(v, what="id") -> int:
 @router.get("/reports")
 @_api
 def list_reports(user: dict = Depends(can_view)):
-    return {"reports": S.list_reports(), "live": E.live(), "concurrency": E.CONCURRENCY, "warehouse": E.WAREHOUSE}
+    return {"reports": E.list_reports(), "live": E.live(), "concurrency": E.CONCURRENCY, "warehouse": E.WAREHOUSE}
 
 
 @router.get("/reports/{rid}")

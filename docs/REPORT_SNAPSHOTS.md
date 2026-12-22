@@ -91,6 +91,10 @@ Every step writes a row to the run log, with its Snowflake query id. One failure
 Only one batch runs at a time across all servers: a lock row with a heartbeat, taken over after 20 minutes of
 silence.
 
+If the app stops during a run (restart, new deploy), nothing is left to finish its rows. After the same 20 minutes
+the page closes the run as **Interrupted** (stored as FAILED, error starting `Interrupted`) and Run now works again.
+Snowflake may still have finished the load: check Preview before running again.
+
 ## Dump to a folder, owner and sharing (18-Dec-2026)
 
 A report's schedule dialog has a **Dump** section. Unticked = the run only copies the report into its table (as before).

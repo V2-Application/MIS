@@ -32,7 +32,8 @@ to REPORT_SNAP_CONCURRENCY at a time (default 2: the loads share one Small wareh
 
 Only one batch runs at a time across every server sharing this Snowflake account: the LOCK row is taken
 with a conditional UPDATE (Snowflake serialises UPDATEs on a table) and kept alive by a heartbeat; a
-holder silent for REPORT_SNAP_STALE_MIN minutes is assumed dead and taken over.
+holder silent for REPORT_SNAP_STALE_MIN minutes is assumed dead and taken over. Runs such a holder left
+RUNNING are closed as FAILED 'Interrupted' by close_interrupted().
 """
 from __future__ import annotations
 
@@ -58,6 +59,7 @@ CONCURRENCY = max(1, min(int(os.getenv("REPORT_SNAP_CONCURRENCY") or 2), 8))
 STATEMENT_TIMEOUT_S = int(os.getenv("REPORT_SNAP_STMT_TIMEOUT_S") or 3600)
 STALE_MIN = int(os.getenv("REPORT_SNAP_STALE_MIN") or 20)
 HEARTBEAT_S = 60
+INTERRUPTED = "Interrupted"          # how the error of a run closed by close_interrupted() starts (the page reads it)
 LOAD_TS = "LOAD_TS"
 HOST = socket.gethostname()
 
@@ -390,6 +392,54 @@ def current_lock() -> dict | None:
     return rows[0] if rows else None
 
 
+def close_interrupted() -> int:
+    """Close runs whose server died (restart, new deploy): nothing is left to finish their rows, so the page
+    showed RUNNING for ever and kept Run now disabled. A batch counts as dead by the same rule that lets its
+    lock be taken over: no heartbeat for STALE_MIN minutes. If it was alive after all, its own finish
+    overwrites this. Returns the number of report rows closed; never raises."""
+    with _live_lock:
+        mine = [int(b) for b, s in _live.items() if s["status"] == "RUNNING"]
+    dead = f"""b.HEARTBEAT_AT < DATEADD(minute, -{STALE_MIN}, CURRENT_TIMESTAMP())"""
+    if mine:
+        dead += f" AND b.BATCH_ID NOT IN ({', '.join(map(str, mine))})"
+    try:
+        # END_TIME = the last sign of life; no duration, so it never ranks among the slowest reports.
+        n = S._x(f"""UPDATE {S.T['LOG']} l SET STATUS = 'FAILED', END_TIME = GREATEST(b.HEARTBEAT_AT, l.START_TIME),
+                         ERROR_MESSAGE = @a || COALESCE(b.HOST_NAME, 'the server') || @m
+                       FROM {S.T['BATCH']} b
+                      WHERE b.BATCH_ID = l.BATCH_ID AND l.STEP = 'REPORT' AND l.STATUS = 'RUNNING' AND {dead}""",
+                 {"a": INTERRUPTED + ": the app on ",
+                  "m": " stopped during this run (restart or new deploy). Snowflake may still have finished the "
+                       "load - check Preview, or run it again."})
+        S._x(f"""UPDATE {S.T['BATCH']} b SET STATUS = 'FAILED', END_TIME = b.HEARTBEAT_AT, SUMMARY = @m
+                  WHERE b.STATUS = 'RUNNING' AND {dead}""",
+             {"m": INTERRUPTED + ": the app stopped during this batch (restart or new deploy)."})
+    except Exception as e:  # noqa: BLE001
+        log.error("[report-snap] could not close interrupted runs: %s", e)
+        return 0
+    if n:
+        log.warning("[report-snap] closed %s interrupted run(s)", n)
+    return n
+
+
+def list_reports() -> list[dict]:
+    """The page's list. Interrupted runs are closed first; that costs a write only when a report has been
+    RUNNING for longer than STALE_MIN."""
+    rows = S.list_reports()
+    if any(_overdue(r) for r in rows) and close_interrupted():
+        rows = S.list_reports()
+    return rows
+
+
+def _overdue(r: dict) -> bool:
+    if r.get("LAST_STATUS") != "RUNNING" or not r.get("LAST_START"):
+        return False
+    t = datetime.fromisoformat(str(r["LAST_START"]))
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=IST)
+    return datetime.now(IST) - t > timedelta(minutes=STALE_MIN)
+
+
 def _begin(report_ids, run_type: str, triggered_by: str, group) -> dict:
     """Take the locks and write the batch row. Raises SnapError(409) when a batch is already running."""
     S.ensure_tables()
@@ -401,6 +451,7 @@ def _begin(report_ids, run_type: str, triggered_by: str, group) -> dict:
             held = current_lock() or {}
             raise SnapError(409, f"A snapshot batch is already running (batch {held.get('BATCH_ID', '?')} "
                                  f"on {held.get('HOLDER', 'another server')}). Try again when it finishes.")
+        close_interrupted()                    # what a dead holder left RUNNING, now that its lock is ours
         try:
             reports = plan_order(S.reports_for_run(report_ids, group))
             snap = today_ist()

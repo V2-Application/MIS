@@ -4,6 +4,7 @@ The end-to-end scenarios (success, re-run same day, failed SQL, schema drift, de
 permission denied) run against Snowflake; see docs/REPORT_SNAPSHOTS.md "Test checklist".
 """
 import unittest
+from unittest import mock
 
 from app.report_snapshot import SnapError
 from app.report_snapshot import engine as E
@@ -151,6 +152,43 @@ class ColumnPick(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Interrupted(unittest.TestCase):
+    """A run whose server died is closed, so the page stops saying RUNNING and Run now works again."""
+    def row(self, minutes, status="RUNNING"):
+        t = E.datetime.now(E.IST) - E.timedelta(minutes=minutes)
+        return {"LAST_STATUS": status, "LAST_START": t.isoformat()}
+
+    def test_overdue(self):
+        self.assertTrue(E._overdue(self.row(E.STALE_MIN + 1)))
+        self.assertFalse(E._overdue(self.row(E.STALE_MIN - 1)))
+        self.assertFalse(E._overdue(self.row(600, "SUCCESS")))
+        self.assertFalse(E._overdue({"LAST_STATUS": None, "LAST_START": None}))
+        naive = E.now_ist() - E.timedelta(minutes=E.STALE_MIN + 1)
+        self.assertTrue(E._overdue({"LAST_STATUS": "RUNNING", "LAST_START": naive.isoformat()}))
+
+    def test_list_writes_only_when_overdue(self):
+        with mock.patch.object(E.S, "list_reports", return_value=[self.row(1)]) as ls, \
+                mock.patch.object(E, "close_interrupted", return_value=1) as close:
+            E.list_reports()
+            close.assert_not_called()
+            ls.return_value = [self.row(E.STALE_MIN + 5)]
+            ls.reset_mock()
+            E.list_reports()
+            close.assert_called_once()
+            self.assertEqual(ls.call_count, 2)            # read again after closing
+
+    def test_own_live_batch_is_never_closed(self):
+        with mock.patch.dict(E._live, {77: {"status": "RUNNING"}, 78: {"status": "SUCCESS"}}, clear=True), \
+                mock.patch.object(E.S, "_x", return_value=0) as x:
+            E.close_interrupted()
+        for call in x.call_args_list:
+            self.assertIn("NOT IN (77)", call.args[0])
+
+    def test_failure_is_swallowed(self):
+        with mock.patch.object(E.S, "_x", side_effect=RuntimeError("down")):
+            self.assertEqual(E.close_interrupted(), 0)
 
 
 class SourceNames(unittest.TestCase):
