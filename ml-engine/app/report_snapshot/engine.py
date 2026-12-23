@@ -83,6 +83,26 @@ def today_ist() -> date:
     return datetime.now(IST).date()
 
 
+# ── the day a copy is taken for ──────────────────────────────────────────────────────────────────
+# A report's published view always reads the PREVIOUS MONTH END, so a daily copy of it held 30-Nov all
+# through December. The views here are copied for YESTERDAY instead, like the folder dumps (23-Dec-2026,
+# ST-MJ-GEN-CLR and DC-MJ-GEN-CLR): the same report SQL with that date in it. The shared view itself is not touched.
+YESTERDAY_VIEWS = {                                   # view -> report slug
+    "V2RETAIL.SILVER.VW_MIS_ST_MJ_GEN_CLR": "st-mj-gen-clr",
+    "V2RETAIL.SILVER.VW_MIS_DC_MJ_GEN_CLR": "dc-mj-gen-clr",
+}
+
+
+def source_of(rep: dict, view: str, snap_date: date) -> tuple[str, str | None]:
+    """(what to read FROM, the sale / stock day it is for - None when the view decides for itself)."""
+    slug = YESTERDAY_VIEWS.get(".".join(str(rep[k]).upper() for k in ("VIEW_DATABASE", "VIEW_SCHEMA", "VIEW_NAME")))
+    if not slug or rep.get("VIEW_MODE") == "MANAGED":
+        return view, None
+    from ..routes.sf_mis_report import DatedSqlReq, mis_dated_sql
+    day = (snap_date - timedelta(days=1)).isoformat()
+    return f"({mis_dated_sql(DatedSqlReq(slug=slug, as_of=day))['sql']})", day
+
+
 # ── columns ──────────────────────────────────────────────────────────────────────────────────────
 def describe(cur, sql_from: str) -> list[dict]:
     """[{name, type, family}] of `SELECT * FROM <sql_from> LIMIT 0` - metadata only, no rows."""
@@ -242,8 +262,9 @@ def run_report(rep: dict, ctx: dict) -> dict:
             state = {}
 
             def validate():
+                state["src"], state["day"] = source_of(rep, view, snap_date)
                 try:
-                    vcols = describe(cur, view)
+                    vcols = describe(cur, state["src"])
                 except Exception as e:  # noqa: BLE001
                     if "does not exist" in str(e) or "not authorized" in str(e):
                         raise SnapError(404, f"The source {view} no longer exists - its report may have been "
@@ -278,7 +299,7 @@ def run_report(rep: dict, ctx: dict) -> dict:
                 if not row:
                     sel = ", ".join(_create_expr(c) for c in vcols)
                     cur.execute(f"CREATE TABLE {target} AS SELECT {sel}, CAST(NULL AS DATE) AS {G.col(snap_col)}, "
-                                f"CAST(NULL AS TIMESTAMP_LTZ) AS {LOAD_TS} FROM {view} WHERE 1 = 0")
+                                f"CAST(NULL AS TIMESTAMP_LTZ) AS {LOAD_TS} FROM {state['src']} WHERE 1 = 0")
                     qid = cur.sfqid
                     note = f"created {target} ({len(names)} columns)"
                 else:
@@ -288,6 +309,8 @@ def run_report(rep: dict, ctx: dict) -> dict:
                         note = f"columns changed, table is dropped and created again in LOAD: {'; '.join(diff)}"
                 if gone:
                     note = f"picked but no longer in the view (left out): {', '.join(gone)}" + (f" | {note}" if note else "")
+                if state["day"]:
+                    note = f"sale and stock as of {state['day']}" + (f" | {note}" if note else "")
                 note = note[:3900] if note else None
                 state["names"], state["keys"], state["vcols"] = names, keys, vcols
                 return {"qid": qid, "note": note}
@@ -300,7 +323,7 @@ def run_report(rep: dict, ctx: dict) -> dict:
                 sel = ", ".join(_create_expr(c) for c in state["vcols"])
                 cur.execute(f"CREATE OR REPLACE TABLE {target} COPY GRANTS AS SELECT {sel}, "
                             f"%s::DATE AS {G.col(snap_col)}, CAST(CURRENT_TIMESTAMP() AS TIMESTAMP_LTZ) AS {LOAD_TS} "
-                            f"FROM {view}", (snap_date,))
+                            f"FROM {state['src'].replace('%', '%%')}", (snap_date,))
                 qid = cur.sfqid
                 cur.execute(f"SELECT COUNT(*) FROM {target}")
                 inserted = int(cur.fetchone()[0] or 0)
@@ -312,10 +335,10 @@ def run_report(rep: dict, ctx: dict) -> dict:
             def load():
                 cols = ", ".join(G.col(n) for n in state["names"])
                 ins_cols = f"{cols}, {G.col(snap_col)}, {LOAD_TS}"
-                source = view
+                source = state["src"].replace("%", "%%")       # goes into a statement with %s binds
                 if mode == "INCREMENTAL":
                     tmp = f"RS_TMP_{rep['REPORT_ID']}_{uuid.uuid4().hex[:8]}".upper()
-                    cur.execute(f"CREATE TEMPORARY TABLE {tmp} AS SELECT {cols} FROM {view}")
+                    cur.execute(f"CREATE TEMPORARY TABLE {tmp} AS SELECT {cols} FROM {state['src']}")
                     source = tmp
                 cur.execute("BEGIN")
                 try:

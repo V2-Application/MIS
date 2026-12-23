@@ -165,11 +165,11 @@ const isDtwPlain = (c) => c.startsWith('W_') && c.includes('__') && !/_(Q|V)$/.t
    rupees and meet the K/L divisor like sale; PSF is rupees per sq ft and is never divided. */
 const RXL_PERIOD = 'CM';
 /* A REPORT TREND column: TR_<window>__<kpi> (TR_NOW__ for the three without a window) - only dc-mj
-   (REPORTING.T_DC_MJ_TR on DIV x SUB_DIV x MAJ_CAT x SEG), st-mj (REPORTING.T_ST_MJ_TR on
-   ST_CD x MAJ_CAT x SEG) and st-mj-gen-clr (REPORTING.T_ST_MJ_GEN_CLR_TR on ST_CD x GEN_ART_NUMBER x
-   NEW_COLOR_CODE x MAJ_CAT x SEG) and dc-mj-gen-clr (T_DC_MJ_GEN_CLR_TR, same keys less ST_CD; its TC_
-   columns are DC-MJ's T_DC_MJ_TR) have them, Day Wise Trend reports snapshotted daily. TS_ is a
-   report's SECOND trend table - st-mj-gen-clr also reads ST-MJ's (T_ST_MJ_TR on ST_CD x MAJ_CAT x SEG).
+   (SILVER.VW_DT_DC_MJ_TR on DIV x SUB_DIV x MAJ_CAT x SEG), st-mj (SILVER.VW_DT_ST_MJ_TR on
+   ST_CD x MAJ_CAT x SEG) and st-mj-gen-clr (SILVER.VW_DT_ST_MJ_GEN_CLR_TR on ST_CD x GEN_ART_NUMBER x
+   NEW_COLOR_CODE x MAJ_CAT x SEG) and dc-mj-gen-clr (SILVER.VW_DT_DC_MJ_GEN_CLR_TR, same keys less ST_CD; its TC_
+   columns are DC-MJ's SILVER.VW_DT_DC_MJ_TR) have them, Day Wise Trend views read live. TS_ is a
+   report's SECOND trend table - st-mj-gen-clr also reads ST-MJ's (SILVER.VW_DT_ST_MJ_TR on ST_CD x MAJ_CAT x SEG).
    Like W_: _Q / _V averages meet the K/L divisor; the rest are plain. */
 /* dc-mj-gen-clr and st-mj-gen-clr only: H/V STATUS, a TEXT label (D / VV / V / N / H / HH / G / NA) - so, like E_, not in
    isMetric. A function declaration: isMetric sits above this line. */
@@ -1058,14 +1058,14 @@ function ResultGrid({ res, busy, scaled, onSort, sortCol, sortDir, conds, onCond
                       + 'MAJ_CAT × SEG). Blank where either trend has no such row or the category figure is 0; '
                       + 'where the category figure is negative the % is not meaningful.'
                     : isDcTrCol(c)
-                      ? `${headLabel(c)}  —  Report trend: DC-MJ reads REPORTING.T_DC_MJ_TR per `
-                      + 'DIV × SUB_DIV × MAJ_CAT × SEG, ST-MJ reads REPORTING.T_ST_MJ_TR per ST_CD × '
-                      + 'MAJ_CAT × SEG, ST-MJ-GEN-CLR reads REPORTING.T_ST_MJ_GEN_CLR_TR per ST_CD × '
+                      ? `${headLabel(c)}  —  Report trend: DC-MJ reads SILVER.VW_DT_DC_MJ_TR per `
+                      + 'DIV × SUB_DIV × MAJ_CAT × SEG, ST-MJ reads SILVER.VW_DT_ST_MJ_TR per ST_CD × '
+                      + 'MAJ_CAT × SEG, ST-MJ-GEN-CLR reads SILVER.VW_DT_ST_MJ_GEN_CLR_TR per ST_CD × '
                       + 'GEN_ART_NUMBER × NEW_COLOR_CODE × MAJ_CAT × SEG; "ST-MJ TR" columns on '
-                      + 'ST-MJ-GEN-CLR read REPORTING.T_ST_MJ_TR per ST_CD × MAJ_CAT × SEG; DC-MJ-GEN-CLR reads '
-                      + 'REPORTING.T_DC_MJ_GEN_CLR_TR per GEN_ART_NUMBER × NEW_COLOR_CODE × MAJ_CAT × SEG, and its '
-                      + '"DC-MJ TR" columns REPORTING.T_DC_MJ_TR per DIV × SUB_DIV × MAJ_CAT × SEG (Day Wise Trend reports copied '
-                      + 'daily by Report Snapshots, their own '
+                      + 'ST-MJ-GEN-CLR read SILVER.VW_DT_ST_MJ_TR per ST_CD × MAJ_CAT × SEG; DC-MJ-GEN-CLR reads '
+                      + 'SILVER.VW_DT_DC_MJ_GEN_CLR_TR per GEN_ART_NUMBER × NEW_COLOR_CODE × MAJ_CAT × SEG, and its '
+                      + '"DC-MJ TR" columns SILVER.VW_DT_DC_MJ_TR per DIV × SUB_DIV × MAJ_CAT × SEG (Day Wise Trend reports, '
+                      + 'worked out live, their own '
                       + 'filters), repeated on each SSN row - an average / ratio, never re-added. Blank '
                       + 'where the trend has no such row, or when the run is not grouped by all the keys.'
                     : isFlfCol(c)

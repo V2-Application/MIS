@@ -92,7 +92,7 @@ PROD_DIMS = list(PROD_DIM_MAP)
 # ART_TYPE_FINAL (user 2026-12-07): the ARS allocation's own article-type verdict (UNQ / L / MIX /
 # WRL / RL / NL). It is NOT on the product master - only on the allocation extract
 # BRONZE.ARS_ST_GEN_CLR - and it is per STORE, not per article: 13,377 of 57,734 gen articles carry
-# different values at different stores in one run. So it is read off the LATEST run (MAX SESSION_ID)
+# different values at different stores in one run. So it is read off the LATEST run (see _alc_latest)
 # on store x gen article x colour. The fact's COLOR is a description; the extract's CLR is the
 # product master's NEW_COLOR_CODE (328,536 of 463,641 fact store x variant rows match on it; COLOR
 # itself matches 990), so the join goes through pv. A store x gen the extract has but whose colour
@@ -100,7 +100,26 @@ PROD_DIMS = list(PROD_DIM_MAP)
 # covered are blank. Several rows per key (one per MAJ_CAT) resolve to MAX, so the join never fans out.
 ALC_TYPE_COL = "ART_TYPE_FINAL"
 _ALC_TBL = "V2RETAIL.BRONZE.ARS_ST_GEN_CLR"
-_ALC_RUN = (f"FROM {_ALC_TBL} WHERE SESSION_ID = (SELECT MAX(SESSION_ID) FROM {_ALC_TBL}) "
+# WHICH RUN (23-Dec-2026): each MAJ_CAT's own newest session, not the table's. ARS is also run for one
+# category at a time - 22-Dec's newest session held HF_FLC_BLANKET alone, and MAX(SESSION_ID) blanked
+# the other 1,103 categories. Only runs within ALC_RUN_DAYS of the newest count: without that limit
+# some 200 categories ARS has since dropped came back with values up to three months old.
+# SESSION_ID is text, YYYYMMDD_HHMMSS_mmm; one that is not falls back to the newest session alone.
+ALC_RUN_DAYS = 7
+_ALC_SINCE = (f"(SELECT COALESCE(TO_VARCHAR(DATEADD(DAY, -{ALC_RUN_DAYS}, "
+              f"TRY_TO_DATE(LEFT(MAX(SESSION_ID), 8), 'YYYYMMDD')), 'YYYYMMDD'), MAX(SESSION_ID)) "
+              f"FROM {_ALC_TBL})")
+
+
+def _alc_latest(a=""):
+    """Predicate keeping each category's newest ARS run; `a` is the table's alias, if it has one."""
+    x = f"{a}." if a else ""
+    return (f"{x}SESSION_ID >= {_ALC_SINCE} AND (NVL({x}MAJ_CAT, ''), {x}SESSION_ID) IN "
+            f"(SELECT NVL(MAJ_CAT, ''), MAX(SESSION_ID) FROM {_ALC_TBL} "
+            f"WHERE SESSION_ID >= {_ALC_SINCE} GROUP BY 1)")
+
+
+_ALC_RUN = (f"FROM {_ALC_TBL} WHERE {_alc_latest()} "
             f"AND NULLIF(TRIM(ART_TYPE_FINAL), '') IS NOT NULL")
 _ALC_TYPE_CLR = (f"(SELECT UPPER(TRIM(ST_CD)) ST, TRY_TO_NUMBER(GEN_ART) GA, UPPER(TRIM(CLR)) C, "
                  f"MAX(TRIM(ART_TYPE_FINAL)) ATF {_ALC_RUN} GROUP BY 1, 2, 3)")
@@ -2020,7 +2039,7 @@ def _gnd_blocks(defn, dims):
 #
 # Asked 03-Dec-2026 ("always pick latest version"): V2RETAIL.BRONZE.ARS_ST_GEN_CLR - the ARS
 # allocation extract the Allocation > ARS Gen x Colour page reads (sf_ars_alloc.ARS_GEN_CLR) - as
-# columns beside the report's sale and stock. ALWAYS THE NEWEST SESSION_ID in the table: an
+# columns beside the report's sale and stock. ALWAYS EACH CATEGORY'S NEWEST RUN (_alc_latest): an
 # allocation run is one decision at one instant, so there is no window or month axis, and a by-DATE
 # report repeats the latest run on every day (like GND).
 #
@@ -2047,7 +2066,7 @@ ALC_MEASURE_GROUPS = {
 ALC_MEASURES = [m for g in ALC_MEASURE_GROUPS.values() for m in g]
 ALC_DIMS = ({"ST_CD", "MAJ_CAT", "DT", "GEN_ART_NUMBER", "NEW_COLOR_CODE"} | set(base.STORE_ATTRS)
             | {base.PLANT_COL} | set(LIVE_HIER_DIMS))
-ALC_NOTE = ("Allocation is the LATEST ARS run (BRONZE.ARS_ST_GEN_CLR, newest session), read at "
+ALC_NOTE = ("Allocation is each category's LATEST ARS run (BRONZE.ARS_ST_GEN_CLR, last 7 days), read at "
             "store x gen article x NEW_COLOR_CODE - the same on every DATE row. Only the row's own "
             "quantities, so they add up at any grain. It fills the rows other measures produce: pick "
             "at least one other measure. Group by NEW_COLOR_CODE (not COLOR). With GEN_ART_NUMBER and "
@@ -2080,7 +2099,7 @@ ALC_ATTR_DIMS = set(base.PROD_ATTRS) | {"GEN_ART_DESC"}
 
 
 def _alc_block(defn, dims):
-    """(sql | None, null_sel, once_by): the latest ARS session grouped to the dims the extract
+    """(sql | None, null_sel, once_by): each category's latest ARS run grouped to the dims the extract
     resolves (never DT), or NULL columns when the report groups / filters on something it cannot.
     once_by: the article descriptors in `dims` (ALC_ATTR_DIMS) - non-empty means the block is keyed
     on the other dims only and must be placed once per key (see ALC_ATTR_DIMS)."""
@@ -2090,7 +2109,11 @@ def _alc_block(defn, dims):
     dconds = defn.get("dim_filters") or []
     used = set(dims) | set(defn["filters"]) | {f["col"] for f in dconds}
     extra = used - ALC_DIMS
-    if extra and not (extra <= ALC_ATTR_DIMS and {"GEN_ART_NUMBER", "NEW_COLOR_CODE"} <= set(dims)):
+    # ART_TYPE_FINAL is the extract's own value at store x gen x colour, so with ST_CD in the rows it
+    # is a descriptor like the rest (23-Dec-2026: it blanked these columns on ST-MJ-GEN-CLR). Without
+    # ST_CD one gen x colour has several types and the quantity cannot be split - still blank.
+    attrs = ALC_ATTR_DIMS | ({ALC_TYPE_COL} if "ST_CD" in dims else set())
+    if extra and not (extra <= attrs and {"GEN_ART_NUMBER", "NEW_COLOR_CODE"} <= set(dims)):
         return None, [f'CAST(NULL AS FLOAT) AS "{c}"' for c in cols], []
     # At gen x colour the hierarchy is a descriptor too: the row takes SEG / DIV / SUB_DIV / SSN off
     # the variant, the block off the category (MIN per MAJ_CAT), and 103 of 55,279 keys disagree on
@@ -2127,7 +2150,7 @@ def _alc_block(defn, dims):
            + ", ".join(f'TRY_TO_DOUBLE(a."{m}") AS "{m}"' for m in meas)
            + f" FROM {ALC_SRC_TBL} a LEFT JOIN {_gnd_cat_map(False)} cm "
            f"ON cm.K = UPPER(TRIM(a.MAJ_CAT)) "
-           f"WHERE a.SESSION_ID = (SELECT MAX(SESSION_ID) FROM {ALC_SRC_TBL}))")
+           f"WHERE {_alc_latest('a')})")
     sel_d = ", ".join(f"{e(c)} AS {c}" for c in dims)
     grp_d = ", ".join(e(c) for c in dims)
     sql = (f"SELECT {sel_d + ', ' if dims else ''}"
@@ -2141,8 +2164,9 @@ def _alc_block(defn, dims):
 # ── ALLOC DISP: the display norm per store x category (asked 14-Dec-2026 for ST-MJ) ─────────────
 #
 # V2RETAIL.AKS_GOLD.VW_ALLOC_DESP_CUR_MONTH (live over AKS_OPS.ALLOC_DESP, Planning > Open Stock >
-# Alloc Disp uploads): one row per ST_CD x MAJ_CAT, the CURRENT calendar month (IST) only - the view
-# does the month filter. Switched 22-Dec-2026 from VW_ALLOC_DESP + "latest MONTH_YEAR", which showed
+# Alloc Disp uploads): one row per ST_CD x MAJ_CAT x MONTH. The CURRENT calendar month (IST) is picked
+# HERE (ADP_MONTH), never left to the view: on 22-Dec-2026 Planning recreated it with ALL months, name
+# unchanged, and the report added DEC + JAN + FEB together (fixed 23-Dec-2026). Switched 22-Dec-2026 from VW_ALLOC_DESP + "latest MONTH_YEAR", which showed
 # FEB-2027 in December once future months were uploaded. Measured then: DEC-2026, 354,879 rows, 642
 # stores x 557 categories, no duplicate keys. EMPTY (blank columns) until the current month is
 # uploaded. A by-DATE report repeats the norm on every day.
@@ -2154,6 +2178,8 @@ def _alc_block(defn, dims):
 # DISP Q / DISP V / FIXTURE add up; DISP CONSIDERATION (a %) and ACC DENSITY are norms, so above
 # store x category they read the simple AVERAGE of the store x category rows under the row.
 ADP_VIEW = "V2RETAIL.AKS_GOLD.VW_ALLOC_DESP_CUR_MONTH"
+ADP_MONTH = ("a.MONTH_ID = TO_NUMBER(TO_CHAR(CONVERT_TIMEZONE('Asia/Kolkata', CURRENT_TIMESTAMP()), "
+             "'YYYYMM'))")
 ADP_PERIOD = "ADP"
 ADP_SUM = ["DISP_Q", "DISP_V", "FIXTURE"]
 ADP_AVG = ["DISP_CONSIDERATION", "ACC_DENSITY"]
@@ -2211,7 +2237,7 @@ def _adp_block(defn, dims):
     src = (f"(SELECT UPPER(TRIM(a.ST_CD)) AS ST_CD, COALESCE(cm.MAJ_CAT, a.MAJ_CAT) AS MAJ_CAT, "
            f"{hier}, " + ", ".join(f'CAST(a."{m}" AS FLOAT) AS "{m}"' for m in meas)
            + f" FROM {ADP_VIEW} a LEFT JOIN {_gnd_cat_map(False)} cm "
-           f"ON cm.K = UPPER(TRIM(a.MAJ_CAT)))")
+           f"ON cm.K = UPPER(TRIM(a.MAJ_CAT)) WHERE {ADP_MONTH})")
     sel_d = ", ".join(f"{e(c)} AS {c}" for c in dims)
     grp_d = ", ".join(e(c) for c in dims)
     agg = lambda m: "AVG" if m in ADP_AVG else "SUM"
@@ -3945,6 +3971,10 @@ def _lift_plan(defn, anchor_sql):
 # GEN_ART_NUMBER x NEW_COLOR_CODE x MAJ_CAT x SEG (247,595 / 247,595 on 22-Dec), 40 KPIs: all of them,
 # the five in DCTR_TD_EXTRA only here, plus the 8 ratio KPIs against DC-MJ's (DCTR_RATIOS) - and DC-MJ's T_DC_MJ_TR as its second table (TC_).
 #
+# READ LIVE FROM THE VIEWS since 23-Dec-2026 (asked for): SILVER.VW_DT_<name>, not the daily copies
+# REPORTING.T_<name> named above. Same KPI columns, so the TR_ / TS_ / TC_ names are unchanged; the views
+# have no SNAPSHOT_DATE / LOAD_TS. Each read works the trend out again (VW_DT_ST_MJ_TR: 82 s, the copy 0.3 s).
+#
 # Not in the builder's catalogue: only the reports in TREND_SETS get it, each from its own table. The
 # table is joined on that report's keys and its figures repeat on each SSN row under them - they are
 # averages and PSF / STR ratios, never re-added. A run grouped without all the keys gets the columns
@@ -4001,7 +4031,7 @@ DCTR_MEASURES = list(DCTR_BY_ID) + list(DCTR_RATIOS) + [DCTR_HV]
 _DCTR_WINS = (("Now (no window)", "NOW"), ("TD", "TD"), ("L7D", "L7D"), ("L30D", "L30D"), ("MTD", "MTD"))
 
 
-def _trend_set(label, table, src_view, keys, missing=(), prefix="TR_", key="dctr_measures",
+def _trend_set(label, table, keys, missing=(), prefix="TR_", key="dctr_measures",
                ratio_to=None, hv=None):
     ms = ([m for m in DCTR_BY_ID if DCTR_BY_ID[m] not in set(missing)] + (list(DCTR_RATIOS) if ratio_to else [])
           + ([DCTR_HV] if hv else []))              # hv needs ratio_to: it reads the ratio KPIs
@@ -4013,8 +4043,8 @@ def _trend_set(label, table, src_view, keys, missing=(), prefix="TR_", key="dctr
             # WITHOUT the key - the report as saved before the section existed - keeps all of them.
             "prefix": prefix, "key": key, "ratio_to": ratio_to, "hv": hv,
             "groups": {g: [m for m in ms if m.split("__")[0] == w] for g, w in _DCTR_WINS},
-            "note": (f"From {table.split('.', 1)[1]} - the day trend report {src_view}, copied daily by "
-                     f"Report Snapshots, its own filters - read for each row's {kx} and repeated on "
+            "note": (f"From {table.split('.', 1)[1]} - the day trend report, worked out live, with "
+                     f"its own filters - read for each row's {kx} and repeated on "
                      f"every row under it. Blank when the report is not grouped by all of {kx}."
                      + (f" The % KPIs are this trend's KPI / the same KPI in {ratio_to['label']} for the "
                         f"row's {' x '.join(ratio_to['keys'])} x 100, blank when that is 0." if ratio_to else "")
@@ -4023,10 +4053,10 @@ def _trend_set(label, table, src_view, keys, missing=(), prefix="TR_", key="dctr
                         "<=25 D, <=50 VV, <=90 V, <=125 N, <=170 H, <=200 HH, >200 G, else NA." if hv else ""))}
 
 
-_TS_ST_MJ = dict(label="ST-MJ Trend", table="V2RETAIL.REPORTING.T_ST_MJ_TR", src_view="VW_DT_ST_MJ_TR",
+_TS_ST_MJ = dict(label="ST-MJ Trend", table="V2RETAIL.SILVER.VW_DT_ST_MJ_TR",
                  keys=["ST_CD", "MAJ_CAT", "SEG"],
                  missing=("L30D AVG-FIX-PER-PC", *DCTR_TD_EXTRA))
-_TS_DC_MJ = dict(label="DC-MJ Trend", table="V2RETAIL.REPORTING.T_DC_MJ_TR", src_view="VW_DT_DC_MJ_TR",
+_TS_DC_MJ = dict(label="DC-MJ Trend", table="V2RETAIL.SILVER.VW_DT_DC_MJ_TR",
                  keys=["DIV", "SUB_DIV", "MAJ_CAT", "SEG"],
                  missing=DCTR_TD_EXTRA)   # TD 0001-AVG-STR added to the snapshot 22-Dec-2026
 # Report slug -> its trend tables, in column order. A report's FIRST table uses TR_ / dctr_measures;
@@ -4035,13 +4065,11 @@ _TS_DC_MJ = dict(label="DC-MJ Trend", table="V2RETAIL.REPORTING.T_DC_MJ_TR", src
 # DC-MJ-GEN-CLR likewise reads DC-MJ's: TC_ / dcmj_tr_measures, asked for 22-Dec-2026).
 TREND_SETS = {
     "dc-mj": [_trend_set(**_TS_DC_MJ)],
-    "dc-mj-gen-clr": [_trend_set("DC-MJ-GEN-CLR Trend", "V2RETAIL.REPORTING.T_DC_MJ_GEN_CLR_TR",
-                                 "VW_DT_DC_MJ_GEN_CLR_TR",
+    "dc-mj-gen-clr": [_trend_set("DC-MJ-GEN-CLR Trend", "V2RETAIL.SILVER.VW_DT_DC_MJ_GEN_CLR_TR",
                                  ["GEN_ART_NUMBER", "NEW_COLOR_CODE", "MAJ_CAT", "SEG"], ratio_to=_TS_DC_MJ, hv="band"),
                       _trend_set(**_TS_DC_MJ, prefix="TC_", key="dcmj_tr_measures")],
     "st-mj": [_trend_set(**_TS_ST_MJ)],
-    "st-mj-gen-clr": [_trend_set("ST-MJ-GEN-CLR Trend", "V2RETAIL.REPORTING.T_ST_MJ_GEN_CLR_TR",
-                                 "VW_DT_ST_MJ_GEN_CLR_TR",
+    "st-mj-gen-clr": [_trend_set("ST-MJ-GEN-CLR Trend", "V2RETAIL.SILVER.VW_DT_ST_MJ_GEN_CLR_TR",
                                  ["ST_CD", "GEN_ART_NUMBER", "NEW_COLOR_CODE", "MAJ_CAT", "SEG"],
                                  missing=("TD 0001-AVG-STK-PSF", *DCTR_TD_EXTRA), ratio_to=_TS_ST_MJ, hv="stock"),
                       _trend_set(**_TS_ST_MJ, prefix="TS_", key="stmj_tr_measures")],
@@ -4057,10 +4085,11 @@ def _dctr_picked(defn, ts):
 
 
 def _dctr_latest(table, keys):
-    """The latest row per key, so a second snapshot day or a repeated key can never fan out the report's rows."""
+    """One row per key, so a repeated key can never fan out the report's rows. DCTR_HIT is 1 on each row:
+    NULL after the LEFT JOIN means the report's row has no line in the trend view."""
     part = ", ".join(f't0."{k}"' for k in keys)
-    return (f"SELECT * FROM {table} t0 QUALIFY ROW_NUMBER() OVER (PARTITION BY {part} "
-            f"ORDER BY t0.SNAPSHOT_DATE DESC, t0.LOAD_TS DESC) = 1")
+    return (f"SELECT t0.*, 1 AS DCTR_HIT FROM {table} t0 "
+            f"QUALIFY ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY 1) = 1")
 
 
 def _dctr_on(a, keys):
@@ -4095,7 +4124,7 @@ def _dctr_one(defn, ts, res):
                 if DCTR_HV_STK not in cols:
                     return "CAST(NULL AS VARCHAR)"
                 low = " AND ".join(f'NVL(t."{DCTR_RATIOS[p]}", 0) < {DCTR_HV_LOW_GP}' for p in DCTR_HV_PCTS)
-                first = (f"WHEN NVL(f.\"{DCTR_HV_STK}\", 0) <= 0 OR t.SNAPSHOT_DATE IS NULL THEN 'NA' "
+                first = (f"WHEN NVL(f.\"{DCTR_HV_STK}\", 0) <= 0 OR t.DCTR_HIT IS NULL THEN 'NA' "
                          f"WHEN {low} THEN 'VV' ")
             return f"CASE {first}WHEN {any_null} THEN 'NA' WHEN {a} = {b7} AND {a} = {b30} THEN {a} ELSE 'NA' END"
         if m in DCTR_RATIOS:
@@ -6413,7 +6442,7 @@ def _master_source(c):
     if c == "ST_CD" or c in base.STORE_ATTRS or c == base.PLANT_COL:
         return base.STORE_TBL, c, ""
     if c == ALC_TYPE_COL:
-        return (_ALC_TBL, c, f" WHERE SESSION_ID = (SELECT MAX(SESSION_ID) FROM {_ALC_TBL})")
+        return (_ALC_TBL, c, f" WHERE {_alc_latest()}")
     prod = base.PROD_KEY_MAP.get(c) or PROD_DIM_MAP.get(c)
     if prod:
         return (base.PROD_NOM_TBL, prod,

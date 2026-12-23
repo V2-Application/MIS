@@ -191,6 +191,29 @@ class Interrupted(unittest.TestCase):
             self.assertEqual(E.close_interrupted(), 0)
 
 
+class SourceDay(unittest.TestCase):
+    """ST-MJ-GEN-CLR is copied for yesterday; every other report still reads its own view."""
+
+    def rep(self, name, mode="EXISTING"):
+        return {"VIEW_DATABASE": "V2RETAIL", "VIEW_SCHEMA": "SILVER", "VIEW_NAME": name, "VIEW_MODE": mode}
+
+    def test_yesterday(self):
+        from datetime import date
+        from unittest import mock
+        from app.report_snapshot import engine
+        with mock.patch("app.routes.sf_mis_report.mis_dated_sql", return_value={"sql": "SELECT 1"}) as f:
+            self.assertEqual(engine.source_of(self.rep("VW_MIS_ST_MJ_GEN_CLR"), "v", date(2026, 12, 23)),
+                             ("(SELECT 1)", "2026-12-22"))
+            self.assertEqual((f.call_args[0][0].slug, f.call_args[0][0].as_of), ("st-mj-gen-clr", "2026-12-22"))
+            self.assertEqual(engine.source_of(self.rep("VW_MIS_ST_MJ_GEN_CLR"), "v", date(2027, 1, 1))[1], "2026-12-31")
+
+    def test_others_keep_their_view(self):
+        from datetime import date
+        from app.report_snapshot import engine
+        for r in (self.rep("VW_MIS_DC_MJ"), self.rep("VW_DT_ST_MJ_GEN_CLR_TR"), self.rep("VW_MIS_ST_MJ_GEN_CLR", "MANAGED")):
+            self.assertEqual(engine.source_of(r, "v", date(2026, 12, 23)), ("v", None))
+
+
 class SourceNames(unittest.TestCase):
     """The picker names each builder's view itself; it must match the builder's own view_name()."""
 
