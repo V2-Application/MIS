@@ -176,8 +176,8 @@ const RXL_PERIOD = 'CM';
 function isDcTrHv(c) { return c === 'TR_NOW__HV_STATUS'; }
 const isDcTrCol = (c) => /^T[RSC]_/.test(c) && c.includes('__');
 const isDcTrPlain = (c) => isDcTrCol(c) && !/_(Q|V)$/.test(c);
-/* st-mj-gen-clr / dc-mj-gen-clr only: AVG SALE / GP PSF as a % of the same KPI of the row's category in the
-   ST-MJ / DC-MJ trend (x 100). */
+/* st-mj-gen-clr, the st-mj-<attribute> and dc-mj-<attribute> reports, dc-mj-gen-clr: AVG SALE / GP PSF as a % of the same KPI of the row's category in the
+   ST-MJ / DC-MJ trend (x 100). st-mj: its own as a % of the same category's in the DC-MJ trend. */
 const isDcTrPct = (c) => isDcTrCol(c) && c.endsWith('_PSF_PCT');
 const dcTrKpi = (k) => k === 'HV_STATUS' ? 'H/V STATUS' : k.replace(/_PCT$/, '%').replace(/_/g, '-');
 const isRxlCol = (c) => c.startsWith('X_') && c.includes('__');
@@ -1053,8 +1053,8 @@ function ResultGrid({ res, busy, scaled, onSort, sortCol, sortDir, conds, onCond
                       + 'category’s GP PSF is negative.'
                     : isDcTrPct(c)
                       ? `${headLabel(c)}  —  this row’s ${dcTrKpi(c.slice(c.indexOf('__') + 2)).slice(0, -1)} in the `
-                      + 'report’s own GEN-CLR trend ÷ the same KPI of its category, × 100: ST-MJ-GEN-CLR divides by the '
-                      + 'ST-MJ trend (ST_CD × MAJ_CAT × SEG), DC-MJ-GEN-CLR by the DC-MJ trend (DIV × SUB_DIV × '
+                      + 'report’s own trend ÷ the same KPI of its category, × 100: ST-MJ-GEN-CLR divides by the '
+                      + 'ST-MJ trend (ST_CD × MAJ_CAT × SEG), as do ST-MJ-RNG-SEG, -CLR, -FAB-MVGR1, -FAB-MVGR2, -FIT, -SZ, -MRP, -WEAVE_01, -WEAVE_02 and -MERGE-VND; ST-MJ, DC-MJ-GEN-CLR and the other DC-MJ-… reports by the DC-MJ trend (all stores, DIV × SUB_DIV × '
                       + 'MAJ_CAT × SEG). Blank where either trend has no such row or the category figure is 0; '
                       + 'where the category figure is negative the % is not meaningful.'
                     : isDcTrCol(c)
@@ -1064,7 +1064,8 @@ function ResultGrid({ res, busy, scaled, onSort, sortCol, sortDir, conds, onCond
                       + 'GEN_ART_NUMBER × NEW_COLOR_CODE × MAJ_CAT × SEG; "ST-MJ TR" columns on '
                       + 'ST-MJ-GEN-CLR read SILVER.VW_DT_ST_MJ_TR per ST_CD × MAJ_CAT × SEG; DC-MJ-GEN-CLR reads '
                       + 'SILVER.VW_DT_DC_MJ_GEN_CLR_TR per GEN_ART_NUMBER × NEW_COLOR_CODE × MAJ_CAT × SEG, and its '
-                      + '"DC-MJ TR" columns SILVER.VW_DT_DC_MJ_TR per DIV × SUB_DIV × MAJ_CAT × SEG (Day Wise Trend reports, '
+                      + '"DC-MJ TR" columns SILVER.VW_DT_DC_MJ_TR per DIV × SUB_DIV × MAJ_CAT × SEG; ST-MJ-RNG-SEG, -CLR, -FAB-MVGR1, -FAB-MVGR2, -FIT, -SZ, -MRP, -WEAVE_01, -WEAVE_02 and '
+                      + '-MERGE-VND read their own SILVER.VW_DT_ST_MJ_*_TR per ST_CD × DIV × SUB_DIV × MAJ_CAT × SEG × that attribute, and the other DC-MJ-… reports their own SILVER.VW_DT_DC_MJ_*_TR per MAJ_CAT × SEG × attribute (Day Wise Trend reports, '
                       + 'worked out live, their own '
                       + 'filters), repeated on each SSN row - an average / ratio, never re-added. Blank '
                       + 'where the trend has no such row, or when the run is not grouped by all the keys.'

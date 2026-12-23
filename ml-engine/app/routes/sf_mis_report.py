@@ -3991,7 +3991,7 @@ DCTR_SRC = ["AVG_FIXTURE", "AVG_DENSITY", "PER_PC_AREA",
             "TD PER-AVG-SALE-Q", "L7D PER-AVG-SALE-Q", "L30D PER-AVG-SALE-Q", "MTD PER-AVG-SALE-Q",
             "TD 0001-AVG-STK-PSF", "L7D 0001-AVG-STK-PSF", "L30D 0001-AVG-STK-PSF", "MTD 0001-AVG-STK-PSF",
             "TD 0001-AVG-STR", "L7D 0001-AVG-STR", "L30D 0001-AVG-STR", "MTD 0001-AVG-STR"]
-# Only T_DC_MJ_GEN_CLR_TR is read for these; every other set lists them as missing.
+# Only T_DC_MJ_GEN_CLR_TR and the _st_mj_attr / _dc_mj_attr views are read for these; every other set lists them as missing.
 DCTR_TD_EXTRA = ("TD 0001-AVG-STK-Q", "TD 0001-AVG-STK-V", "TD TTL-AREA", "TD PER-AVG-SALE-V",
                  "TD PER-AVG-SALE-Q")
 # Stored as TEXT in every table (the trend view formats them); read back as numbers.
@@ -4007,7 +4007,8 @@ def _dctr_id(src):
 
 
 DCTR_BY_ID = {_dctr_id(s): s for s in DCTR_SRC}
-# RATIO KPIs, asked for 22-Dec-2026 on ST-MJ-GEN-CLR and DC-MJ-GEN-CLR only: the row's own trend KPI as a
+# RATIO KPIs, asked for 22-Dec-2026 on ST-MJ-GEN-CLR and DC-MJ-GEN-CLR, then 23-Dec-2026 on ST-MJ (its own
+# T_ST_MJ_TR / T_DC_MJ_TR: the store's category against the same category over all stores): the row's trend KPI as a
 # % of the same KPI of its category - 100 * T_ST_MJ_GEN_CLR_TR / T_ST_MJ_TR (per store), or 100 *
 # T_DC_MJ_GEN_CLR_TR / T_DC_MJ_TR - blank when the category's is 0 or missing. Not a stored column: _dctr_one joins the second table itself, so it does not depend on
 # which second-table (TS_ / TC_) KPIs are picked. Only a set given `ratio_to` has them.
@@ -4059,6 +4060,22 @@ _TS_ST_MJ = dict(label="ST-MJ Trend", table="V2RETAIL.SILVER.VW_DT_ST_MJ_TR",
 _TS_DC_MJ = dict(label="DC-MJ Trend", table="V2RETAIL.SILVER.VW_DT_DC_MJ_TR",
                  keys=["DIV", "SUB_DIV", "MAJ_CAT", "SEG"],
                  missing=DCTR_TD_EXTRA)   # TD 0001-AVG-STR added to the snapshot 22-Dec-2026
+
+
+def _st_mj_attr(name, view, col):
+    """Asked for 23-Dec-2026: store x category x ONE attribute, from that report's own day trend view - all 40
+    KPIs, and its PSFs as a % of the store's whole category in ST-MJ's trend (as ST-MJ-GEN-CLR does). DIV and SUB_DIV are keys because the views group by
+    them: without them 466 of R-SEG's 701,084 rows repeat a key and one of the two would be picked at random."""
+    return [_trend_set(f"{name} Trend", f"V2RETAIL.SILVER.{view}",
+                       ["ST_CD", "DIV", "SUB_DIV", "MAJ_CAT", "SEG", col], ratio_to=_TS_ST_MJ)]
+
+
+def _dc_mj_attr(name, view, col):
+    """Asked for 23-Dec-2026: the same over all stores, its PSFs as a % of the category in DC-MJ's trend. These
+    views do not group by DIV / SUB_DIV: a category under two sub-divisions shows one trend figure on both."""
+    return [_trend_set(f"{name} Trend", f"V2RETAIL.SILVER.{view}", ["MAJ_CAT", "SEG", col], ratio_to=_TS_DC_MJ)]
+
+
 # Report slug -> its trend tables, in column order. A report's FIRST table uses TR_ / dctr_measures;
 # a second one needs its own prefix and key (ST-MJ-GEN-CLR also reads ST-MJ's: TS_ / stmj_tr_measures,
 # asked for 18-Dec-2026 - store x category figures repeated on every gen article x colour under them;
@@ -4068,11 +4085,34 @@ TREND_SETS = {
     "dc-mj-gen-clr": [_trend_set("DC-MJ-GEN-CLR Trend", "V2RETAIL.SILVER.VW_DT_DC_MJ_GEN_CLR_TR",
                                  ["GEN_ART_NUMBER", "NEW_COLOR_CODE", "MAJ_CAT", "SEG"], ratio_to=_TS_DC_MJ, hv="band"),
                       _trend_set(**_TS_DC_MJ, prefix="TC_", key="dcmj_tr_measures")],
-    "st-mj": [_trend_set(**_TS_ST_MJ)],
+    # % KPIs asked for 23-Dec-2026: ST-MJ / DC-MJ. Not / the store's floor (ST-FLR-TR): its PSFs read 0 (HA10, HB05).
+    "st-mj": [_trend_set(**_TS_ST_MJ, ratio_to=_TS_DC_MJ)],
     "st-mj-gen-clr": [_trend_set("ST-MJ-GEN-CLR Trend", "V2RETAIL.SILVER.VW_DT_ST_MJ_GEN_CLR_TR",
                                  ["ST_CD", "GEN_ART_NUMBER", "NEW_COLOR_CODE", "MAJ_CAT", "SEG"],
                                  missing=("TD 0001-AVG-STK-PSF", *DCTR_TD_EXTRA), ratio_to=_TS_ST_MJ, hv="stock"),
                       _trend_set(**_TS_ST_MJ, prefix="TS_", key="stmj_tr_measures")],
+    "st-mj-rng-seg": _st_mj_attr("ST-MJ-R-SEG", "VW_DT_ST_MJ_R_SEG_TR", "REG_SEG"),
+    "st-mj-clr": _st_mj_attr("ST-MJ-CLR", "VW_DT_ST_MJ_CLR_LADIES_TR", "NEW_COLOR_CODE"),  # named so; no ladies filter
+    "st-mj-fab-mvgr1": _st_mj_attr("ST-MJ-FAB-MVGR1", "VW_DT_ST_MJ_FAB_MVGR1_TR", "M_FAB_MAIN_MVGR_1"),
+    "st-mj-fab-mvgr2": _st_mj_attr("ST-MJ-FAB-MVGR2", "VW_DT_ST_MJ_FAB_MVGR2_TR", "M_FAB_MAIN_MVGR_2"),
+    "st-mj-fit": _st_mj_attr("ST-MJ-FIT", "VW_DT_ST_MJ_FIT_TR", "M_FIT"),
+    "st-mj-merge-vnd": _st_mj_attr("ST-MJ-M-VND", "VW_DT_ST_MJ_M_VND_TR", "MERGE_VENDOR_CODE"),
+    "st-mj-sz": _st_mj_attr("ST-MJ-SZ", "VW_DT_ST_MJ_SZ_TR", "NEW_SIZE_DESC"),
+    "st-mj-mrp": _st_mj_attr("ST-MJ-MRP", "VW_DT_ST_MJ_MRP_TR", "MRP"),
+    "st-mj-weave-01": _st_mj_attr("ST-MJ-WEAVE-01", "VW_DT_ST_MJ_WEAVE_01_TR", "M_WEAVE_01"),
+    "st-mj-weave-02": _st_mj_attr("ST-MJ-WEAVE-02", "VW_DT_ST_MJ_WEAVE_02_TR", "M_WEAVE_02"),
+    "dc-mj-body-style": _dc_mj_attr("DC-MJ-BODY-STYLE", "VW_DT_DC_MJ_BODY_STYLE_TR", "M_BODY_STYLE"),
+    "dc-mj-clr": _dc_mj_attr("DC-MJ-CLR", "VW_DT_DC_MJ_CLR_TR", "NEW_COLOR_CODE"),
+    "dc-mj-fab-mvgr-01": _dc_mj_attr("DC-MJ-FAB-MVGR-01", "VW_DT_DC_MJ_FAB_MVGR_01_TR", "M_FAB_MAIN_MVGR_1"),
+    "dc-mj-fab-mvgr-02": _dc_mj_attr("DC-MJ-FAB-MVGR-02", "VW_DT_DC_MJ_FAB_MVGR_02_TR", "M_FAB_MAIN_MVGR_2"),
+    "dc-mj-fit": _dc_mj_attr("DC-MJ-FIT", "VW_DT_DC_MJ_FIT_TR", "M_FIT"),
+    "dc-mj-merge-vnd": _dc_mj_attr("DC-MJ-MERGE-VND", "VW_DT_DC_MJ_MERGE_VND_TR", "MERGE_VENDOR_CODE"),
+    "dc-mj-mrp": _dc_mj_attr("DC-MJ-MRP", "VW_DT_DC_MJ_MRP_TR", "MRP"),
+    "dc-mj-rng-seg": _dc_mj_attr("DC-MJ-RNG-SEG", "VW_DT_DC_MJ_RNG_SEG_TR", "REG_SEG"),
+    "dc-mj-sz": _dc_mj_attr("DC-MJ-SZ", "VW_DT_DC_MJ_SZ_TR", "NEW_SIZE_DESC"),
+    # M_WEAVE_01 / _02 are other attributes than M_WEAVE_1 / _2 (print types), which these trends first grouped by.
+    "dc-mj-weave-01": _dc_mj_attr("DC-MJ-WEAVE-01", "VW_DT_DC_MJ_WEAVE_01_TR", "M_WEAVE_01"),
+    "dc-mj-weave-02": _dc_mj_attr("DC-MJ-WEAVE-02", "VW_DT_DC_MJ_WEAVE_02_TR", "M_WEAVE_02"),
 }
 DCTR_SLUGS = set(TREND_SETS)
 # Every definition key a trend section can write - _clean_def keeps each (absent stays absent).
