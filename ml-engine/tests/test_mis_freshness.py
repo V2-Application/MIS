@@ -113,6 +113,30 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(m.judge(src(every_day=True), self.now, days=d)["status"], "LATE")
         self.assertEqual(m.judge(src(), self.now, days=d)["status"], "OK")
 
+    def test_missing_day_empty_at_feed_is_not_late(self):
+        # GRC_DAILY_SNAP 20-Dec-2026: no vendor GRC was posted, so there was nothing to snapshot.
+        s = src(every_day=True, feed=("SILVER.F", "D"))
+        gap = D(2026, 12, 12)
+        d = days(D(2026, 12, 5), 9, skip={gap})
+        feed = {r["d"]: 10 for r in d}
+        v = m.judge(s, self.now, days=d, feed_days=feed)
+        self.assertEqual((v["status"], v["badDays"]), ("OK", 0))
+        self.assertTrue(any("12-Dec has no rows at source" in r for r in v["reasons"]))
+        # Rows at the feed, or a feed that was not read / came back empty: still a problem.
+        v = m.judge(s, self.now, days=d, feed_days={**feed, gap: 349})
+        self.assertEqual((v["status"], v["reasons"]), ("LATE", ["12-Dec is missing (349 rows at source)"]))
+        for f in (None, {}):
+            self.assertEqual(m.judge(s, self.now, days=d, feed_days=f)["status"], "LATE")
+
+    def test_newest_day_empty_at_feed(self):
+        s = src(every_day=True, feed=("SILVER.F", "D"))
+        d = days(D(2026, 12, 4), 9)                                  # ends 12-Dec, 13-Dec expected
+        feed = {r["d"]: 10 for r in d}
+        self.assertEqual(m.judge(s, self.now, days=d, feed_days=feed)["status"], "OK")
+        self.assertEqual(m.judge(s, self.now, days=d, feed_days={**feed, D(2026, 12, 13): 5})["status"], "LATE")
+        # Two empty days in a row may be the feed itself stopped.
+        self.assertEqual(m.judge(s, self.now, days=d[:-1], feed_days=feed)["status"], "STALE")
+
     def test_event_dated_tables_skip_volume(self):
         d = days(D(2026, 12, 5), 9, override={D(2026, 12, 13): {"st": 15, "n": 10}})
         self.assertEqual(m.judge(src(volume=False), self.now, days=d)["status"], "OK")

@@ -108,7 +108,7 @@ def _date(col):
 
 
 def S(key, group, table, *, day=None, store=None, where=None, lag=1, due="06:00", max_age_h=None,
-      alter_of=None, info=False, volume=True, every_day=False, pages=(), note=""):
+      alter_of=None, info=False, volume=True, every_day=False, feed=None, pages=(), note=""):
     """One watched source. `day` is (expression, prefilter-builder) or None for a table that
     carries no usable business date - those are judged on LAST CHANGED against max_age_h.
 
@@ -116,10 +116,12 @@ def S(key, group, table, *, day=None, store=None, where=None, lag=1, due="06:00"
                 whose date is an EVENT date (an HU's date, a posting to a DC), where the count
                 swings by nature - measured ZWM_HU_BIN 15..23 plants a day, 99k..360k rows.
     every_day - a snapshot or fact that must hold EVERY calendar day, so a day missing inside the
-                window is reported, not just a late newest day."""
+                window is reported, not just a late newest day.
+    feed      - (table, date column) an every_day table is copied from. A missing day is asked of the
+                feed: empty there too = nothing happened that day, a remark and not a problem."""
     return {"key": key, "group": group, "table": table, "day": day, "store": store, "where": where,
             "lag": lag, "due": due, "max_age_h": max_age_h, "alter_of": alter_of or table,
-            "info": info, "volume": volume, "every_day": every_day,
+            "info": info, "volume": volume, "every_day": every_day, "feed": feed,
             "pages": [P[p] for p in pages], "note": note}
 
 
@@ -170,7 +172,9 @@ SOURCES = [
       due="03:00", pages=("po", "pop", "cc", "rep"),
       note="Open PO book, Snowflake task 02:15 IST. Replaced BRONZE.ST_VAR_PO on 05-Nov-2026."),
     S("grc_snap", "PO & GRC", "GOLD.GRC_DAILY_SNAP", day=_date("SNAP_DATE"), every_day=True, due="05:00",
-      pages=("po", "rep"), note="GRC lines, Snowflake task 04:00 IST. Replaced BRONZE.ST_VAR_PO_GRC."),
+      feed=("SILVER.GRC_LIVE_HR", "POSTING_DATE_DT"),
+      pages=("po", "rep"), note="GRC lines, Snowflake task 04:00 IST. Replaced BRONZE.ST_VAR_PO_GRC. "
+                                "A day with no vendor GRC (20-Dec-2026) has no rows, and is not late."),
     S("grc_mis", "PO & GRC", "BRONZE.MATDOC", day=_text_ymd("BUDAT"), store="WERKS", due="06:00",
       pages=("rep", "mj", "cc", "var"),
       note="Material documents - the source of SILVER.VW_GRC_REPORT_AKA (MIS GRC) and store 311 receipts."),
@@ -251,10 +255,19 @@ def fallback_sql(src, today):
             f"WHERE D <= '{today.isoformat()}'")
 
 
-def judge(src, now, *, days=None, last_changed=None, fallback_day=None, error=None):
+def feed_sql(src, today):
+    table, col = src["feed"]
+    since = today - dt.timedelta(days=WINDOW_DAYS - 1)
+    return (f"SELECT {col}::date D, COUNT(*) N FROM {_fq(table)} "
+            f"WHERE {col} >= '{since.isoformat()}' AND {col} <= '{today.isoformat()}' GROUP BY 1")
+
+
+def judge(src, now, *, days=None, last_changed=None, fallback_day=None, error=None, feed_days=None):
     """Turn what was read into a verdict. Pure - no Snowflake - so it is what the tests exercise.
 
     days: list of {"d": date, "n": int, "st": int|None} from profile_sql, any order.
+    feed_days: {date: rows} the feed holds, or None when it was not (or could not be) read - then a
+    missing day stays a problem.
     """
     today = now.date()
     out = {"status": "OK", "reasons": [], "dataDay": None, "expectedDay": None, "behindDays": None,
@@ -280,6 +293,11 @@ def judge(src, now, *, days=None, last_changed=None, fallback_day=None, error=No
             out["reasons"].append(f"No data in the last {FALLBACK_DAYS} days")
         else:
             behind = (exp - latest).days
+            quiet = []                                        # days empty at the feed as well
+            # Only ONE empty newest day is excused: two in a row may be the feed itself stopped.
+            if behind == 1 and feed_days and not feed_days.get(exp):
+                quiet.append(exp)
+                behind = 0
             out["behindDays"] = max(behind, 0)
             if behind >= 2:
                 out["status"] = "STALE"
@@ -318,13 +336,18 @@ def judge(src, now, *, days=None, last_changed=None, fallback_day=None, error=No
                 d = start
                 while d <= min(exp, latest):
                     if d not in have:
-                        bad.append(f"{d:%d-%b} is missing")
+                        if feed_days and not feed_days.get(d):
+                            quiet.append(d)
+                        else:
+                            n = (feed_days or {}).get(d)
+                            bad.append(f"{d:%d-%b} is missing" + (f" ({n:,} rows at source)" if n else ""))
                     d += dt.timedelta(days=1)
             if bad:
                 out["reasons"].extend(bad)
                 out["badDays"] = len(bad)
                 if out["status"] == "OK":
                     out["status"] = "LATE"
+            out["reasons"].extend(f"{d:%d-%b} has no rows at source either - nothing to load" for d in sorted(quiet))
         if out["futureRows"]:
             out["reasons"].append(f"{out['futureRows']:,} rows dated after today (ignored)")
     else:
@@ -380,9 +403,16 @@ def _probe(src, today):
             if not any(d["d"] <= today for d in days):
                 r = _rows(cur, fallback_sql(src, today))
                 fb = r[0]["D"] if r and r[0]["D"] else None
+            feed = None
+            have = {d["d"] for d in days}
+            if src["feed"] and any(today - dt.timedelta(days=i) not in have for i in range(1, WINDOW_DAYS)):
+                try:
+                    feed = {r["D"]: int(r["N"]) for r in _rows(cur, feed_sql(src, today))}
+                except Exception as e:                        # noqa: BLE001 - the day then stays flagged
+                    logger.warning("[mis-freshness] %s feed check failed: %s", src["table"], e)
         finally:
             conn.close()
-        return {"days": days, "fallback": fb, "ms": round((time.time() - t0) * 1000)}
+        return {"days": days, "fallback": fb, "feed": feed, "ms": round((time.time() - t0) * 1000)}
     except Exception as e:                                    # noqa: BLE001
         logger.warning("[mis-freshness] %s probe failed: %s", src["table"], e)
         return {"error": str(e)[:240], "ms": round((time.time() - t0) * 1000)}
@@ -407,7 +437,7 @@ def run_check():
         p = probes.get(s["key"], {})
         v = judge(s, now, days=p.get("days"), fallback_day=p.get("fallback"),
                   last_changed=lc["at"] if lc else None,
-                  error=p.get("error"))
+                  error=p.get("error"), feed_days=p.get("feed"))
         items.append({
             "key": s["key"], "group": s["group"], "table": s["table"],
             "changedOf": s["alter_of"] if s["alter_of"] != s["table"] else None,
