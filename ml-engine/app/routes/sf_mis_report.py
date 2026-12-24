@@ -1527,8 +1527,12 @@ def _win_spec(key):
 
 def _win_refresh(cur, key):
     """Rebuild one stored copy from its day trend report. CREATE OR REPLACE swaps it in one step,
-    so a run reading it mid-refresh sees the old copy or the new one, never half of either. A KPI
-    the report's definition no longer carries is copied as NULL rather than failing the build."""
+    so a run reading it mid-refresh sees the old copy or the new one, never half of either.
+
+    The copy asks for ITS OWN KPIs, whatever the report shows. It used to copy a KPI the saved report
+    did not carry as NULL: both reports were re-saved with the SPACE SUMMARY (SP_X_*) KPIs around
+    17-Dec-2026 and every W_ / Z_ column went blank. The report still decides everything else -
+    filters, stock tags, plants."""
     from . import sf_day_trend as trend
     from . import sf_day_trend_report as dtr
     slug, tbl, dim2, cols, _st = _win_spec(key)
@@ -1539,9 +1543,11 @@ def _win_refresh(cur, key):
         raise HTTPException(404, f"Day trend report '{slug}' not found")
     src = json.loads(row[0]) if row[0] else {}
     src["group_by"] = ["ST_CD", dim2]
-    have = {str(m).upper() for m in src.get("measures") or []}
-    sel = ", ".join((f'"{v}"' if m in have else "CAST(NULL AS FLOAT)") + f" AS {c}"
-                    for c, m, v in cols)
+    need = list(dict.fromkeys(m for _c, m, _v in cols))
+    # A saved condition on a KPI needs that KPI in the build too.
+    src["measures"] = need + ([m for m in src.get("measures") or [] if str(m).upper() not in need]
+                              if src.get("col_filters") else [])
+    sel = ", ".join(f'"{v}" AS {c}' for c, _m, v in cols)
     cur.execute(f"CREATE OR REPLACE TABLE {tbl} AS "
                 f"SELECT UPPER(TRIM(ST_CD)) ST_CD, UPPER(TRIM({dim2})) {dim2}, {sel}, "
                 f"{_dtw_latest_day_sql()} AS AS_OF, CURRENT_TIMESTAMP() LOADED_AT "

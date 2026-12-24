@@ -1901,15 +1901,20 @@ MIS_SNAP_TIMEOUT_MS = (int(os.getenv("MIS_SNAP_TIMEOUT_S", "7200")) + 600) * 100
 log = logging.getLogger("dumps")
 
 
-def mis_snapshot(job, defn, frm, to):
-    """{table, columns, rows, reused, ...} for this dump's report, or None (the dump then runs live)."""
+def mis_snapshot(job, defn, frm, to, slug=None):
+    """{table, columns, rows, reused, ...} for this dump's report, or None (the dump then runs live).
+
+    THE SLUG GOES WITH THE DEFINITION on every snapshot / export of a dump: the engine adds a report's
+    own extras (the TR_ / TS_ / TC_ trend columns, sf_mis_report.TREND_SETS) by slug only. Until
+    24-Dec-2026 it was not sent, so those columns were on the page and in the view but in no dump.
+    All calls of one dump must agree, or the exports would not find the snapshot built here."""
     from ..routes import mis_snapshot as S
     if not S.ENABLED:
         return None
     prev = job.get("current")
     job["current"] = f"building the report once ({frm} -> {to})"
     try:
-        snap = mis_post_json("/sf-mis-report/snapshot", {"definition": defn, "from_date": frm, "to_date": to},
+        snap = mis_post_json("/sf-mis-report/snapshot", {"slug": slug, "definition": defn, "from_date": frm, "to_date": to},
                              timeout_ms=MIS_SNAP_TIMEOUT_MS)
     except Exception as e:  # noqa: BLE001
         job["errors"].append(_clip(f"snapshot not built ({_err_msg(e)}) - exported live instead"))
@@ -1955,7 +1960,7 @@ def snap_scope(snap, colFilters, filters=None):
     return snap["defn"], list(colFilters or []) + list(snap.get("pre") or []) + sl
 
 
-def mis_dump_snapshot(job, base_defn, defn, filters, frm, to):
+def mis_dump_snapshot(job, base_defn, defn, filters, frm, to, slug=None):
     """The snapshot this dump reads, with the definition it was built from ("defn") and the
     conditions that narrow it to this schedule ("pre"); None = the dump runs live.
 
@@ -1973,11 +1978,11 @@ def mis_dump_snapshot(job, base_defn, defn, filters, frm, to):
         gb = {js_str(c) for c in (base_defn.get("group_by") or [])}
         saved = base_defn.get("filters") or {}
         if all(k in gb and k not in saved for k in filters):
-            s = mis_snapshot(job, base_defn, frm, to)
+            s = mis_snapshot(job, base_defn, frm, to, slug)
             pre = snap_slice(s, filters)
             if pre is not None:
                 return {**s, "defn": base_defn, "pre": pre}
-    s = mis_snapshot(job, defn, frm, to)
+    s = mis_snapshot(job, defn, frm, to, slug)
     return {**s, "defn": defn, "pre": []} if s else None
 
 
@@ -1987,10 +1992,10 @@ def mis_write_file(job, *, defn, slug, frm, to, filters, colFilters, suffix, use
     sc = snap_scope(snap, colFilters, filters)
     if sc is not None:
         # Template too: it pours /run's rows, and /run reads the snapshot the same way /export does.
-        body = {"definition": sc[0], "from_date": frm, "to_date": to, "col_filters": sc[1],
+        body = {"slug": slug, "definition": sc[0], "from_date": frm, "to_date": to, "col_filters": sc[1],
                 "use_snapshot": True}
     else:
-        body = {"definition": {**defn, "filters": {**(defn.get("filters") or {}), **(filters or {})}},
+        body = {"slug": slug, "definition": {**defn, "filters": {**(defn.get("filters") or {}), **(filters or {})}},
                 "from_date": frm, "to_date": to, "col_filters": colFilters or []}
     stem = f"{file_head(job, slug)}_{frm}_to_{to}{'__' + suffix if suffix else ''}"
     out_path = os.path.join(base, f"{stem}.{'xlsx' if useTemplate else 'csv'}")
@@ -2151,7 +2156,7 @@ def csv_fields(s: str) -> list:
 def mis_slice_export(job, *, defn, slug, frm, to, colFilters, levels, base, expect=None, keepTotal=False,
                      snap=False) -> int:
     """_misSliceExport: ONE export sorted by the levels, cut into one CSV per combination."""
-    body = {"definition": defn, "from_date": frm, "to_date": to, "col_filters": colFilters or [],
+    body = {"slug": slug, "definition": defn, "from_date": frm, "to_date": to, "col_filters": colFilters or [],
             "order_first": levels}
     if snap:
         body["use_snapshot"] = True
@@ -2269,13 +2274,13 @@ def mis_slice_export(job, *, defn, slug, frm, to, colFilters, levels, base, expe
     return written
 
 
-def mis_pack_plan(defn, level, frm, to, colFilters, cap, snap=None):
+def mis_pack_plan(defn, level, frm, to, colFilters, cap, snap=None, slug=None):
     body = {"definition": defn, "columns": [level], "from_date": frm, "to_date": to,
             "col_filters": colFilters or [], "with_counts": True}
     if snap:
         # Counted off the snapshot (the live count runs the whole report once more). Only the
         # schedule's own narrowing goes along: the live count reads dimension conditions only.
-        body.update({"definition": snap["defn"], "col_filters": list(snap.get("pre") or []),
+        body.update({"slug": slug, "definition": snap["defn"], "col_filters": list(snap.get("pre") or []),
                      "use_snapshot": True})
     j = mis_post("/sf-mis-report/values", body).json()
     combos, counts = j.get("combos") or [], j.get("counts") or []
@@ -2321,7 +2326,7 @@ def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filter
     lv = [x for x in (levels or []) if truthy(x)]
     # Build the report ONCE - CSV, template and packed alike - and read every file of the dump out
     # of it. None = the old live path throughout.
-    snap = mis_dump_snapshot(job, base_defn, defn, filters, frm, to)
+    snap = mis_dump_snapshot(job, base_defn, defn, filters, frm, to, slug)
     wf = dict(defn=defn, slug=slug, frm=frm, to=to, colFilters=colFilters, useTemplate=use_template, base=out_dir,
               snap=snap)
     if not lv:
@@ -2331,7 +2336,7 @@ def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filter
     elif packRows:
         cap = MIS_PACK_TEMPLATE_ROWS if use_template else MIS_PACK_CSV_ROWS
         level = lv[0]
-        packs = mis_pack_plan(defn, level, frm, to, colFilters, cap, snap=snap)
+        packs = mis_pack_plan(defn, level, frm, to, colFilters, cap, snap=snap, slug=slug)
         if not packs:
             job["errors"].append(f"{level}: no values in this range - nothing written")
         job["total"] = len(packs)
