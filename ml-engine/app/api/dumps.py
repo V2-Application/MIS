@@ -1190,6 +1190,9 @@ def _run_day_trend_dump(job_id, *, base, days, groupBy, stockTags, measures, col
         measures = d.get("measures") or []
         colFilters = {**(colFilters or {}), **(d.get("filters") or {})}
     defn = (rep.get("definition") or {}) if rep else {}
+    # A row per date (sf_day_trend_vertical): exported once per value. Packing counts rows without the
+    # days, and the one-pass split is the side-by-side sheet's.
+    vertical = defn.get("layout") == "vertical"
     period = "month" if rep and defn.get("period") == "month" else "day"
     if period == "month":
         n = max(1, min(parse_int(defn.get("months", UNDEF)) or 3, (params.get("maxMonths") or 18) + 1))
@@ -1215,6 +1218,8 @@ def _run_day_trend_dump(job_id, *, base, days, groupBy, stockTags, measures, col
         scope["v2r_plants"] = defn.get("v2r_plants") if defn.get("v2r_plants") else None
         scope["store_only"] = truthy(defn.get("store_only"))
         scope["stock_total"] = defn.get("stock_total") or "add"
+        if vertical:
+            scope["layout"] = "vertical"
         if defn.get("avg_fixture") not in (None, ""):
             scope["avg_fixture"] = defn.get("avg_fixture")
         if defn.get("dim_filters"):
@@ -1243,18 +1248,18 @@ def _run_day_trend_dump(job_id, *, base, days, groupBy, stockTags, measures, col
         job["current"] = f"{frm} .. {js_str(to)}"
         if write(None, ""):
             job["files"] = 1
-    elif not (packRows and dump_packed(job, level=lv[0], write=write, values=lambda: mis_post(
+    elif not (packRows and not vertical and dump_packed(job, level=lv[0], write=write, values=lambda: mis_post(
             "/sf-day-trend/values", {"period": period, "from_date": frm, "to_date": to, "columns": [lv[0]],
                                      "filters": colFilters, "dim_conds": scope.get("dim_conds") or None,
                                      "group_by": scope.get("group_by") or []}).json())):
         sliced = False
         try:
             body = {**scope, "filters": colFilters if colFilters else None}
-            n = day_trend_slice_export(job, body=body, ext=ext, head=file_head(job, head_name), frm=frm,
+            n = 0 if vertical else day_trend_slice_export(job, body=body, ext=ext, head=file_head(job, head_name), frm=frm,
                                        to=js_str(to), levels=lv, out_dir=out_dir)
             job["files"] += n
-            sliced = True
-            if not n and not job.get("cancel") and not job["errors"]:
+            sliced = not vertical
+            if sliced and not n and not job.get("cancel") and not job["errors"]:
                 job["errors"].append(f"{' + '.join(lv)}: no values in this window - nothing written")
         except Exception as e:  # noqa: BLE001
             job["errors"].append(_clip(f"{_err_msg(e)} - fell back to one export per value"))

@@ -49,6 +49,7 @@ from pydantic import BaseModel
 from . import sf_var_combined as base
 from . import sf_vert_inv_art as art
 from . import sf_day_trend as trend
+from . import sf_day_trend_vertical as vert
 from . import sf_day_rxl as rxl
 
 router = APIRouter()
@@ -128,6 +129,11 @@ def _clean_def(d):
         # the GND snapshot band, which has no day or month in it and so fits either period.
         meas = [m for m in meas if m in trend.RAW_LABEL or m in trend.GND_MEAS
                 or m in trend.SPACE_ROW_KEYS]
+    # VERTICAL (26-Dec-2026): a row per date, so only what belongs to one day, and never Month.
+    vertical = str(d.get("layout") or "").strip().lower() == vert.LAYOUT
+    if vertical:
+        period = "day"
+        meas = [m for m in trend.SALE_MEASURES if m in want and m in vert.MEASURES]
     # Both are required: the Day Wise Trend engine reads an empty pick as its 0001 + 0006 / sale
     # default, so a report saved "without" either would silently show the default instead.
     if not tags:
@@ -156,6 +162,8 @@ def _clean_def(d):
     # CONDITIONS, the MIS Reports panel's shape: dim_filters on any dimension (WHERE, inside the
     # scan), col_filters on a measure id from sf_day_trend.meas_cond_ids (sale = window total,
     # stock = the last day).
+    if vertical and d.get("col_filters"):
+        raise HTTPException(400, "Conditions on a measure are not available in the vertical layout - remove them")
     meas_ok = {i for i, _l in trend.meas_cond_ids(tags, meas)}
 
     def conds(rows, ok, what):
@@ -180,6 +188,8 @@ def _clean_def(d):
         out_space["sale_offer"] = [m for m in trend.SALE_MEASURES
                                    if (m in offer or m in meas) and m not in trend.SPACE_KEYS
                                    and m not in (trend.SPACE_MEAS, trend.SPACE_DAY_MEAS)]
+    if vertical:
+        out_space["layout"] = vert.LAYOUT
     return {**out_space,
             "group_by": gb, "stock_tags": tags, "measures": meas, "filters": flt,
             "dim_filters": conds(d.get("dim_filters"), lambda c: c in trend.ALL_DIMS, "a dimension"),

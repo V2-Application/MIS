@@ -562,6 +562,7 @@ class TrendReq(BaseModel):
     period: str = "day"
     # 'trend' (default) or 'mrst' - the MRST_MAJ_GEN_ART-CLR-PSF workbook's layout at store x
     # variant article (sf_day_trend_mrst). Day range only; group_by / measures do not apply.
+    # 'vertical' - one row per grain tuple x DATE instead of a block per day (sf_day_trend_vertical).
     layout: Optional[str] = None
     from_date: Optional[str] = None
     to_date: Optional[str] = None
@@ -895,6 +896,53 @@ def space_sum_exprs(xl, fix, den, key, wd, in_mtd):
     return out
 
 
+def space_inputs(req, dims):
+    """(AVG-FIXTURE, AVG-DENSITY) of a row as SQL; they read the fx / cd joins of space_joins."""
+    fix = avg_fixture(getattr(req, "avg_fixture", None))
+    if "ST_CD" in dims:                  # the row's own store (the fx join)
+        fix = f"NVL(fx.APF, {fix})"
+    return fix, ("cd.DEN" if "MAJ_CAT" in dims else "NULL::NUMBER(18,4)")
+
+
+def space_row_sql(fix, den):
+    """{SPACE_ROW key: SQL} - the three per-row SPACE columns."""
+    return {"SP_AVG_FIXTURE": f"{fix}::NUMBER(18,4)", "SP_AVG_DENSITY": den,
+            "SP_PER_PC_AREA": f"IFF(NVL({den},0) = 0, 0, ROUND({fix} / {den}, 6))"}
+
+
+def space_joins(dims, ref):
+    """The fx (store) and cd (MAJ_CAT) joins; `ref(dim)` is the row's own value of a dimension."""
+    out = ""
+    if "ST_CD" in dims:
+        # One row per store, so this cannot fan a row out either. 0 = not set in the master.
+        out += (f" LEFT JOIN (SELECT UPPER(TRIM(ST_CD)) SK, "
+                f"IFF(AVG_AREA_PER_FIX > 0, AVG_AREA_PER_FIX, NULL)::NUMBER(18,6) APF "
+                f"FROM {base.STORE_TBL} QUALIFY ROW_NUMBER() OVER (PARTITION BY "
+                f"UPPER(TRIM(ST_CD)) ORDER BY UPDATED_AT DESC NULLS LAST) = 1) fx "
+                f'ON fx.SK = UPPER(TRIM({ref("ST_CD")}))')
+    if "MAJ_CAT" in dims:
+        # One row per MAJ_CAT, so the LEFT JOIN cannot fan a row out (or change the count).
+        out += (f" LEFT JOIN (SELECT UPPER(TRIM(MJ)) MK, "
+                f"TRY_TO_NUMBER(AVG_DENSCITY::VARCHAR) DEN FROM {CO_DENSITY_TBL} "
+                f"WHERE NULLIF(TRIM(MJ), '') IS NOT NULL QUALIFY ROW_NUMBER() OVER "
+                f"(PARTITION BY UPPER(TRIM(MJ)) ORDER BY TRY_TO_NUMBER(ID::VARCHAR) DESC "
+                f"NULLS LAST) = 1) cd "
+                f'ON cd.MK = UPPER(TRIM({ref("MAJ_CAT")}))')
+    return out
+
+
+def space_day_sql(c, sq, sv, gm, tq, tv, ppc):
+    """One SPACE day column from that day's sale qty / value / GM and total stock qty / value."""
+    area = f"(({sq} + {tq}) * {ppc})"
+    if c == "SALE_AREA":
+        return f"ROUND({area}, 4)"
+    if c == STR_K_COL:
+        return (f"IFF({tv} <= 0, '0', IFF({sv} <= 0, 'K', "
+                f"TO_VARCHAR(ROUND(DIV0({tv}, {sv} - {gm}), 4))))")
+    num = {"SALE_PSF": sv, "GP_PSF": gm, "TTL_STK_PSF": tv}[c]
+    return f"IFF({area} > 0, ROUND({num} / {area}, 4), 0)"
+
+
 def _build(req, view=False, stage1=None):
     """(sql, count_sql, columns, days, dims, tags, measures).
 
@@ -1226,12 +1274,8 @@ def _build(req, view=False, stage1=None):
     # and IFERROR(fixture / density, 0).
     space = any(k in meas for k in SPACE_KEYS)
     if space:
-        fix = avg_fixture(getattr(req, "avg_fixture", None))
-        if "ST_CD" in dims:                  # the row's own store (the fx join below)
-            fix = f"NVL(fx.APF, {fix})"
-        den = ('cd.DEN' if "MAJ_CAT" in dims else "NULL::NUMBER(18,4)")
-        row_expr = {"SP_AVG_FIXTURE": f"{fix}::NUMBER(18,4)", "SP_AVG_DENSITY": den,
-                    "SP_PER_PC_AREA": f"IFF(NVL({den},0) = 0, 0, ROUND({fix} / {den}, 6))"}
+        fix, den = space_inputs(req, dims)
+        row_expr = space_row_sql(fix, den)
         for k, n, _v in space_cols(meas):
             expr_of[n] = row_expr[k]
         if xl:
@@ -1257,14 +1301,7 @@ def _build(req, view=False, stage1=None):
         k = key[d]
         sq, sv, gm = (f'NVL(sa."__X{x}_{k}",0)' for x in ("SQ", "SV", "GM"))
         tq, tv = (f'NVL(st."__X{x}_{k}",0)' for x in ("TQ", "TV"))
-        area = f"(({sq} + {tq}) * {ppc})"
-        if c == "SALE_AREA":
-            return f"ROUND({area}, 4)"
-        if c == STR_K_COL:
-            return (f"IFF({tv} <= 0, '0', IFF({sv} <= 0, 'K', "
-                    f"TO_VARCHAR(ROUND(DIV0({tv}, {sv} - {gm}), 4))))")
-        num = {"SALE_PSF": sv, "GP_PSF": gm, "TTL_STK_PSF": tv}[c]
-        return f"IFF({area} > 0, ROUND({num} / {area}, 4), 0)"
+        return space_day_sql(c, sq, sv, gm, tq, tv, ppc)
 
     for d in days:
         for c in blocks:
@@ -1296,21 +1333,8 @@ def _build(req, view=False, stage1=None):
 
     joined = f"{sale} sa FULL OUTER JOIN {stk} st ON {on}"
     count_from = joined
-    if space and "ST_CD" in dims:
-        # One row per store, so this cannot fan a row out either. 0 = not set in the master.
-        joined += (f" LEFT JOIN (SELECT UPPER(TRIM(ST_CD)) SK, "
-                   f"IFF(AVG_AREA_PER_FIX > 0, AVG_AREA_PER_FIX, NULL)::NUMBER(18,6) APF "
-                   f"FROM {base.STORE_TBL} QUALIFY ROW_NUMBER() OVER (PARTITION BY "
-                   f"UPPER(TRIM(ST_CD)) ORDER BY UPDATED_AT DESC NULLS LAST) = 1) fx "
-                   f'ON fx.SK = UPPER(TRIM(COALESCE(sa."ST_CD", st."ST_CD")))')
-    if space and "MAJ_CAT" in dims:
-        # One row per MAJ_CAT, so the LEFT JOIN cannot fan a row out (or change the count).
-        joined += (f" LEFT JOIN (SELECT UPPER(TRIM(MJ)) MK, "
-                   f"TRY_TO_NUMBER(AVG_DENSCITY::VARCHAR) DEN FROM {CO_DENSITY_TBL} "
-                   f"WHERE NULLIF(TRIM(MJ), '') IS NOT NULL QUALIFY ROW_NUMBER() OVER "
-                   f"(PARTITION BY UPPER(TRIM(MJ)) ORDER BY TRY_TO_NUMBER(ID::VARCHAR) DESC "
-                   f"NULLS LAST) = 1) cd "
-                   f'ON cd.MK = UPPER(TRIM(COALESCE(sa."MAJ_CAT", st."MAJ_CAT")))')
+    if space:
+        joined += space_joins(dims, lambda d: f'COALESCE(sa."{d}", st."{d}")')
     if gnd or final:
         # WHICH store x categories / store x divisions each row covers: every one the sheet's own
         # scans read - the SAME date span (the windows reach back up to 30 days) and the same grain
@@ -1453,7 +1477,7 @@ def view_body(defn):
     else:
         n = max(1, min(int(defn.get("days") or DEFAULT_DAYS), MAX_DAYS - 1))
         frm = (to - timedelta(days=n)).isoformat()      # last N days = To - N (see DEFAULT_DAYS)
-    req = TrendReq(period=period, from_date=frm, to_date=VIEW_NOMINAL_TO,
+    req = TrendReq(period=period, from_date=frm, to_date=VIEW_NOMINAL_TO, layout=defn.get("layout"),
                    group_by=defn.get("group_by"), stock_tags=defn.get("stock_tags"),
                    measures=defn.get("measures"), filters=defn.get("filters") or None,
                    v2r_plants=defn.get("v2r_plants") or None,
@@ -1462,6 +1486,9 @@ def view_body(defn):
                    avg_fixture=defn.get("avg_fixture"),
                    dim_conds=defn.get("dim_filters") or None,
                    meas_conds=defn.get("col_filters") or None)
+    from . import sf_day_trend_vertical as vert
+    if vert.is_vertical(req):
+        return vert.build(req, view=True)[0]
     return _build(req, view=True)[0]
 
 
@@ -1752,6 +1779,8 @@ def _trend_params_body():
             # reading, which the page has to say beside the numbers.
             "maxMonths": MAX_MONTHS, "defaultMonths": DEFAULT_MONTHS,
             "monthMeasures": list(RAW_LABEL) + list(GND_MEAS),
+            # What the vertical layout (a row per date) can show: sf_day_trend_vertical.MEASURES.
+            "verticalMeasures": list(RAW_LABEL) + SPACE_ROW_KEYS + SPACE_DAY_KEYS,
             "monthCoverage": month_cov,
             "spaceMeasure": SPACE_MEAS, "spaceDayMeasure": SPACE_DAY_MEAS,
             "spaceDayCols": SPACE_DAY_COLS, "defaultAvgFixture": DEFAULT_AVG_FIXTURE,
@@ -1767,6 +1796,9 @@ def trend_result(req: TrendReq):
     from . import sf_day_trend_mrst as mrst
     if mrst.is_mrst(req):
         return _mrst_result(req, page, limit)
+    from . import sf_day_trend_vertical as vert
+    if vert.is_vertical(req):
+        return vert.result(req, page, limit)
     sql, count_sql, cols, days, dims, tags, meas = _build(req)
     conn = base._conn()
     try:
@@ -2038,6 +2070,9 @@ def trend_export(req: TrendReq, fmt: str = "xlsx"):
     from . import sf_day_trend_mrst as mrst
     if mrst.is_mrst(req):
         return _mrst_export(req, fmt)
+    from . import sf_day_trend_vertical as vert
+    if vert.is_vertical(req):
+        return vert.export(req, fmt)
     sql, count_sql, cols, days, dims, tags, meas = _build(req)
     blocks = day_cols(tags, meas, _stock_total_mode(req))
     sbands = summary_bands(meas, days[0])
@@ -2443,6 +2478,10 @@ def trend_export_split(req: TrendReq, fmt: str = "xlsx"):
     if mrst.is_mrst(req):
         raise HTTPException(400, "The MRST PSF layout is not offered for split dumps - export it "
                                  "from the Day Wise Trend page.")
+    from . import sf_day_trend_vertical as vert
+    if vert.is_vertical(req):
+        raise HTTPException(400, "A vertical report is not offered for one-pass split dumps - export "
+                                 "it once per value.")
     split = [str(c).strip().upper() for c in (req.split_by or []) if str(c).strip()]
     if not split:
         raise HTTPException(400, "split_by is required")

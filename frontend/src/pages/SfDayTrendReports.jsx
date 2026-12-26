@@ -114,17 +114,20 @@ export function SfDayTrendReportManager() {
     return { period: 'day', from: addDays(meta.latest, -n), to: meta.latest };
   }, [meta, d]);
   const isMonth = d?.period === 'month';
+  // VERTICAL layout (26-Dec-2026): one row per date instead of one block of columns per date.
+  const isVert = !isMonth && d?.layout === 'vertical';
+  const vertMeas = meta?.verticalMeasures || [];
   const monthMeas = meta?.monthMeasures || ['SALE_Q', 'SALE_V', 'GM_V', 'DISCOUNT_V'];
   // The measures a definition actually carries: a month report keeps the plain sale ones only.
   const allMeas = expandSpace(d?.measures);
-  const defMeas = isMonth ? allMeas.filter(m => monthMeas.includes(m) || SP_ROW.includes(m)) : allMeas;
+  const defMeas = isMonth ? allMeas.filter(m => monthMeas.includes(m) || SP_ROW.includes(m)) : isVert ? allMeas.filter(m => vertMeas.includes(m)) : allMeas;
   // The SPACE columns are their own section, one pick each - not in the day-wise Sale list.
   const saleMeas = defMeas.filter(m => !isSpace(m));
   const spaceMeas = defMeas.filter(isSpace);
   // SALE_OFFER - this report's own Sale list (the unselected ones hidden for this report only).
   const saleOffer = Array.isArray(d?.sale_offer) && d.sale_offer.length ? d.sale_offer : null;
   const saleOptions = (isMonth ? monthMeas : (meta?.measures || []))
-    .filter(m => !isSpace(m) && (!saleOffer || saleOffer.includes(m) || saleMeas.includes(m)));
+    .filter(m => !isSpace(m) && (!isVert || vertMeas.includes(m)) && (!saleOffer || saleOffer.includes(m) || saleMeas.includes(m)));
   const setSpaceMeas = (v) => setDef('measures', [...allMeas.filter(m => !isSpace(m)), ...SP_ALL.filter(k => v.includes(k))]);
 
   const openEditor = (r) => {
@@ -140,7 +143,7 @@ export function SfDayTrendReportManager() {
   // kept as a condition (the FILTERS bar owns `filters`).
   const outDef = () => {
     const { filters: f2, col_filters, dim_filters: df } = condsToDef(editing.condRows || [], allDims);
-    return { ...d, measures: defMeas, col_filters,
+    return { ...d, layout: isVert ? 'vertical' : null, measures: defMeas, col_filters,
              dim_filters: [...df, ...Object.entries(f2).map(([col, vals]) => ({ col, op: IN_OP, vals }))] };
   };
   const duplicate = (r) => openEditor({ ...r, reportId: undefined, name: `${r.name} (copy)`, slug: '',
@@ -153,6 +156,7 @@ export function SfDayTrendReportManager() {
       const { data } = await getSfDayTrendResult({
         dim_conds: od.dim_filters.length ? od.dim_filters : null,
         meas_conds: od.col_filters.length ? od.col_filters : null,
+        layout: isVert ? 'vertical' : null,
         period: range.period, from_date: range.from, to_date: range.to, group_by: d.group_by,
         stock_tags: d.stock_tags.length ? d.stock_tags : null,
         measures: defMeas.length ? defMeas : null,
@@ -246,7 +250,7 @@ export function SfDayTrendReportManager() {
             return (
               <ReportCard key={r.reportId} report={r} href={`/sf-mis-day-trend-reports/${r.slug}`} icon={CalendarRange}
                 chips={{ title: 'Group by', items: def.group_by || [] }}
-                facts={[['Window', windowText(def)],
+                facts={[['Window', `${windowText(def)}${def.layout === 'vertical' ? ' · one row per date' : ''}`],
                         ['Stock tags', (def.stock_tags || []).join(', ') || 'none'],
                         ['Sale measures', (def.measures || []).length || 'none'],
                         ['Filters · Conditions', `${nf || 'none'} · ${nc || 'none'}`]]}
@@ -254,7 +258,9 @@ export function SfDayTrendReportManager() {
                 onOpen={() => nav(`/sf-mis-day-trend-reports/${r.slug}`)}
                 onEdit={() => openEditor(r)} onDuplicate={() => duplicate(r)} onDelete={() => remove(r)}
                 view={r.viewName}
-                viewTitle={r.viewName && (def.period === 'month'
+                viewTitle={r.viewName && (def.layout === 'vertical'
+                  ? `Published as ${r.viewName} — one row per date, up to the latest loaded day. Click to copy`
+                  : def.period === 'month'
                   ? `Published as ${r.viewName} — M0 = the latest loaded day's month (to date), M1 the month before. Click to copy`
                   : `Published as ${r.viewName} — D0 = the latest loaded day, D1 the day before. Click to copy`)} />
             );
@@ -326,7 +332,7 @@ export function SfDayTrendReportManager() {
               height="max-h-[30rem]" cols={WIDE} /> },
     { id: 'space', label: 'Space', icon: Ruler, count: spaceMeas.length,
       hint: 'Pick each column on its own: AVG FIXTURE / AVG DENSITY / PER PC AREA once per row after the Group by columns, and five day-wise columns at the start of every day block.',
-      body: <PickList title="Space columns" groups={spaceGroups(isMonth)} value={spaceMeas} onChange={setSpaceMeas}
+      body: <PickList title="Space columns" groups={isVert ? Object.fromEntries(Object.entries(spaceGroups(false)).map(([g, ks]) => [g, ks.filter(k => vertMeas.includes(k))]).filter(([, ks]) => ks.length)) : spaceGroups(isMonth)} value={spaceMeas} onChange={setSpaceMeas}
               labelOf={measLabel} height="max-h-[30rem]" cols={WIDE} note={SPACE_NOTE}
               footer={(
                 <div className="space-y-2 text-xs">
@@ -375,6 +381,18 @@ export function SfDayTrendReportManager() {
               <span className="text-xs text-gray-400">currently {range.from} → {range.to}</span>
             </label>
           )}
+          {!isMonth && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-gray-600 dark:text-gray-300">Layout</span>
+              <div className="inline-flex rounded-lg border border-gray-300 dark:border-gray-600 overflow-hidden text-xs font-semibold">
+                {[[null, 'Days side by side'], ['vertical', 'Vertical (one row per date)']].map(([g, l]) => (
+                  <button key={l} type="button" onClick={() => setDef('layout', g)}
+                    className={`px-3 py-2 ${isVert === (g === 'vertical') ? 'bg-cyan-600 text-white' : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'}`}>{l}</button>
+                ))}
+              </div>
+              {isVert && <span className="text-xs text-gray-500">Adds a DATE column. Dates with no stock and no sale are left out, and the TD / L7D / L30D / MTD columns are not available.</span>}
+            </div>
+          )}
           {isMonth && (
             <p className="text-xs text-gray-500">
               One block per calendar month: sale is the month's total, stock the month's daily
@@ -399,7 +417,7 @@ export function SfDayTrendReportManager() {
       <BuilderHeader listLabel="Day Wise Trend Reports" onBack={closeEditor}
         crumb={editing.reportId ? 'Edit report' : 'New report'} icon={TrendingUp}
         title={editing.name || (editing.reportId ? 'Edit report' : 'New report')}
-        subtitle={`Pick what each row is, the stock tags and the sale measures - one block of columns per ${isMonth ? 'month' : 'day'}.`} />
+        subtitle={`Pick what each row is, the stock tags and the sale measures - ${isVert ? 'one row per date' : `one block of columns per ${isMonth ? 'month' : 'day'}`}.`} />
       <BuilderIdentity value={editing} onChange={setEditing}
         namePlaceholder="e.g. Store × Maj-Cat 30-day trend" slugPlaceholder="store-majcat-trend" />
       <BuilderFrame sections={sections} summary={summary} />
@@ -438,7 +456,7 @@ export function SfDayTrendReportManager() {
         onChange={rows => setEditing(e => ({ ...e, condRows: rows }))}
         groupedDims={d.group_by}
         offBy={Object.entries(dimGroups).map(([g, cs]) => [g, cs.filter(c => !d.group_by.includes(c))]).filter(([, cs]) => cs.length)}
-        measures={dayTrendMeasConds(d.stock_tags, defMeas)}
+        measures={isVert ? [] : dayTrendMeasConds(d.stock_tags, defMeas)}
         loadValues={(col) => getSfDayTrendValues({ dim: col, period: range.period, from_date: range.from, to_date: range.to,
                                                    filters: d.filters || {} }).then(r => r.data.values || [])}
         valuesKey={`${range.period}|${range.from}|${range.to}`}

@@ -327,6 +327,8 @@ export default function SfMisDayTrend({ report = null }) {
 
   const isMonth = period === 'month';
   const isMrst = layout === 'mrst' && !isMonth;
+  // A saved report in the vertical layout: one row per grain x DATE (ml-engine sf_day_trend_vertical.py).
+  const isVert = rdef?.layout === 'vertical';
   // The range every request carries: the picked dates, or in Month mode the 1st of the From month
   // to the end of the To month (the engine caps it at today, so the running month is MTD).
   const rng = useMemo(() => (isMonth
@@ -351,7 +353,7 @@ export default function SfMisDayTrend({ report = null }) {
 
   const body = useMemo(() => ({
     period: rng.period, from_date: rng.from, to_date: rng.to,
-    layout: isMrst ? 'mrst' : null,
+    layout: isVert ? 'vertical' : isMrst ? 'mrst' : null,
     group_by: dims.length ? dims : null,
     stock_tags: tags.length ? tags : null,
     measures: sendMeas.length ? sendMeas : null,
@@ -365,7 +367,7 @@ export default function SfMisDayTrend({ report = null }) {
     search: search || null,
     dim_conds: dimConds.length ? dimConds : null,
     meas_conds: measConds.length ? measConds : null,
-  }), [rng, isMrst, dims, tags, sendMeas, effFilters, v2rPlants, storeOnly, stockTotal, avgFix, spaceOn, search, dimConds, measConds]);
+  }), [rng, isVert, isMrst, dims, tags, sendMeas, effFilters, v2rPlants, storeOnly, stockTotal, avgFix, spaceOn, search, dimConds, measConds]);
 
   const load = useCallback(async () => {
     if (mode === 'tree') return;   // the tree fetches its own levels
@@ -431,7 +433,8 @@ export default function SfMisDayTrend({ report = null }) {
   const resDims = res?.dims || dims;
   // The MRST result carries its own header bands (metric over TD / 7-DAYS / 30-DAYS / MTD, then
   // the days oldest first, then PER-AVG-GM-V) and text STR cells ('K' = stock, no sale).
-  const mrstRes = res?.layout === 'mrst' ? res : null;
+  // The vertical result comes in the same banded shape.
+  const mrstRes = res?.layout === 'mrst' || res?.layout === 'vertical' ? res : null;
   const resDays = res?.days || [];
   const totalPages = res ? Math.max(1, Math.ceil(res.total / PAGE_SIZE)) : 1;
   const toggleSort = (c) => setSort(s => ({ col: c, dir: s.col === c && s.dir === 'asc' ? 'desc' : 'asc' }));
@@ -564,7 +567,7 @@ export default function SfMisDayTrend({ report = null }) {
               setHiddenCols(p.hiddenCols || []); setUnit(p.unit || 'R');
             },
           }}
-          mode={mode} onMode={setMode} treeAvailable={!isMrst && dims.length > 0}
+          mode={mode} onMode={setMode} treeAvailable={!isMrst && !isVert && dims.length > 0}
           jumpRef={gridRef}
           filterCount={Object.keys(activeFilters).length + condApplied.length}
           filtersOpen={showFilters} onFilters={() => setShowFilters(v => !v)}
@@ -574,7 +577,7 @@ export default function SfMisDayTrend({ report = null }) {
           hiddenCols={hiddenCols} onHiddenCols={setHiddenCols}
           onExcel={pageCan('export') ? () => (res ? doExport('xlsx') : toast('Nothing to export yet')) : undefined}
           exporting={exporting}
-          excelTitle="The whole selection, in the workbook's own layout: each date merged above its block, measure names below."
+          excelTitle={isVert ? 'The whole selection, one row per date.' : "The whole selection, in the workbook's own layout: each date merged above its block, measure names below."}
           full={full} onFull={() => setFull(f => !f)}
         rowsBy={!!report || isMrst ? undefined : { levels: Object.values(dimGroups).flat().map(c => ({ key: c, label: c })), value: dims, onChange: setDims, label: 'Drill path', grain: meta?.defaultDims, filters, onFilters: (nf) => { setFilters(nf); setFilterDims(fd => [...new Set([...fd, ...Object.keys(nf)])]); }, loadValues: (k, sc) => getSfDayTrendValues({ dim: k, period: rng.period || 'day', from_date: rng.from, to_date: rng.to, filters: sc }).then(r => r.data.values || []) }}
         />
@@ -592,7 +595,7 @@ export default function SfMisDayTrend({ report = null }) {
             <span className="text-[9px] uppercase tracking-wide text-gray-500">Output by</span>
             {report ? (
               <span className="inline-flex items-center gap-1 text-xs px-2.5 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300">
-                <Lock size={10} className="text-gray-400" /> {isMonth ? 'Month' : 'Day'}
+                <Lock size={10} className="text-gray-400" /> {isMonth ? 'Month' : isVert ? 'Day · one row per date' : 'Day'}
               </span>
             ) : (
               <div className="inline-flex rounded-lg border border-gray-300 dark:border-gray-600 overflow-hidden text-xs font-semibold">
@@ -666,7 +669,7 @@ export default function SfMisDayTrend({ report = null }) {
               {busy ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />} Refresh
             </button>
             <button onClick={() => doExport('xlsx')} disabled={exporting || !res || !pageCan('export')}
-              title={!pageCan('export') ? pageDenyTitle('export') : "The whole selection, in the workbook's own layout: each date merged above its block, measure names below."}
+              title={!pageCan('export') ? pageDenyTitle('export') : isVert ? 'The whole selection, one row per date.' : "The whole selection, in the workbook's own layout: each date merged above its block, measure names below."}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
               {exporting ? <Loader2 size={13} className="animate-spin" /> : <FileSpreadsheet size={13} />} Excel
             </button>
@@ -879,7 +882,7 @@ export default function SfMisDayTrend({ report = null }) {
           rows={condRows} onChange={setCondRows}
           groupedDims={isMrst ? (mrstRes?.keyCols || []) : dims}
           offBy={Object.entries(dimGroups).map(([g, cs]) => [g, cs.filter(c => !dims.includes(c))]).filter(([, cs]) => cs.length)}
-          measures={isMrst ? (mrstRes?.condCols || []) : dayTrendMeasConds(tags, sendMeas)}
+          measures={isVert ? [] : isMrst ? (mrstRes?.condCols || []) : dayTrendMeasConds(tags, sendMeas)}
           loadValues={(col) => getSfDayTrendValues({ dim: col, period: rng.period, from_date: rng.from, to_date: rng.to, filters: effFilters })
             .then(r => r.data.values || [])}
           valuesKey={`${rng.period}|${rng.from}|${rng.to}|${filterKey}`}
@@ -1103,7 +1106,7 @@ function MrstTable({ res, sort, toggleSort, busy }) {
         ))}
         {!busy && !res.rows.length && (
           <tr><td colSpan={res.columns.length || 1} className="px-3 py-6 text-center text-gray-400">
-            Nothing sold or held at store × article over these days.
+            Nothing sold or held at this grain over these days.
           </td></tr>
         )}
       </tbody>
