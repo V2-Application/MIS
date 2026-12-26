@@ -303,7 +303,8 @@ export default function ReportSnapshots() {
         <h1 className="text-2xl font-bold flex items-center gap-2 text-gray-900 dark:text-slate-100"><Camera className="w-6 h-6 text-red-600" />Report Snapshots</h1>
         <p className="text-[12px] text-gray-600 dark:text-slate-400 mt-1 max-w-5xl">
           Copies the reports you already have - the Report Builders' views and the masters (the dynamic reports) - on a schedule into
-          <b> tables</b> in V2RETAIL.REPORTING (the static reports). <b>Add reports</b> picks them; nothing is rewritten. Each report has its
+          <b> tables</b> in V2RETAIL.REPORTING (the static reports). <b>Add reports</b> picks them; nothing is rewritten.
+          MIS Reports are copied with sale and stock as of <b>yesterday</b>. Each report has its
           <b> own schedule</b>, which also shows in the Dump Scheduler; Run now runs it here. Each report copies the <b>columns you pick</b> (gear icon); if they or the
           view's columns change, the next run drops the table and creates it again with the current columns (the run history says what changed).
         </p>

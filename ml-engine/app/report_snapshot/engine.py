@@ -84,19 +84,27 @@ def today_ist() -> date:
 
 
 # ── the day a copy is taken for ──────────────────────────────────────────────────────────────────
-# A report's published view always reads the PREVIOUS MONTH END, so a daily copy of it held 30-Nov all
-# through December. The views here are copied for YESTERDAY instead, like the folder dumps (23-Dec-2026,
-# ST-MJ-GEN-CLR and DC-MJ-GEN-CLR): the same report SQL with that date in it. The shared view itself is not touched.
-YESTERDAY_VIEWS = {                                   # view -> report slug
-    "V2RETAIL.SILVER.VW_MIS_ST_MJ_GEN_CLR": "st-mj-gen-clr",
-    "V2RETAIL.SILVER.VW_MIS_DC_MJ_GEN_CLR": "dc-mj-gen-clr",
-}
+# A MIS report's published view (SILVER.VW_MIS_*) always reads the PREVIOUS MONTH END, so a daily copy of it
+# held 30-Nov all through December. Those reports are copied for YESTERDAY instead, like the folder dumps: the
+# same report SQL with that date in it (the two GEN-CLR reports from 23-Dec-2026, every MIS report from
+# 26-Dec-2026). The shared views are not touched, and the other builders' views are copied as they are.
+MIS_VIEW_PREFIX = "V2RETAIL.SILVER.VW_MIS_"
+
+
+def mis_slug_of(view: str) -> str | None:
+    """The saved MIS report that publishes `view` (V2RETAIL.SILVER.VW_MIS_<slug>), None when no report does."""
+    from ..routes.sf_mis_report import DEF_TBL, _view_name
+    rows = sfdb.query(f"SELECT SLUG FROM {DEF_TBL} WHERE IS_DELETED = FALSE", warehouse=sfdb.READ_WH)
+    return next((r["SLUG"] for r in rows if _view_name(r["SLUG"]) == view), None)
 
 
 def source_of(rep: dict, view: str, snap_date: date) -> tuple[str, str | None]:
     """(what to read FROM, the sale / stock day it is for - None when the view decides for itself)."""
-    slug = YESTERDAY_VIEWS.get(".".join(str(rep[k]).upper() for k in ("VIEW_DATABASE", "VIEW_SCHEMA", "VIEW_NAME")))
-    if not slug or rep.get("VIEW_MODE") == "MANAGED":
+    name = ".".join(str(rep[k]).upper() for k in ("VIEW_DATABASE", "VIEW_SCHEMA", "VIEW_NAME"))
+    if rep.get("VIEW_MODE") == "MANAGED" or not name.startswith(MIS_VIEW_PREFIX):
+        return view, None
+    slug = mis_slug_of(name)
+    if not slug:
         return view, None
     from ..routes.sf_mis_report import DatedSqlReq, mis_dated_sql
     day = (snap_date - timedelta(days=1)).isoformat()

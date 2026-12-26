@@ -11,6 +11,11 @@ Sidebar: **Report Snapshots** (`/report-snapshots`), just under Dump Scheduler. 
 The page copies what the Report Builders and masters already keep. It never writes or changes their SQL:
 each builder creates, updates and drops its own views (09-Dec-2026, owner).
 
+**Which day the copy is for.** A MIS report's view (`SILVER.VW_MIS_*`) always reads the previous month end. Its copy
+does not read the view: it runs the same report SQL for **yesterday** (all MIS reports from 26-Dec-2026), and the run
+history says "sale and stock as of <date>". The view itself is unchanged. Views of the other builders and the masters
+are copied as they are. Give a MIS report's schedule a wait time, so it does not run before yesterday's data is in.
+
 ## How to add reports
 
 1. Open **Report Snapshots → Add reports**. The list is read live from Snowflake, grouped as in the sidebar:

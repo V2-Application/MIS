@@ -4,6 +4,7 @@ The end-to-end scenarios (success, re-run same day, failed SQL, schema drift, de
 permission denied) run against Snowflake; see docs/REPORT_SNAPSHOTS.md "Test checklist".
 """
 import unittest
+from datetime import date
 from unittest import mock
 
 from app.report_snapshot import SnapError
@@ -192,26 +193,30 @@ class Interrupted(unittest.TestCase):
 
 
 class SourceDay(unittest.TestCase):
-    """ST-MJ-GEN-CLR is copied for yesterday; every other report still reads its own view."""
+    """Every MIS report is copied for yesterday (its view reads the previous month end); other views as they are."""
+    SLUGS = [{"SLUG": "dc-mj"}, {"SLUG": "st-mj-gen-clr"}, {"SLUG": "st-mj-weave_01"}]
 
-    def rep(self, name, mode="EXISTING"):
-        return {"VIEW_DATABASE": "V2RETAIL", "VIEW_SCHEMA": "SILVER", "VIEW_NAME": name, "VIEW_MODE": mode}
+    def rep(self, name, mode="EXISTING", schema="SILVER"):
+        return {"VIEW_DATABASE": "V2RETAIL", "VIEW_SCHEMA": schema, "VIEW_NAME": name, "VIEW_MODE": mode}
 
-    def test_yesterday(self):
-        from datetime import date
-        from unittest import mock
-        from app.report_snapshot import engine
-        with mock.patch("app.routes.sf_mis_report.mis_dated_sql", return_value={"sql": "SELECT 1"}) as f:
-            self.assertEqual(engine.source_of(self.rep("VW_MIS_ST_MJ_GEN_CLR"), "v", date(2026, 12, 23)),
-                             ("(SELECT 1)", "2026-12-22"))
-            self.assertEqual((f.call_args[0][0].slug, f.call_args[0][0].as_of), ("st-mj-gen-clr", "2026-12-22"))
-            self.assertEqual(engine.source_of(self.rep("VW_MIS_ST_MJ_GEN_CLR"), "v", date(2027, 1, 1))[1], "2026-12-31")
+    def test_mis_reports_are_copied_for_yesterday(self):
+        with mock.patch.object(E.sfdb, "query", return_value=self.SLUGS), \
+                mock.patch("app.routes.sf_mis_report.mis_dated_sql", return_value={"sql": "SELECT 1"}) as f:
+            for name, slug in (("VW_MIS_ST_MJ_GEN_CLR", "st-mj-gen-clr"), ("VW_MIS_DC_MJ", "dc-mj"),
+                               ("VW_MIS_ST_MJ_WEAVE_01", "st-mj-weave_01")):
+                self.assertEqual(E.source_of(self.rep(name), "v", date(2026, 12, 23)), ("(SELECT 1)", "2026-12-22"))
+                self.assertEqual((f.call_args[0][0].slug, f.call_args[0][0].as_of), (slug, "2026-12-22"))
+            self.assertEqual(E.source_of(self.rep("VW_MIS_DC_MJ"), "v", date(2027, 1, 1))[1], "2026-12-31")
+
+    def test_view_without_a_saved_report_is_read_as_it_is(self):
+        with mock.patch.object(E.sfdb, "query", return_value=self.SLUGS):
+            self.assertEqual(E.source_of(self.rep("VW_MIS_GONE"), "v", date(2026, 12, 23)), ("v", None))
 
     def test_others_keep_their_view(self):
-        from datetime import date
-        from app.report_snapshot import engine
-        for r in (self.rep("VW_MIS_DC_MJ"), self.rep("VW_DT_ST_MJ_GEN_CLR_TR"), self.rep("VW_MIS_ST_MJ_GEN_CLR", "MANAGED")):
-            self.assertEqual(engine.source_of(r, "v", date(2026, 12, 23)), ("v", None))
+        with mock.patch.object(E.sfdb, "query", side_effect=AssertionError("no lookup needed")):
+            for r in (self.rep("VW_DT_ST_MJ_GEN_CLR_TR"), self.rep("VW_INV_ST_MJ"), self.rep("VW_MIS_DC_MJ", "MANAGED"),
+                      self.rep("VW_MIS_DISP_VS_SALE", schema="AKS_GOLD")):
+                self.assertEqual(E.source_of(r, "v", date(2026, 12, 23)), ("v", None))
 
 
 class SourceNames(unittest.TestCase):
