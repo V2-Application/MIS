@@ -668,27 +668,38 @@ def _forget_later(job_id):
     t.start()
 
 
-def with_dump_slot(fn, job_id, sig, needs_slot=True):
-    """_withDumpSlot + the starters' .catch/.finally: runs fn() on a thread once a slot is free.
-    needs_slot=False: start at once and count against nobody (a job with its own queue)."""
+def _take_slot(job, needs_slot):
+    """None = go now (the slot is ours); else the event that is set when it becomes ours."""
     global _dump_active
-    job = _dump_jobs.get(job_id)
     with _reg:
         if not needs_slot:
-            wait = None
-        elif _dump_active < DUMP_MAX_CONC:
+            return None
+        if _dump_active < DUMP_MAX_CONC:
             _dump_active += 1
-            wait = None
-        else:
-            job["queuePos"] = len(_dump_waiters) + 1
-            job["current"] = f"queued — {job['queuePos']} dump(s) ahead"
-            wait = threading.Event()
-            _dump_waiters.append(wait)
+            return None
+        job["queuePos"] = len(_dump_waiters) + 1
+        job["current"] = f"queued — {job['queuePos']} dump(s) ahead"
+        wait = threading.Event()
+        _dump_waiters.append(wait)
+        return wait
+
+
+def with_dump_slot(fn, job_id, sig, needs_slot=True, before=None):
+    """_withDumpSlot + the starters' .catch/.finally: runs fn() on a thread once a slot is free.
+    needs_slot=False: start at once and count against nobody (a job with its own queue).
+    before(job): runs first, WITHOUT a slot and still 'queued' - a dump waiting for yesterday's data must not
+    keep the other dumps out. When it raises, the job fails without ever taking a slot."""
+    job = _dump_jobs.get(job_id)
+    first_wait = None if before else _take_slot(job, needs_slot)
 
     gate = _start_gates.setdefault(job_id, threading.Event())
 
     def run():
         try:
+            wait = first_wait
+            if before:
+                before(job)
+                wait = _take_slot(job, needs_slot)
             if wait is not None:
                 wait.wait()
             # Node flips a job to 'running' a microtask AFTER its starter returned, so the caller's
@@ -739,6 +750,7 @@ def start_job(sig, runner, **extra):
             return {"jobId": existing}
         job_id = new_job_id()
         needs_slot = extra.pop("needs_slot", True)
+        before = extra.pop("before", None)
         job = {"status": "queued", "files": 0}
         if "done" in extra:
             job["done"] = extra.pop("done")
@@ -748,7 +760,7 @@ def start_job(sig, runner, **extra):
         job.update({"error": None, "current": "", "errors": [], "startedAt": int(time.time() * 1000), "sig": sig})
         _dump_jobs[job_id] = job
         _dump_locks[sig] = job_id
-    with_dump_slot(lambda: runner(job_id), job_id, sig, needs_slot)
+    with_dump_slot(lambda: runner(job_id), job_id, sig, needs_slot, before)
     return {"jobId": job_id}
 
 
@@ -2438,6 +2450,20 @@ def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filter
     _finish(job)
 
 
+def wait_for_day(minutes):
+    """before= of a dump: hold it until yesterday's sale and stock are complete (the Report Snapshots gate),
+    for at most `minutes`, then fail without writing a file. None = no wait, the dump starts at once."""
+    if not minutes:
+        return None
+    from ..report_snapshot import schedule as SCH
+
+    def before(job):
+        SCH.wait_for_data(minutes, cancelled=lambda: bool(job.get("cancel")), kept="written",
+                          note=lambda msg: job.update(current=msg[:300]))
+        job["current"] = ""
+    return before
+
+
 def start_mis(opts=None):
     o = opts or {}
     slug = _opt(o, "slug", UNDEF)
@@ -2464,9 +2490,12 @@ def start_mis(opts=None):
     sig = (f"mis|{js_str(slug)}|{fixed['from'] + '..' + fixed['to'] if fixed else js_str(date_rule)}"
            f"|{js_str(fmt)}|{','.join(levels)}|{base}|{js_dumps(filters)}|{js_dumps(col_filters)}"
            f"|{'pack' if pack else 'each'}")
+    # Fixed dates and last month do not need yesterday.
+    wait = 0 if fixed or js_str(date_rule) == "last_month" else _clamp_int(_opt(o, "waitMinutes", 0), 0, 0, 600)
     return start_job(sig, lambda jid: _run_mis_dump(
         jid, slug=js_str(slug), dateRule=date_rule, format=fmt, base=base, levels=levels, fixed=fixed,
-        filters=filters, colFilters=col_filters, packRows=pack, singlePass=single, splitBatch=split_batch))
+        filters=filters, colFilters=col_filters, packRows=pack, singlePass=single, splitBatch=split_batch),
+        before=wait_for_day(wait))
 
 
 # ── MIS / INVENTORY MULTI-REPORT WORKBOOK ─────────────────────────────────────
@@ -3211,6 +3240,7 @@ def _run_report_snapshot(job_id, *, group=None, report_id=None, waitMinutes=0, d
     job["status"] = "running"
     job["current"] = "report snapshot"
     stopped = lambda: bool(job.get("cancel"))  # noqa: E731
+    ticket = SCH.Ticket()                      # now, not after the data wait: the line keeps the order jobs fired in
 
     def progress(state, beat=False):
         job["total"] = state["total"]
@@ -3232,7 +3262,8 @@ def _run_report_snapshot(job_id, *, group=None, report_id=None, waitMinutes=0, d
         SCH.wait_for_data(waitMinutes, cancelled=stopped, note=waiting)
     res = SCH.run_when_free(
         lambda: RS.run_batch([report_id] if report_id is not None else None, "SCHEDULED", "scheduler", group=group,
-                             on_progress=progress, cancelled=stopped), cancelled=stopped, note=waiting)
+                             on_progress=progress, cancelled=stopped, began=ticket.leave),
+        cancelled=stopped, note=waiting, ticket=ticket)
     if report_id is not None and not res["total"]:
         raise Exception(f"Report {report_id} is no longer registered on the Report Snapshots page")
     job["files"] = res["success"]

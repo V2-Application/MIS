@@ -63,7 +63,7 @@ saves `DataCenter`, the live server's real name (`REPORT_SNAP_RUN_HOST` in `.env
 pauses the report and its schedule together, and deleting the report deletes its schedule. A job without a
 `reportId` still runs every active report of its `group`; the page does not create those.
 
-* **Same time for several reports** is fine: only one batch runs at once and the others wait their turn (up to 4 h).
+* **Same time for several reports** is fine: two load at once (`REPORT_SNAP_PARALLEL`) and the others wait in the order they fired (up to 4 h).
   A waiting snapshot does not hold a Dump Scheduler slot.
 * **Waiting for data** (`waitMinutes`): the run holds until yesterday's `DAY_WISE_ST_VAR_SALE` and
   `DAY_WISE_ST_VAR_STOCK` are in and not short (the Data Freshness limits), checking every 3 minutes. If they
@@ -93,7 +93,7 @@ The Dump Scheduler takes care of the following:
 4. **PURGE**: deletes snapshots older than the retention days.
 
 Every step writes a row to the run log, with its Snowflake query id. One failure does not stop the others.
-Only one batch runs at a time across all servers: a lock row with a heartbeat, taken over after 20 minutes of
+Two batches run at a time across all servers, never both on the same report; a batch of several reports runs alone. Each holds a lock row with a heartbeat, taken over after 20 minutes of
 silence.
 
 If the app stops during a run (restart, new deploy), nothing is left to finish its rows. After the same 20 minutes
@@ -131,6 +131,7 @@ Ticked = after a good copy the run also writes a file **from the table** (never 
 | `REPORT_SNAP_WAREHOUSE` | AKS_WH_L | warehouse for recreate and load |
 | `REPORT_SNAP_CONCURRENCY` | 2 | reports run at the same time (1-8) |
 | `REPORT_SNAP_STMT_TIMEOUT_S` | 3600 | statement limit per load |
+| `REPORT_SNAP_PARALLEL` | 2 | batches at once, all servers together (1 = one at a time, as before 28-Dec-2026) |
 | `REPORT_SNAP_STALE_MIN` | 20 | minutes before a silent batch's lock is taken over |
 | `REPORT_SNAP_WRITE_SCHEMAS` | V2RETAIL.REPORTING | where views and tables may be created |
 | `REPORT_SNAP_DATABASES` | V2RETAIL | databases a view may be read from |
@@ -202,3 +203,6 @@ A SCHEDULED copy of a MIS report reads the same stored build as that report's fo
 `routes/mis_snapshot.py`): whichever runs first builds it, the other reuses it. **Run now** always recalculates.
 A plan or master change made after the day's build reaches the scheduled copy the next morning, as in the dumps.
 `MIS_DUMP_SNAPSHOT=0` switches sharing off for both.
+
+A MIS dump in the Dump Scheduler can also hold for yesterday's data (**Wait for data**, minutes; 0 = start at once,
+the default). It keeps no dump slot while it waits, and fails without writing a file when the data does not come.

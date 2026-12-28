@@ -1707,7 +1707,9 @@ export default function DumpScheduler() {
             return { slug: slugs[0] || '', slugs, dateRule: restCfg.dateRule || 'yesterday',
                      format: restCfg.format || 'raw', base: restCfg.base,
                      // Variant Art Export's uploaded list: dropping it here would dump the WHOLE report.
-                     ...(restCfg.exportListId ? { exportListId: restCfg.exportListId, waitMinutes: restCfg.waitMinutes || 0 } : {}),
+                     ...(restCfg.exportListId ? { exportListId: restCfg.exportListId, waitMinutes: restCfg.waitMinutes || 0 }
+                       : !many && Number(restCfg.waitMinutes) > 0
+                         ? { waitMinutes: Math.min(parseInt(restCfg.waitMinutes, 10) || 0, 600) } : {}),
                      levels: many ? [] : (restCfg.levels || []),
                      // Packing only means something with a level split on one report.
                      packRows: !many && (restCfg.levels || []).length ? !!restCfg.packRows : false,
@@ -1926,6 +1928,7 @@ export default function DumpScheduler() {
           </span>
           <span className="block text-[10px] text-gray-400">
             {misRule(c.dateRule)} · {c.format || 'raw'}
+            {c.waitMinutes ? ` · waits up to ${c.waitMinutes} min for data` : ''}
             {(c.levels || []).length ? ` · by ${(c.levels || []).join(', ')}` : ''}
             {(c.levels || []).length && c.packRows ? ' · packed' : ''}
             {Object.keys(c.levelValues || {}).length
@@ -4573,6 +4576,15 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
                   on yesterday — today's facts are not loaded yet.
                 </p>
                 {!isMisLoad && (<>
+                {misSlugsOf(form.config).length <= 1 && (<>
+                <label className={`${lbl} mt-2`}>Wait for data (minutes)</label>
+                <input type="number" min={0} max={600} value={form.config.waitMinutes ?? 0}
+                  onChange={e => setCfg('waitMinutes', e.target.value)} className={inp} />
+                <p className="text-[10px] text-gray-400 mt-0.5">
+                  Holds the dump until yesterday&apos;s sale and stock are complete, for at most this long, then
+                  fails without writing a file. 0 = start at once, whatever is loaded.
+                </p>
+                </>)}
                 {misSlugsOf(form.config).length > 1 ? (
                   <p className="text-[10px] text-gray-400 mt-2">
                     Format is set per report in the Sheets list (Raw or that report's template).

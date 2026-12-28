@@ -71,7 +71,7 @@ _FAMILY = {0: "NUMBER", 1: "NUMBER", 2: "TEXT", 3: "DATE", 4: "TIMESTAMP", 5: "V
 
 _live: dict[int, dict] = {}          # batch_id -> live state, for the page's progress view
 _live_lock = threading.Lock()
-_proc_lock = threading.Lock()        # one batch per process (the Snowflake lock covers other servers)
+_proc_slots = threading.BoundedSemaphore(S.SLOTS)     # batches in this process (the Snowflake locks cover other servers)
 
 
 def now_ist() -> datetime:
@@ -436,19 +436,49 @@ def plan_order(reports: list[dict]) -> list[dict]:
     return sorted(reports, key=lambda r: (int(r.get("RUN_ORDER") or 0), int(r["REPORT_ID"])))
 
 
-def _acquire_lock(batch_id: int, holder: str) -> bool:
-    n = sfdb.execute(f"""UPDATE {S.T['LOCK']} SET BATCH_ID = @b, HOLDER = @h, ACQUIRED_AT = CURRENT_TIMESTAMP(),
-                             HEARTBEAT_AT = CURRENT_TIMESTAMP()
-                         WHERE LOCK_NAME = 'BATCH' AND (BATCH_ID IS NULL
-                               OR HEARTBEAT_AT < DATEADD(minute, -{STALE_MIN}, CURRENT_TIMESTAMP()))""",
-                     {"b": batch_id, "h": holder}, warehouse=sfdb.READ_WH)
-    return n == 1
+def slots_for(report_ids) -> int:
+    """One report takes one slot. A batch of several (Run all, a group) takes them all: it loads CONCURRENCY
+    reports at a time by itself, and may include a report another batch would be loading."""
+    return 1 if report_ids is not None and len(report_ids) == 1 else S.SLOTS
+
+
+def _acquire_lock(batch_id: int, holder: str, need: int = 1) -> bool:
+    """Take `need` rows of the lock table, or none."""
+    got = 0
+    try:
+        for name in S.LOCK_NAMES:
+            got += sfdb.execute(f"""UPDATE {S.T['LOCK']} SET BATCH_ID = @b, HOLDER = @h, ACQUIRED_AT = CURRENT_TIMESTAMP(),
+                                 HEARTBEAT_AT = CURRENT_TIMESTAMP()
+                             WHERE LOCK_NAME = @n AND (BATCH_ID IS NULL
+                                   OR HEARTBEAT_AT < DATEADD(minute, -{STALE_MIN}, CURRENT_TIMESTAMP()))""",
+                                {"b": batch_id, "h": holder, "n": name}, warehouse=sfdb.READ_WH)
+            if got >= need:
+                return True
+    except BaseException:
+        _release_lock(batch_id)
+        raise
+    if got:
+        _release_lock(batch_id)
+    return False
+
+
+def _same_report_running(batch_id: int, report_id) -> str | None:
+    """The other live batch that loads this report, if any: two loads of one table must never overlap.
+    Asked AFTER taking a slot, so of two that start together at least one sees the other. A holder without
+    a #report tag is a server still on the old code, which could be loading anything."""
+    rows = S._q(f"""SELECT HOLDER FROM {S.T['LOCK']} WHERE BATCH_ID IS NOT NULL AND BATCH_ID <> @b
+                      AND HEARTBEAT_AT >= DATEADD(minute, -{STALE_MIN}, CURRENT_TIMESTAMP())""", {"b": batch_id})
+    for r in rows:
+        h = str(r.get("HOLDER") or "")
+        if " #" not in h or h.rsplit(" #", 1)[1] == str(int(report_id)):
+            return h or "another server"
+    return None
 
 
 def _release_lock(batch_id: int) -> None:
     try:
         sfdb.execute(f"""UPDATE {S.T['LOCK']} SET BATCH_ID = NULL, HOLDER = NULL, HEARTBEAT_AT = NULL
-                         WHERE LOCK_NAME = 'BATCH' AND BATCH_ID = @b""", {"b": batch_id}, warehouse=sfdb.READ_WH)
+                         WHERE BATCH_ID = @b""", {"b": batch_id}, warehouse=sfdb.READ_WH)
     except Exception as e:  # noqa: BLE001
         log.error("[report-snap] could not release the lock of batch %s: %s (it expires in %s min)",
                   batch_id, e, STALE_MIN)
@@ -456,7 +486,7 @@ def _release_lock(batch_id: int) -> None:
 
 def current_lock() -> dict | None:
     rows = S._q(f"""SELECT BATCH_ID, HOLDER, ACQUIRED_AT, HEARTBEAT_AT FROM {S.T['LOCK']}
-                    WHERE LOCK_NAME = 'BATCH' AND BATCH_ID IS NOT NULL
+                    WHERE BATCH_ID IS NOT NULL
                       AND HEARTBEAT_AT >= DATEADD(minute, -{STALE_MIN}, CURRENT_TIMESTAMP())""")
     return rows[0] if rows else None
 
@@ -510,18 +540,28 @@ def _overdue(r: dict) -> bool:
 
 
 def _begin(report_ids, run_type: str, triggered_by: str, group) -> dict:
-    """Take the locks and write the batch row. Raises SnapError(409) when a batch is already running."""
+    """Take the locks and write the batch row. Raises SnapError(409) when no slot is free."""
     S.ensure_tables()
-    if not _proc_lock.acquire(blocking=False):
+    need = slots_for(report_ids)
+    held_here = 0
+    while held_here < need and _proc_slots.acquire(blocking=False):
+        held_here += 1
+    if held_here < need:
+        if held_here:
+            _proc_slots.release(held_here)
         raise SnapError(409, "A snapshot batch is already running on this server.")
     try:
         batch_id = int(sfdb.scalar(f"SELECT {S.SEQ_BATCH}.NEXTVAL AS ID", warehouse=sfdb.READ_WH))
-        if not _acquire_lock(batch_id, f"{HOST} {triggered_by}"[:200]):
+        tag = f" #{int(report_ids[0])}" if need == 1 and report_ids else ""
+        if not _acquire_lock(batch_id, f"{HOST} {triggered_by}"[:180] + tag, need):
             held = current_lock() or {}
             raise SnapError(409, f"A snapshot batch is already running (batch {held.get('BATCH_ID', '?')} "
                                  f"on {held.get('HOLDER', 'another server')}). Try again when it finishes.")
-        close_interrupted()                    # what a dead holder left RUNNING, now that its lock is ours
         try:
+            busy = _same_report_running(batch_id, report_ids[0]) if tag else None
+            if busy:
+                raise SnapError(409, f"This report is already being loaded by {busy}. Try again when it finishes.")
+            close_interrupted()                # what a dead holder left RUNNING, now that its lock is ours
             reports = plan_order(S.reports_for_run(report_ids, group))
             snap = today_ist()
             sfdb.execute(f"""INSERT INTO {S.T['BATCH']} (BATCH_ID, RUN_TYPE, TRIGGERED_BY, SCHEDULE_GROUP, HOST_NAME,
@@ -533,7 +573,7 @@ def _begin(report_ids, run_type: str, triggered_by: str, group) -> dict:
             _release_lock(batch_id)
             raise
     except BaseException:
-        _proc_lock.release()
+        _proc_slots.release(need)
         raise
     state = {"batchId": batch_id, "status": "RUNNING", "runType": run_type, "triggeredBy": triggered_by,
              "snapshotDate": snap.isoformat(), "startedAt": now_ist().isoformat(), "total": len(reports),
@@ -544,7 +584,7 @@ def _begin(report_ids, run_type: str, triggered_by: str, group) -> dict:
         _live[batch_id] = state
         for old in sorted(_live)[:-20]:
             _live.pop(old, None)
-    return {"batch_id": batch_id, "reports": reports, "snapshot_date": snap, "state": state}
+    return {"batch_id": batch_id, "reports": reports, "snapshot_date": snap, "state": state, "slots": need}
 
 
 def _execute(b: dict, run_type: str, triggered_by: str, on_progress=None, cancelled=None) -> dict:
@@ -555,7 +595,7 @@ def _execute(b: dict, run_type: str, triggered_by: str, on_progress=None, cancel
         while not stop_beat.wait(HEARTBEAT_S):
             try:
                 sfdb.execute(f"UPDATE {S.T['LOCK']} SET HEARTBEAT_AT = CURRENT_TIMESTAMP() "
-                             "WHERE LOCK_NAME = 'BATCH' AND BATCH_ID = @b", {"b": batch_id}, warehouse=sfdb.READ_WH)
+                             "WHERE BATCH_ID = @b", {"b": batch_id}, warehouse=sfdb.READ_WH)
                 sfdb.execute(f"UPDATE {S.T['BATCH']} SET HEARTBEAT_AT = CURRENT_TIMESTAMP() WHERE BATCH_ID = @b",
                              {"b": batch_id}, warehouse=sfdb.READ_WH)
             except Exception as e:  # noqa: BLE001
@@ -662,7 +702,7 @@ def _execute(b: dict, run_type: str, triggered_by: str, on_progress=None, cancel
         except Exception as e:  # noqa: BLE001
             log.error("[report-snap] could not close batch %s: %s", batch_id, e)
         _release_lock(batch_id)
-        _proc_lock.release()
+        _proc_slots.release(b["slots"])
         state.update(status=status, summary=summary, endedAt=now_ist().isoformat())
         log.info("[report-snap] batch %s %s: %s", batch_id, status, summary)
     return {"batchId": batch_id, "status": status, "success": ok, "failed": failed, "skipped": skipped,
@@ -670,9 +710,12 @@ def _execute(b: dict, run_type: str, triggered_by: str, on_progress=None, cancel
 
 
 def run_batch(report_ids=None, run_type: str = "SCHEDULED", triggered_by: str = "scheduler", group=None,
-              on_progress=None, cancelled=None) -> dict:
-    """Run synchronously (the Dump Scheduler job calls this). Raises SnapError(409) if one is running."""
+              on_progress=None, cancelled=None, began=None) -> dict:
+    """Run synchronously (the Dump Scheduler job calls this). Raises SnapError(409) when no slot is free.
+    began() is called once the batch holds its slot."""
     b = _begin(report_ids, run_type, triggered_by, group)
+    if began:
+        began()
     return _execute(b, run_type, triggered_by, on_progress, cancelled)
 
 

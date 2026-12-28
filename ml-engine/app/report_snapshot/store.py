@@ -43,6 +43,10 @@ CONFIG_COLS = """REPORT_ID, REPORT_NAME, CATEGORY, DESCRIPTION, VIEW_MODE, VIEW_
 _DDL_FILE = Path(__file__).resolve().parents[3] / "deploy" / "snowflake" / "report_snapshots.sql"
 _ready = False
 _ready_lock = threading.Lock()
+# One row of the LOCK table per batch that may run at once, on all servers together (28-Dec-2026: two, was one).
+# 'BATCH' stays the first name: a server still on the old code takes that row only. 1 = the old behaviour.
+SLOTS = max(1, min(int(os.getenv("REPORT_SNAP_PARALLEL") or 2), 4))
+LOCK_NAMES = ["BATCH"] + [f"BATCH_{i}" for i in range(2, SLOTS + 1)]
 
 
 # ── setup ────────────────────────────────────────────────────────────────────────────────────────
@@ -64,7 +68,8 @@ def ensure_tables() -> None:
             return
         for stmt in _ddl_statements():
             sfdb.execute(stmt, warehouse=_WH)
-        sfdb.execute(f"""MERGE INTO {T['LOCK']} t USING (SELECT 'BATCH' AS LOCK_NAME) s
+        sfdb.execute(f"""MERGE INTO {T['LOCK']} t USING (SELECT COLUMN1 AS LOCK_NAME
+                                                       FROM VALUES {", ".join(f"('{n}')" for n in LOCK_NAMES)}) s
                          ON t.LOCK_NAME = s.LOCK_NAME
                          WHEN NOT MATCHED THEN INSERT (LOCK_NAME) VALUES (s.LOCK_NAME)""", warehouse=_WH)
         _ready = True

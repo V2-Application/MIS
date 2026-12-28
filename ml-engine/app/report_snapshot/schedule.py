@@ -13,8 +13,10 @@ then fail WITHOUT touching the table - readers keep the last good copy. 0 = star
 """
 from __future__ import annotations
 
+import itertools
 import json
 import os
+import threading
 import time
 
 from . import SnapError
@@ -156,21 +158,61 @@ def remove(report_id: int, who: str, ip) -> bool:
 
 
 # ── the run ──────────────────────────────────────────────────────────────────────────────────────
-def run_when_free(start, *, cancelled, note, sleep=time.sleep, clock=time.monotonic):
-    """start(), waiting while another batch holds the lock: several reports may share one time, and only
-    one batch runs at once. Run Now answers "already running" instead; a scheduled run must not be lost."""
+class Ticket:
+    """A scheduled run's place in this server's line, in the order the jobs fired. Until 28-Dec-2026 every
+    waiting job tried the lock by itself, so the next report was a matter of luck (and ~20 jobs asked
+    Snowflake every 20 s); now only the first in line asks. A job joins the line when it starts looking for
+    a slot, so one still waiting for its data holds nobody up."""
+    _line: list = []
+    _mutex = threading.Lock()
+    _seq = itertools.count()
+
+    def __init__(self):
+        self.no = next(self._seq)
+
+    def join(self):
+        with self._mutex:
+            if self not in self._line:
+                self._line.append(self)
+
+    def leave(self):
+        with self._mutex:
+            if self in self._line:
+                self._line.remove(self)
+
+    def ahead(self) -> int:
+        with self._mutex:
+            return sum(1 for t in self._line if t.no < self.no)
+
+
+def run_when_free(start, *, cancelled, note, sleep=time.sleep, clock=time.monotonic, ticket=None):
+    """start(), waiting while other batches hold every slot: several reports may share one time, and only
+    REPORT_SNAP_PARALLEL batches run at once. Run Now answers "already running" instead; a scheduled run must
+    not be lost. With a ticket, reports start in line order; start() must ticket.leave() once it has its slot."""
     end = clock() + QUEUE_MAX_MIN * 60
-    while True:
-        try:
-            return start()
-        except SnapError as e:
-            if e.status != 409 or clock() > end:
-                raise
-        note("waiting for another snapshot to finish")
-        for _ in range(4):
-            if cancelled():
-                raise SnapError(409, "Stopped by user while waiting for another snapshot")
-            sleep(5)
+    if ticket:
+        ticket.join()
+    try:
+        while True:
+            ahead = ticket.ahead() if ticket else 0
+            if ahead:
+                if clock() > end:
+                    raise SnapError(409, f"Not started: {ahead} snapshot(s) were still ahead after {QUEUE_MAX_MIN} min")
+                note(f"waiting - {ahead} snapshot(s) ahead")
+            else:
+                try:
+                    return start()
+                except SnapError as e:
+                    if e.status != 409 or clock() > end:
+                        raise
+                note("waiting for another snapshot to finish")
+            for _ in range(4):
+                if cancelled():
+                    raise SnapError(409, "Stopped by user while waiting for another snapshot")
+                sleep(5)
+    finally:
+        if ticket:
+            ticket.leave()
 
 
 # ── the data gate ────────────────────────────────────────────────────────────────────────────────
@@ -206,7 +248,8 @@ def data_gaps() -> list[str]:
     return out
 
 
-def wait_for_data(minutes: int, *, cancelled, note, gaps=data_gaps, sleep=time.sleep, clock=time.monotonic) -> None:
+def wait_for_data(minutes: int, *, cancelled, note, gaps=data_gaps, sleep=time.sleep, clock=time.monotonic,
+                  kept="refreshed and the table keeps its last good copy") -> None:
     """Return once the data is in; raise when it is not within `minutes`, or on Stop."""
     end = clock() + minutes * 60
     while True:
@@ -215,7 +258,7 @@ def wait_for_data(minutes: int, *, cancelled, note, gaps=data_gaps, sleep=time.s
             return
         if clock() + READY_RETRY_S > end:
             raise SnapError(409, f"Yesterday's data was not complete after waiting {minutes} min, so nothing was "
-                                 f"refreshed and the table keeps its last good copy. " + "; ".join(missing))
+                                 f"{kept}. " + "; ".join(missing))
         note("waiting for data - " + "; ".join(missing))
         for _ in range(READY_RETRY_S // 5):
             if cancelled():

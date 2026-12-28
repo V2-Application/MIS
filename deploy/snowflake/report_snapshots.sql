@@ -122,8 +122,8 @@ CREATE TABLE IF NOT EXISTS V2RETAIL.APP_OPS.REPORT_SNAPSHOT_RUN_LOG (
     PRIMARY KEY (LOG_ID)
 );
 
--- One row, LOCK_NAME = 'BATCH': held by the running batch so two batches (two servers, or a Run Now
--- during the daily run) never overlap. A holder whose heartbeat is older than the stale limit is taken over.
+-- One row per batch that may run at once ('BATCH', 'BATCH_2'; REPORT_SNAP_PARALLEL), on all servers together. HOLDER
+-- ends in ' #<report id>' so two batches never load the same report. A holder whose heartbeat is older than the stale limit is taken over.
 CREATE TABLE IF NOT EXISTS V2RETAIL.APP_OPS.REPORT_SNAPSHOT_LOCK (
     LOCK_NAME     VARCHAR(40)    NOT NULL,
     BATCH_ID      NUMBER(38,0),

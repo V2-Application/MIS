@@ -517,6 +517,10 @@ def validate_kind(body, mis_book_plan):
                 if len(slugs) != 1 or slugs[0] not in VX.PROFILES or sheets or levels:
                     return {"ok": False, "error": "This job exports an uploaded article list - change it on the Variant / Gen Art Export page"}
                 return done({**config, "exportListId": lid, "waitMinutes": _clamp_int(g("waitMinutes"), 0, 0, 600)})
+            # Hold the dump until yesterday's sale and stock are in (dumps.wait_for_day); absent = start at once.
+            wait = _clamp_int(g("waitMinutes"), 0, 0, 600)
+            if wait and not sheets:
+                config["waitMinutes"] = wait
         if level_values:
             config["levelValues"] = level_values
         if levels and truthy(g("packRows")):
