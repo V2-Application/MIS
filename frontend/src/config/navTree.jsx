@@ -34,7 +34,6 @@ import {
   SlidersHorizontal, ListOrdered, Map as MapIcon,
   ClipboardList, PackageSearch, GraduationCap, Scale, ShoppingCart, PackageOpen, Workflow,
   MonitorSmartphone, Camera, Wand2 } from 'lucide-react';
-import { V2PULSE_ON, V2PULSE_NAV } from '../modules/v2pulse/nav';
 
 export const GROUPS = [
   {
@@ -175,9 +174,7 @@ export const GROUPS = [
       // tables, with the view SQL versioned and every run logged. Admin only to start (report_snap:*).
       { to: '/report-snapshots',       label: 'Report Snapshots',    icon: Camera,
         perm: 'report_snap:view' },
-      // V2Pulse workspace (Report Library, Masters Library, Catalogue Admin) - on unless the build has
-      // VITE_FEATURE_V2PULSE=false (then this list is exactly as before). See modules/v2pulse/nav.js.
-      ...(V2PULSE_ON ? [V2PULSE_NAV] : []),
+      // V2Pulse has no menu entry since 28-Dec-2026 (user). Its /v2pulse/* pages still open by URL.
     ],
   },
   {
