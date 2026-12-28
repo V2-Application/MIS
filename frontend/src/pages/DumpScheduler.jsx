@@ -4046,7 +4046,7 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
                         + 'filters, conditions and dates, read when the schedule fires — so editing the '
                         + 'report changes the next dump. A report saved without dates runs as at that day.'
                       : 'The report brings its columns, filters, conditions, delivery-month blocks '
-                        + '(CM … CM+12) and To date, read when the schedule fires — so editing the report '
+                        + '(CM … CM+15) and To date, read when the schedule fires — so editing the report '
                         + 'changes the next dump. A report saved without a To date runs as at that day.'}
                   </p>
                 </div>
@@ -5300,7 +5300,7 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
               <p className="text-[10px] text-sky-700 mt-1 leading-relaxed">
                 <span className="font-semibold">Pending as at the last PO Variant load</span>
                 {isVpoRpt ? ", over the report's own dates (blank = the day it fires)."
-                  : ", raised by the report's To date (blank = the day it fires), due by the end of CM+12."}
+                  : ", raised by the report's To date (blank = the day it fires), due by the end of CM+15."}
                 {' '}The filenames carry the To date
                 (<span className="font-mono">&lt;REPORT&gt;_&lt;to date&gt;…</span>).
               </p>

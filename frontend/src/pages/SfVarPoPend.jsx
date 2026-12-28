@@ -18,13 +18,13 @@ import TreeGrid, { arrayTreeLevel } from '../components/TreeGrid';
 
        STORE_NM │ STORE CODE │ PO NUMBER │ PO DOCUMENT DATE │ PO DELIVERY DATE │ VAR-ARTICLE
          ││ CM-TOTAL-PO-RAISED-QTY │ CM-TOTAL-PO-RAISED-VAL │ CM-DEL-PEND-PO-QTY │ CM-DEL-PEND-PO-VAL
-         ││ CM+1-… … CM+12-… (the same four per delivery month) ││ TOTAL-…
+         ││ CM+1-… … CM+15-… (the same four per delivery month) ││ TOTAL-…
 
    ITS OWN TAB (ml-engine sf_var_po_pend.py) over BRONZE.ST_VAR_PO, which the PO Variant Article tab
    loads. A row is a PO line still pending (EKPO-MENGE − EKET-WEMNG > 0), raised by the To date, due
-   by the end of CM+12. Calendar months (23-Nov-2026): OVERDUE = due before the 1st of the To date's
+   by the end of CM+15. Calendar months (23-Nov-2026): OVERDUE = due before the 1st of the To date's
    month, CM = that whole month from the 1st. One block of four numbers
-   per EKET delivery month; `months` picks which of CM+1..CM+12 are shown (null = all twelve), and a
+   per EKET delivery month; `months` picks which of CM+1..CM+15 are shown (null = all fifteen), and a
    line due in an unpicked month is left out of the rows. Every article PO type; STO and service
    POs are not in the table. */
 
@@ -42,7 +42,7 @@ const OPS = ['>', '>=', '<', '<=', '=', '!='];
 const todayIso = () => new Date().toLocaleDateString('en-CA');
 const dayDiff = (d) => Math.round((Date.parse(d) - Date.parse(todayIso())) / 864e5);
 const stamp = (s) => String(s || '').replace('T', ' ').slice(0, 16);
-const MAX_MONTHS = 12;
+const MAX_MONTHS = 15;
 const ALL_MONTHS = Array.from({ length: MAX_MONTHS }, (_x, i) => i + 1);
 // The server's default To date: yesterday - the nightly snapshot has no PO raised today yet.
 const yesterdayIso = () => new Date(Date.now() - 864e5).toLocaleDateString('en-CA');
@@ -155,7 +155,7 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
   const [filters, setFilters] = useState(seed?.filters || {});
   const [conds, setConds] = useState((seed?.conditions || [])
     .map(c => ({ field: c.field, op: c.op, value: String(c.value) })));
-  // CM+k blocks shown; null = all twelve (also what a report saved before the blocks gets).
+  // CM+k blocks shown; null = all fifteen (also what a report saved before the blocks gets).
   const [months, setMonths] = useState(Array.isArray(seed?.months) ? seed.months : null);
   const [search, setSearch] = useState(seed?.search || '');
   const [searchLive, setSearchLive] = useState(seed?.search || '');
@@ -395,7 +395,7 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
         })}
         <button type="button" onClick={() => setMonths(null)} disabled={!months}
           className="text-[10px] font-semibold text-sky-600 dark:text-sky-400 hover:underline disabled:opacity-35 disabled:no-underline ml-1">
-          All 12
+          All {MAX_MONTHS}
         </button>
         <span className="text-[10px] text-gray-300 dark:text-gray-600">|</span>
         <button type="button" onClick={() => setMonths([])} disabled={months?.length === 0}
@@ -636,7 +636,7 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
         <BuilderHeader listLabel="PO Pending Reports" onBack={onCancel}
           crumb={draft.reportId ? 'Edit report' : 'New report'} icon={PackageOpen}
           title={info.name || (draft.reportId ? 'Edit report' : 'New PO pending report')}
-          subtitle="One row per PO line still pending, due by the end of CM+12; the Months pick which delivery months count in TOTAL. Keep all six sheet columns for line grain; fewer rolls the numbers up." />
+          subtitle="One row per PO line still pending, due by the end of CM+15; the Months pick which delivery months count in TOTAL. Keep all six sheet columns for line grain; fewer rolls the numbers up." />
         <BuilderIdentity value={info} onChange={setInfo}
           namePlaceholder="e.g. DH24 PO pending this month" slugPlaceholder="dh24-po-pending" />
         <BuilderFrame sections={sections} summary={summary} />
@@ -698,9 +698,9 @@ export default function SfVarPoPend({ report = null, draft = null, onSave = null
         {report?.description && <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">{report.description}</p>}
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400 max-w-5xl">
           One row per <span className="font-semibold">PO line still pending</span> (EKPO-MENGE − EKET-WEMNG &gt; 0),
-          raised by the To date and <span className="font-semibold">due by the end of CM+12</span> (EKET-EINDT).
+          raised by the To date and <span className="font-semibold">due by the end of CM+15</span> (EKET-EINDT).
           Pending qty / value by delivery month: <span className="font-semibold">OVERDUE</span> (due before the
-          1st of the To date&apos;s month), CM (the To date&apos;s whole month, from the 1st) and the months picked of CM+1 … CM+12, then TOTAL over them. TOTAL-PO-RAISED is EKPO-MENGE / NETWR of the lines; DEL-PEND is
+          1st of the To date&apos;s month), CM (the To date&apos;s whole month, from the 1st) and the months picked of CM+1 … CM+15, then TOTAL over them. TOTAL-PO-RAISED is EKPO-MENGE / NETWR of the lines; DEL-PEND is
           MENGE − WEMNG and that × NETPR / PEINH. Every article PO type. Data is{' '}
           <span className="font-mono text-[12px]">{meta?.table || 'GOLD.VW_PO_PENDING_DAILY_SNAP'}</span>, last
           night&apos;s snapshot, refreshed by Snowflake (no load needed) — the same source as the{' '}

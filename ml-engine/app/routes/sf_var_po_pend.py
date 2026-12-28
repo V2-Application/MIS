@@ -15,18 +15,18 @@ THE ROWS, as the user signed off (2026-10-26):
     * only lines STILL PENDING - PEND_QTY > 0, EKPO-MENGE - EKET-WEMNG exactly as the field map
       (0 when delivery-complete), as at the table's load
     * raised on or before the To date (PO date = EKKO-BEDAT)
-    * DUE BY THE END OF CM+12 (EKET-EINDT <= last day of the 12th month after the To date's)
+    * DUE BY THE END OF CM+15 (EKET-EINDT <= last day of the 15th month after the To date's)
 
 THE MONTH-WISE COLUMNS (2026-11-10, user: "month wise pending PO Q V", "overdue separately"):
 pending qty / val per block - OVERDUE (due before the 1st of the To date's month, still open), CM
-(due in the To date's month, 1st to month end), CM+1 .. CM+12 (the picked ones) - then the TOTAL
+(due in the To date's month, 1st to month end), CM+1 .. CM+15 (the picked ones) - then the TOTAL
 block of four over them. Calendar months since 2026-11-23 (was: overdue = due before the To date).
 Example, To date 10-Nov-26: due 15-Sep -> OVERDUE, due 31-Oct -> OVERDUE, due 05-Nov -> CM,
 due 25-Nov -> CM, due 05-Dec -> CM+1.
 
-THE COLUMNS (2026-10-27, user: "consider next 12 months as well", month-wise blocks): one block per
-EKET delivery month - CM (overdue + this month), then CM+1 .. CM+12 - and a TOTAL block over the
-blocks shown. `months` picks which of CM+1..CM+12 are shown (default all twelve); a line due in a
+THE COLUMNS (2026-10-27, user: "consider next 12 months as well", month-wise blocks; 15 months since 2026-12-28): one block per
+EKET delivery month - CM (overdue + this month), then CM+1 .. CM+15 - and a TOTAL block over the
+blocks shown. `months` picks which of CM+1..CM+15 are shown (default all fifteen); a line due in a
 month not picked is left out of the rows too, so TOTAL is always the sum of what is on screen.
 
     <B>-TOTAL-PO-RAISED-QTY / VAL   EKPO-MENGE / EKPO-NETWR of the block's lines
@@ -68,8 +68,8 @@ DIM_KEYS = [k for k, _s in SHEET_DIMS]
 # The four numbers of a block: (suffix, source column).
 BLOCK_NUMS = [("TOTAL-PO-RAISED-QTY", "PO_QTY"), ("TOTAL-PO-RAISED-VAL", "PO_VAL"),
               ("DEL-PEND-PO-QTY", "PEND_QTY"), ("DEL-PEND-PO-VAL", "PEND_VAL")]
-# Delivery-month blocks after CM: CM+1 .. CM+12.
-MAX_MONTHS = 12
+# Delivery-month blocks after CM: CM+1 .. CM+15.
+MAX_MONTHS = 15
 ALL_MONTHS = list(range(1, MAX_MONTHS + 1))
 TOTAL_COLS = ["TOTAL-PO-RAISED-QTY", "TOTAL-PO-RAISED-VAL", "TOTAL-DEL-PEND-PO-QTY",
               "TOTAL-DEL-PEND-PO-VAL"]
@@ -88,7 +88,7 @@ BAND_NUMS = [("DEL-PEND-PO-QTY", "PEND_QTY"), ("DEL-PEND-PO-VAL", "PEND_VAL")]
 
 
 def clean_months(months):
-    """CM+k offsets to show, 1..12, sorted; absent = all twelve, an empty list = CM only."""
+    """CM+k offsets to show, 1..15, sorted; absent = all fifteen, an empty list = CM only."""
     if months is None:
         return list(ALL_MONTHS)
     out = set()
@@ -199,7 +199,7 @@ class PendReq(BaseModel):
     filters: Optional[dict] = None         # {DIM: [values]} over sf_var_po's vocabulary
     conditions: Optional[list] = None      # [{field, op, value}] on the four numbers
     to_date: Optional[str] = None          # CM is this date's month; default today (IST)
-    months: Optional[list] = None          # CM+k blocks to show, 1..12; default all twelve
+    months: Optional[list] = None          # CM+k blocks to show, 1..15; default all fifteen
     search: Optional[str] = None
     page: int = 1
     limit: int = 200

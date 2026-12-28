@@ -27,8 +27,8 @@ const WINDOW_TEXT = (w) => {
   const n = w.to_off;
   return `as at ${n === null || n === undefined || n === 0 ? 'today' : `${n > 0 ? '+' : ''}${n}d`}`;
 };
-// The CM+k delivery-month blocks a report keeps; absent = all twelve.
-const MONTHS_TEXT = (m) => (!Array.isArray(m) ? 'CM + 12 months'
+// The CM+k delivery-month blocks a report keeps; absent = all fifteen.
+const MONTHS_TEXT = (m) => (!Array.isArray(m) ? 'CM + 15 months'
   : !m.length ? 'CM only' : `CM + ${m.map(k => `CM+${k}`).join(', ')}`);
 
 export function SfVarPoPendReportManager() {

@@ -140,7 +140,7 @@ def _clean_def(d):
         conds.append({"field": field, "op": op, "value": val})
     sort_col = str(d.get("sort_col") or "").strip() or None
     sort_dir = "desc" if str(d.get("sort_dir") or "").lower() == "desc" else "asc"
-    # CM+k blocks kept (1..12). Absent = all twelve, which is also what a def saved before the
+    # CM+k blocks kept (1..15). Absent = all fifteen, which is also what a def saved before the
     # month blocks existed gets.
     months = None if d.get("months") is None else pend.clean_months(d.get("months"))
     return {"group_by": gb, "filters": flt, "conditions": conds, "months": months,
