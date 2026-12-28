@@ -111,6 +111,33 @@ def source_of(rep: dict, view: str, snap_date: date) -> tuple[str, str | None]:
     return f"({mis_dated_sql(DatedSqlReq(slug=slug, as_of=day))['sql']})", day
 
 
+def shared_copy(cur, src: str, label: str) -> str:
+    """The day's one stored build of a MIS report (routes/mis_snapshot.py), to read instead of `src`.
+
+    The folder dump of the same report runs the very same SQL text for the same day, so until 28-Dec-2026
+    every report here was aggregated from the day-wise facts twice each morning. Whichever of the two comes
+    first builds the copy, the other reads it; new base data changes the copy's name, so an old one is not
+    picked up. Built on the MIS engine's own connection: a table made by this module's role could not be
+    read or replaced by the dumps. A failed build fails the report, as a failed live query does - running it
+    again live would double the cost. Only a copy this role may not read falls back to the live query."""
+    from ..routes import mis_snapshot as M
+    if not M.ENABLED:
+        return src
+    from ..routes import sf_var_combined as base
+    conn = base._conn()
+    try:
+        out = M.ensure(conn.cursor(), src[1:-1], label=f"report snapshot {label}")
+    finally:
+        conn.close()
+    try:
+        describe(cur, out["table"])
+    except Exception as e:  # noqa: BLE001
+        log.warning("[report-snap] %s: cannot read %s, running live: %s", label, out["table"], _short(e))
+        return src
+    log.info("[report-snap] %s reads %s (%s)", label, out["table"], "reused" if out["reused"] else "built")
+    return out["table"]
+
+
 # ── columns ──────────────────────────────────────────────────────────────────────────────────────
 def describe(cur, sql_from: str) -> list[dict]:
     """[{name, type, family}] of `SELECT * FROM <sql_from> LIMIT 0` - metadata only, no rows."""
@@ -371,7 +398,18 @@ def run_report(rep: dict, ctx: dict) -> dict:
                     raise
                 res["rowsInserted"], res["rowsDeleted"], res["queryId"] = inserted, deleted, qid
                 return {"ins": inserted, "del": deleted, "qid": qid}
-            step("LOAD", rebuild if state.get("rebuild") else load)
+            def fill():
+                # Scheduled MIS reports share the dumps' build. "Run now" always recalculates: it is pressed
+                # after a correction (a plan, a master) that the shared copy may not know about.
+                if state["day"] and ctx["run_type"] == "SCHEDULED":
+                    live = state["src"]
+                    state["src"] = shared_copy(cur, live, rep["REPORT_NAME"])
+                    out = (rebuild if state.get("rebuild") else load)()
+                    if state["src"] != live:
+                        out["note"] = " | ".join(x for x in (out.get("note"), f"read from the day's shared copy {state['src']}") if x)
+                    return out
+                return (rebuild if state.get("rebuild") else load)()
+            step("LOAD", fill)
 
             # 4 ── purge
             days = int(rep.get("RETENTION_DAYS") or 0)

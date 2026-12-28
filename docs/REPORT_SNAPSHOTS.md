@@ -195,3 +195,10 @@ cd E:\AKASH\MIS_APPLICATION\ml-engine
 | 15 | A table as the source (Store Master) | copied as is, 632 rows; no extra view created | pass |
 | 16 | Source columns changed, then Start a new table | run fails with the difference; old table renamed `_OLD_<ts>`; next run succeeds | pass |
 | 17 | Source deleted | FAILED: "The source ... no longer exists" | pass |
+
+## One build a day, shared with the folder dumps (28-Dec-2026)
+
+A SCHEDULED copy of a MIS report reads the same stored build as that report's folder dump (`V2RETAIL.MIS_SNAP`,
+`routes/mis_snapshot.py`): whichever runs first builds it, the other reuses it. **Run now** always recalculates.
+A plan or master change made after the day's build reaches the scheduled copy the next morning, as in the dumps.
+`MIS_DUMP_SNAPSHOT=0` switches sharing off for both.

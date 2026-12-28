@@ -98,7 +98,9 @@ POLL_MS = 3000
 _mw = to_number(os.getenv("DUMP_SCHED_MAX_WAIT_MIN") if os.getenv("DUMP_SCHED_MAX_WAIT_MIN") is not None else UNDEF)
 MAX_WAIT_MIN = max(1, _mw if isinstance(_mw, (int, float)) and _mw == _mw and _mw != 0 else 60)
 PROGRESS_DB_MS = 20_000
-HEARTBEAT_MS = 20_000
+# 60 s, was 20 s until 28-Dec-2026: jobs waiting in the queue beat too, ~18,000 UPDATEs a morning. Must stay
+# well under HEARTBEAT_STALE_MIN. A Stop pressed on another server is noticed at the next beat.
+HEARTBEAT_MS = 60_000
 HEARTBEAT_STALE_MIN = 5
 # A heartbeat / progress write that takes longer than this is abandoned (and the next one tries
 # again on another connection). Unbounded, one dead Snowflake socket froze a run's heartbeat for good
@@ -1960,7 +1962,14 @@ def close_stale_runs() -> int:
 
     reap_orphan_runs only runs at boot, and only for this host, so a server that hung without
     restarting left its run RUNNING for ever ("no heartbeat"), until somebody pressed Stop on another
-    server. A live owner whose heartbeat comes back reads the FAILED row and abandons the job."""
+    server. A live owner whose heartbeat comes back reads the FAILED row and abandons the job.
+
+    The first query is the cheap gate (28-Dec-2026): plain text with no CURRENT_TIMESTAMP, so while the run
+    table is unchanged Snowflake answers it from its result cache without a warehouse. The full check can
+    never be cached; run every 2 minutes with nothing open it woke AKS_WH_XS ~30 times an hour, each billed
+    a full minute (~9 credits a day). Keep time functions and parameters out of the gate."""
+    if not D.query(f"SELECT ID FROM {D.T['RUN']} WHERE STATUS IN ('RUNNING','QUEUED') LIMIT 1"):
+        return 0
     stale = D.query(f"""SELECT r.ID, r.SCHEDULE_ID, r.TRIGGER_TYPE, r.HOST_NAME, r.ORIGIN_HOST, r.TRIGGERED_BY,
                  DATEDIFF(MINUTE, r.HEARTBEAT_AT, CURRENT_TIMESTAMP()) AS AGE_MIN, s.NAME, {kind_sql('s.')}
             FROM {D.T['RUN']} r JOIN {D.T['SCHEDULE']} s ON s.ID = r.SCHEDULE_ID

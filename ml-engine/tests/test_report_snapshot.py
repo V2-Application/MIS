@@ -219,6 +219,67 @@ class SourceDay(unittest.TestCase):
                 self.assertEqual(E.source_of(r, "v", date(2026, 12, 23)), ("v", None))
 
 
+class SharedCopy(unittest.TestCase):
+    """A scheduled MIS report reads the dumps' build of the same SQL instead of aggregating it again."""
+    OUT = {"table": "V2RETAIL.MIS_SNAP.MIS_SNAP_X", "reused": True}
+
+    def call(self, enabled=True, readable=True):
+        conn = mock.MagicMock()
+        with mock.patch("app.routes.mis_snapshot.ENABLED", enabled), \
+                mock.patch("app.routes.sf_var_combined._conn", return_value=conn), \
+                mock.patch("app.routes.mis_snapshot.ensure", return_value=self.OUT) as ens, \
+                mock.patch.object(E, "describe", side_effect=None if readable else RuntimeError("not authorized")):
+            return E.shared_copy(mock.MagicMock(), "(SELECT (1))", "R"), ens, conn
+
+    def test_same_sql_text_on_the_mis_connection(self):
+        got, ens, conn = self.call()
+        self.assertEqual(got, self.OUT["table"])
+        self.assertEqual(ens.call_args[0], (conn.cursor(), "SELECT (1)"))      # the dumps' exact text = the same copy
+        conn.close.assert_called_once()
+
+    def test_live_when_off_or_unreadable(self):
+        self.assertEqual(self.call(enabled=False)[0], "(SELECT (1))")
+        self.assertEqual(self.call(readable=False)[0], "(SELECT (1))")
+
+    def run_one(self, run_type, day="2026-12-27", shared=None):
+        """run_report with a fake connection; returns (result, INSERT statement, the shared_copy mock)."""
+        cur = mock.MagicMock(rowcount=5, sfqid="q")
+        cur.fetchone.return_value = ("BASE TABLE",)
+        ses = mock.MagicMock()
+        ses.return_value.__enter__.return_value.cursor.return_value = cur
+        rep = {"REPORT_ID": 1, "REPORT_NAME": "R", "VIEW_DATABASE": "V2RETAIL", "VIEW_SCHEMA": "SILVER",
+               "VIEW_NAME": "VW_MIS_R", "VIEW_MODE": "EXISTING", "TARGET_DATABASE": "V2RETAIL",
+               "TARGET_SCHEMA": "REPORTING", "TARGET_TABLE": "T_R", "LOAD_MODE": "FULL_REFRESH"}
+        ctx = {"batch_id": 1, "snapshot_date": date(2026, 12, 28), "run_type": run_type, "triggered_by": "t",
+               "progress": lambda *a: None}
+        cols = [{"name": "A", "type": "TEXT", "family": "TEXT", "scale": None}]
+        with mock.patch.object(E.sfdb, "session", ses), mock.patch.object(E.S, "log_step"), \
+                mock.patch.object(E.S, "finish_report_row"), mock.patch.object(E, "drift", return_value=[]), \
+                mock.patch.object(E, "describe", return_value=cols), \
+                mock.patch.object(E, "source_of", return_value=("(LIVE)", day)), \
+                mock.patch.object(E, "shared_copy", **(shared or {"return_value": "SHARED"})) as sh:
+            res = E.run_report(rep, ctx)
+        ins = [c.args[0] for c in cur.execute.call_args_list if c.args[0].startswith("INSERT")]
+        return res, (ins or [None])[0], sh, cur
+
+    def test_scheduled_reads_the_shared_copy(self):
+        res, ins, _sh, _cur = self.run_one("SCHEDULED")
+        self.assertEqual(res["status"], "SUCCESS", res["error"])
+        self.assertTrue(ins.endswith("FROM SHARED"), ins)
+
+    def test_run_now_and_other_views_stay_live(self):
+        for run_type, day in (("MANUAL", "2026-12-27"), ("SCHEDULED", None)):
+            res, ins, sh, _cur = self.run_one(run_type, day)
+            self.assertEqual(res["status"], "SUCCESS", res["error"])
+            self.assertTrue(ins.endswith("FROM (LIVE)"), ins)
+            sh.assert_not_called()
+
+    def test_failed_build_leaves_the_table_alone(self):
+        res, ins, _sh, cur = self.run_one("SCHEDULED", shared={"side_effect": RuntimeError("timeout")})
+        self.assertEqual((res["status"], ins), ("FAILED", None))
+        self.assertFalse([c for c in cur.execute.call_args_list if c.args[0].startswith("DELETE")])
+
+
 class SourceNames(unittest.TestCase):
     """The picker names each builder's view itself; it must match the builder's own view_name()."""
 
