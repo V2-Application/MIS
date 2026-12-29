@@ -102,6 +102,10 @@ export function slotState(s) {
     if (!isToday(s.LAST_RUN_AT) && !isNaN(next) && isToday(s.NEXT_RUN)) return { kind: 'later', slot: next };
     return { kind: 'ran', slot };
   }
+  // Time changed after the slot had passed (29-Dec-2026: 35 jobs moved at 08:28, 12 that had finished at
+  // their old time turned to NOT RUN): nothing could fire at the new time today, so today's run stands.
+  const edited = s.UPDATED_AT ? new Date(s.UPDATED_AT).getTime() : NaN;
+  if (!isNaN(edited) && edited > slot && isToday(slot) && isToday(s.LAST_RUN_AT)) return { kind: 'ran', slot };
   if (Date.now() - slot < SLOT_GRACE_MS) return { kind: 'due', slot };
   return { kind: 'missed', slot };
 }
