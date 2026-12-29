@@ -13,9 +13,11 @@ import useIntro from '../components/landing/useIntro';
 import { CardHeader, ErrorNote, Field, Spinner, INPUT, PRIMARY, LINK, ICON_BTN } from '../components/landing/SignInFrame';
 import '../components/landing/signin.css';
 
-/* Sign-in - the V2 Retail "editorial fashion landing" (30-Nov-2026): a lookbook brand panel
-   (components/landing/BrandPanel) beside a clean sign-in card. Presentation only: the state,
-   handlers, API calls, errors, redirects and toasts below are unchanged. */
+/* Sign-in (redesigned 29-Dec-2026): a V2-red brand panel with a morphing garment
+   (components/landing/BrandPanel) beside a plain, large-type form. The panel slides in from the left
+   and the form from the right; after a successful sign-in they part again, then the app opens. */
+
+const LEAVE_MS = 520;   // just under the 0.55 s closing animation in signin.css
 
 const authApi = axios.create({ baseURL: '/api/auth', withCredentials: true });
 
@@ -50,20 +52,35 @@ export default function Login() {
   const rawFrom = location.state?.from?.pathname;
   const from = (!rawFrom || rawFrom === '/unauthorized' || rawFrom === '/login') ? '/' : rawFrom;
 
+  // Open the app. After a sign-in made on this page the two halves slide apart first; an existing
+  // session (or no motion) goes straight through.
+  const { motionOK } = useMotionPrefs();
+  const [leaving, setLeaving] = useState(false);
+  const submitted = useRef(false);
+  const left = useRef(false);
+  const leave = () => {
+    if (left.current) return;
+    if (!submitted.current || !motionOK) { navigate(from, { replace: true }); return; }
+    left.current = true;
+    setLeaving(true);
+    setTimeout(() => navigate(from, { replace: true }), LEAVE_MS);
+  };
+
   useEffect(() => {
-    if (user && !user.must_change_password) navigate(from, { replace: true });
+    if (user && !user.must_change_password) leave();
   }, [user]);
 
   const handleLogin = async (e) => {
     e.preventDefault();
     setError('');
     setLoading(true);
+    submitted.current = true;
     try {
       const u = await login(username.trim(), password);
       if (u.must_change_password) {
         setMustChange(true);
       } else {
-        navigate(from, { replace: true });
+        leave();
       }
     } catch (err) {
       // err.response: the server's answer; otherwise a message from encrypting the password (loginCrypto.js).
@@ -108,7 +125,6 @@ export default function Login() {
   };
 
   // ── Presentation: opening reveal + chime (no effect on the sign-in logic) ──
-  const { motionOK } = useMotionPrefs();
   const intro = useIntro(motionOK);
   const userRef = useRef(null);
 
@@ -125,19 +141,19 @@ export default function Login() {
   const view = forgotPw ? (fpSent ? 'fp-sent' : 'fp') : mustChange ? 'change' : 'signin';
 
   return (
-    <div className={`si-root min-h-screen bg-base lg:grid lg:grid-cols-[minmax(0,58fr)_minmax(0,42fr)] ${intro.playing ? 'si-intro' : ''}`}>
-      <div className="hidden lg:sticky lg:top-0 lg:block lg:h-screen"><BrandPanel /></div>
-      <div className="lg:hidden"><BrandPanel compact /></div>
+    <div className={`si-root min-h-screen lg:grid lg:grid-cols-[minmax(0,58fr)_minmax(0,42fr)] ${leaving ? 'si-leaving' : intro.playing ? 'si-intro' : ''}`}>
+      <div className="si-in-left hidden lg:sticky lg:top-0 lg:block lg:h-screen"><BrandPanel play={motionOK && !intro.playing} /></div>
+      <div className="si-in-left lg:hidden"><BrandPanel compact play={motionOK && !intro.playing} /></div>
 
-      <main className="relative flex flex-col items-center justify-center px-5 pb-10 pt-8 sm:px-10 lg:min-h-screen lg:py-16">
-        <div className="absolute right-5 top-5 sm:right-8 sm:top-7">
+      <main className="si-in-right relative flex flex-col items-center justify-center px-5 pb-10 pt-8 sm:px-10 lg:min-h-screen lg:py-16">
+        <div className="absolute right-[20px] top-[20px] sm:right-[32px] sm:top-[32px]">
           <ThemeToggle />
         </div>
 
-        <div className="si-in-card mt-10 w-full max-w-[420px] lg:mt-0">
-          <div className="si-card rounded-xl px-6 py-8 sm:px-10 sm:py-11">
+        <div className="mt-[48px] w-full max-w-[440px] lg:mt-0">
+          <div>
             {/* MFA-ready: an OTP step slots in as one more view in this chain (e.g. a
-                `mfaPending ? <CardHeader kicker="Step 2" title="Verify code" /> + OTP form`
+                `mfaPending ? <CardHeader title="Verify code" /> + OTP form`
                 branch between the sign-in and change-password views). CardHeader, ErrorNote,
                 Field and the INPUT / PRIMARY classes are shared, so it only needs its form body. */}
             <div key={view} className="si-view">
@@ -145,7 +161,7 @@ export default function Login() {
               {/* ── Forgot Password Panel ── */}
               {forgotPw ? (
                 <>
-                  <CardHeader kicker="Reset password" title="Forgotten it?"
+                  <CardHeader title="Reset password"
                     onBack={() => { setForgotPw(false); setFpSent(false); setFpError(''); setFpUsername(''); setFpMaskedEmail(''); }} />
 
                   {fpSent ? (
@@ -155,8 +171,8 @@ export default function Login() {
                         <CheckCircle2 size={22} className="text-success" />
                       </div>
                       <div>
-                        <p className="font-hud text-sm font-semibold uppercase tracking-[0.18em] text-content">Check your email</p>
-                        <p className="mt-2 text-sm leading-relaxed text-content-secondary">
+                        <p className="text-[19px] font-semibold text-content">Check your email</p>
+                        <p className="mt-2 text-[16px] leading-relaxed text-content-secondary">
                           {/* The server answers the same for every name (it never says whether an account
                               exists), so this is its neutral message, not "sent to <address>". */}
                           {fpMaskedEmail || 'If that username or email belongs to an active account, a password reset link has been sent to its email address. It expires in 1 hour.'}
@@ -171,7 +187,7 @@ export default function Login() {
                   ) : (
                     /* ── Form state ── */
                     <>
-                      <p className="-mt-3 mb-6 text-sm leading-relaxed text-content-secondary">
+                      <p className="-mt-[18px] mb-[28px] text-[17px] leading-relaxed text-content-secondary">
                         Enter your username or email. We'll send a reset link to your registered email address.
                       </p>
                       {fpError && <ErrorNote>{fpError}</ErrorNote>}
@@ -196,15 +212,15 @@ export default function Login() {
                         } finally {
                           setFpLoading(false);
                         }
-                      }} className="space-y-7">
-                        <Field id="lp-fp-user" label="Username or Email" icon={Mail}>
+                      }} className="space-y-[24px]">
+                        <Field id="lp-fp-user" label="Username or email" icon={Mail}>
                           <input id="lp-fp-user" type="text" required autoComplete="username"
                             className={INPUT}
                             placeholder="Enter username or email"
                             value={fpUsername} onChange={e => setFpUsername(e.target.value)} />
                         </Field>
                         <button type="submit" disabled={fpLoading} aria-busy={fpLoading} className={PRIMARY}>
-                          {fpLoading ? <><Spinner /> Sending…</> : <>Send Reset Link <ArrowRight size={16} className="si-arrow" aria-hidden="true" /></>}
+                          {fpLoading ? <><Spinner /> Sending…</> : <>Send reset link <ArrowRight size={19} className="si-arrow" aria-hidden="true" /></>}
                         </button>
                       </form>
                     </>
@@ -214,30 +230,30 @@ export default function Login() {
               /* ── Force Change Password Panel ── */
               ) : mustChange ? (
                 <>
-                  <CardHeader kicker="One more step" title="Set a new password">
+                  <CardHeader title="Set a new password">
                     Your password must be changed before you can continue.
                   </CardHeader>
                   {error && <ErrorNote>{error}</ErrorNote>}
-                  <form onSubmit={handleChangePassword} className="space-y-7">
-                    <Field id="lp-new-pw" label="New Password" icon={Lock}>
+                  <form onSubmit={handleChangePassword} className="space-y-[24px]">
+                    <Field id="lp-new-pw" label="New password" icon={Lock}>
                       <input id="lp-new-pw" type={showNewPw ? 'text' : 'password'} required minLength={8}
-                        className={`${INPUT} pr-10`}
+                        className={`${INPUT} !pr-[52px]`}
                         placeholder="Min 8 chars, 1 uppercase, 1 number"
                         value={newPassword} onChange={e => setNewPassword(e.target.value)} />
                       <button type="button" className={ICON_BTN}
                         aria-label={showNewPw ? 'Hide password' : 'Show password'} aria-pressed={showNewPw}
                         onClick={() => setShowNewPw(v => !v)}>
-                        {showNewPw ? <EyeOff size={15} /> : <Eye size={15} />}
+                        {showNewPw ? <EyeOff size={19} /> : <Eye size={19} />}
                       </button>
                     </Field>
-                    <Field id="lp-new-pw2" label="Confirm Password" icon={Lock}>
+                    <Field id="lp-new-pw2" label="Confirm password" icon={Lock}>
                       <input id="lp-new-pw2" type="password" required
                         className={INPUT}
                         placeholder="Repeat new password"
                         value={newPassword2} onChange={e => setNewPassword2(e.target.value)} />
                     </Field>
                     <button type="submit" disabled={changingPw} aria-busy={changingPw} className={PRIMARY}>
-                      {changingPw ? <><Spinner /> Saving…</> : <>Set New Password <ArrowRight size={16} className="si-arrow" aria-hidden="true" /></>}
+                      {changingPw ? <><Spinner /> Saving…</> : <>Set new password <ArrowRight size={19} className="si-arrow" aria-hidden="true" /></>}
                     </button>
                   </form>
                 </>
@@ -245,11 +261,11 @@ export default function Login() {
               /* ── Normal Sign In Panel ── */
               ) : (
                 <>
-                  <CardHeader kicker="Sign in" title="Welcome back.">
+                  <CardHeader title="Sign in">
                     Your stores, your season – all in one place.
                   </CardHeader>
                   {error && <ErrorNote>{error}</ErrorNote>}
-                  <form id="lp-signin" onSubmit={handleLogin} className="space-y-7">
+                  <form id="lp-signin" onSubmit={handleLogin} className="space-y-[24px]">
                     <Field id="lp-user" label="Username" icon={User}>
                       <input
                         id="lp-user" ref={userRef}
@@ -262,20 +278,20 @@ export default function Login() {
                       <input
                         id="lp-pw"
                         type={showPw ? 'text' : 'password'} autoComplete="current-password" required
-                        className={`${INPUT} pr-10`}
+                        className={`${INPUT} !pr-[52px]`}
                         placeholder="Enter password"
                         value={password} onChange={e => setPassword(e.target.value)} />
                       <button type="button" className={ICON_BTN}
                         aria-label={showPw ? 'Hide password' : 'Show password'} aria-pressed={showPw}
                         onClick={() => setShowPw(v => !v)}>
-                        {showPw ? <EyeOff size={15} /> : <Eye size={15} />}
+                        {showPw ? <EyeOff size={19} /> : <Eye size={19} />}
                       </button>
                     </Field>
                     <div className="pt-1">
                       <button type="submit" disabled={loading} aria-busy={loading} className={PRIMARY}>
                         {loading
                           ? <><Spinner /> Signing in…</>
-                          : <>Sign in <ArrowRight size={16} className="si-arrow" aria-hidden="true" /></>}
+                          : <>Sign in <ArrowRight size={19} className="si-arrow" aria-hidden="true" /></>}
                       </button>
                     </div>
                     <div className="text-center">
@@ -291,8 +307,8 @@ export default function Login() {
             </div>
           </div>
 
-          <p className="mt-8 text-center font-hud text-[11px] font-medium uppercase tracking-[0.28em] text-content-muted">
-            V2 Retail Ltd. · Internal use only
+          <p className="mt-[40px] text-center text-[14px] text-content-muted">
+            V2 Retail Ltd. Internal use only.
           </p>
         </div>
       </main>
