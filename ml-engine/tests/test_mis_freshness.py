@@ -137,6 +137,25 @@ class JudgeTests(unittest.TestCase):
         # Two empty days in a row may be the feed itself stopped.
         self.assertEqual(m.judge(s, self.now, days=d[:-1], feed_days=feed)["status"], "STALE")
 
+    def test_low_day_that_matches_the_feed_is_not_late(self):
+        # GRC_DAILY_SNAP 27-Dec-2026, a Sunday: 50 rows against ~968, and exactly 50 at the feed.
+        s = src(store=None, every_day=True, feed=("SILVER.F", "D"))
+        low = D(2026, 12, 13)
+        d = days(D(2026, 12, 5), 9, override={low: {"n": 50}})
+        feed = {r["d"]: r["n"] for r in d}
+        v = m.judge(s, self.now, days=d, feed_days=feed)
+        self.assertEqual((v["status"], v["badDays"]), ("OK", 0))
+        self.assertTrue(any("13-Dec has 50 rows" in r and "quiet day" in r for r in v["reasons"]))
+        # More rows at the feed, none there, or a feed that was not read: still a problem.
+        for f in ({**feed, low: 900}, {k: n for k, n in feed.items() if k != low}, {}, None):
+            self.assertEqual(m.judge(s, self.now, days=d, feed_days=f)["status"], "LATE", f)
+
+    def test_short_stores_stay_late_even_when_rows_match_the_feed(self):
+        s = src(every_day=True, feed=("SILVER.F", "D"))
+        d = days(D(2026, 12, 5), 9, override={D(2026, 12, 13): {"n": 50, "st": 40}})
+        v = m.judge(s, self.now, days=d, feed_days={r["d"]: r["n"] for r in d})
+        self.assertEqual(v["status"], "LATE")
+
     def test_event_dated_tables_skip_volume(self):
         d = days(D(2026, 12, 5), 9, override={D(2026, 12, 13): {"st": 15, "n": 10}})
         self.assertEqual(m.judge(src(volume=False), self.now, days=d)["status"], "OK")

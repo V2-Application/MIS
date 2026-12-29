@@ -118,7 +118,8 @@ def S(key, group, table, *, day=None, store=None, where=None, lag=1, due="06:00"
     every_day - a snapshot or fact that must hold EVERY calendar day, so a day missing inside the
                 window is reported, not just a late newest day.
     feed      - (table, date column) an every_day table is copied from. A missing day is asked of the
-                feed: empty there too = nothing happened that day, a remark and not a problem."""
+                feed: empty there too = nothing happened that day, a remark and not a problem. A
+                low day is asked too: every feed row present = a quiet day, also a remark."""
     return {"key": key, "group": group, "table": table, "day": day, "store": store, "where": where,
             "lag": lag, "due": due, "max_age_h": max_age_h, "alter_of": alter_of or table,
             "info": info, "volume": volume, "every_day": every_day, "feed": feed,
@@ -154,8 +155,9 @@ SOURCES = [
       note="Hub PRD (F_HUBPRD / G_HUBPRD tags)."),
     S("picking", "Stock", "BRONZE.ZWM_PICKING_PEN_PRD_RFC_SF", day=_date("PUR_DATE"), due="06:00",
       pages=("var", "vinv", "scm", "rep"), note="Picking pending."),
-    S("sit", "Stock", "BRONZE.YWM_SIT1_BCG_RFC", day=_text_ymd("RUN_DATE"), due="06:00", pages=("var",),
-      note="Stock in transit."),
+    S("sit", "Stock", "BRONZE.YWM_SIT1_BCG_RFC", day=_text_ymd("RUN_DATE"), due="06:00",
+      note="Stock in transit (old source). No page reads it: they moved to GOLD.HUB_INTRANSIT_HU_ART on "
+           "03-Dec-2026. Only the STORE-HUB-SIT columns of SILVER.VW_MIS_* views in Snowflake still do."),
     S("hub_transit", "Stock", "GOLD.HUB_INTRANSIT_HU_ART", max_age_h=30, pages=("var", "rep"),
       note="Hub in-transit HUs. No business date - judged on when it last changed."),
     S("mbew", "Stock", "BRONZE.MBEW", max_age_h=30, pages=("var", "idash", "stk"),
@@ -267,7 +269,7 @@ def judge(src, now, *, days=None, last_changed=None, fallback_day=None, error=No
 
     days: list of {"d": date, "n": int, "st": int|None} from profile_sql, any order.
     feed_days: {date: rows} the feed holds, or None when it was not (or could not be) read - then a
-    missing day stays a problem.
+    missing or low day stays a problem.
     """
     today = now.date()
     out = {"status": "OK", "reasons": [], "dataDay": None, "expectedDay": None, "behindDays": None,
@@ -318,7 +320,7 @@ def judge(src, now, *, days=None, last_changed=None, fallback_day=None, error=No
             # 12-Dec at 74,865 rows against ~25M every other day, and a check of the newest day
             # alone stops seeing that the moment 13-Dec lands.
             recent = [r for r in past if r["d"] <= exp][-8:]
-            bad = []
+            bad, low = [], []                                 # low = few rows, but all the feed has
             if src["volume"] and len(recent) >= 3:
                 med_n = _median([r["n"] for r in recent])
                 med_s = _median([r["st"] or 0 for r in recent]) if src["store"] else None
@@ -327,7 +329,12 @@ def judge(src, now, *, days=None, last_changed=None, fallback_day=None, error=No
                     if med_s and (r["st"] or 0) < STORE_SHORT * med_s:
                         parts.append(f"{r['st']} stores (usual ~{med_s:.0f})")
                     if med_n and r["n"] < ROWS_SHORT * med_n:
-                        parts.append(f"{r['n']:,} rows (usual ~{med_n:,.0f})")
+                        # GRC_DAILY_SNAP 27-Dec-2026 (a Sunday): 50 rows, and 50 at the feed.
+                        if 0 < (feed_days or {}).get(r["d"], 0) <= r["n"]:
+                            low.append(f"{r['d']:%d-%b} has {r['n']:,} rows (usual ~{med_n:,.0f}) - "
+                                       "all the source has, a quiet day")
+                        else:
+                            parts.append(f"{r['n']:,} rows (usual ~{med_n:,.0f})")
                     if parts:
                         bad.append(f"{r['d']:%d-%b} has " + " and ".join(parts))
             if src["every_day"] and recent:
@@ -347,6 +354,7 @@ def judge(src, now, *, days=None, last_changed=None, fallback_day=None, error=No
                 out["badDays"] = len(bad)
                 if out["status"] == "OK":
                     out["status"] = "LATE"
+            out["reasons"].extend(low)
             out["reasons"].extend(f"{d:%d-%b} has no rows at source either - nothing to load" for d in sorted(quiet))
         if out["futureRows"]:
             out["reasons"].append(f"{out['futureRows']:,} rows dated after today (ignored)")
@@ -404,8 +412,7 @@ def _probe(src, today):
                 r = _rows(cur, fallback_sql(src, today))
                 fb = r[0]["D"] if r and r[0]["D"] else None
             feed = None
-            have = {d["d"] for d in days}
-            if src["feed"] and any(today - dt.timedelta(days=i) not in have for i in range(1, WINDOW_DAYS)):
+            if src["feed"]:
                 try:
                     feed = {r["D"]: int(r["N"]) for r in _rows(cur, feed_sql(src, today))}
                 except Exception as e:                        # noqa: BLE001 - the day then stays flagged
