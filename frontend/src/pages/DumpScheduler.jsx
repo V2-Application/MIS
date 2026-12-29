@@ -285,6 +285,7 @@ const GROUP_MODES = [
 ];
 const SORT_MODES = [
   { value: 'name',    label: 'Name' },
+  { value: 'time',    label: 'Schedule time' },
   { value: 'next',    label: 'Next run' },
   { value: 'last',    label: 'Last run' },
   { value: 'failing', label: 'Failing first' },
@@ -318,6 +319,11 @@ function cronBucket(expr) {
   const h = Number(p[1]);
   if (p.length < 5 || !/^\d+$/.test(p[1] || '') || !Number.isFinite(h)) return TIME_GROUPS[4];
   return h < 6 ? TIME_GROUPS[0] : h < 12 ? TIME_GROUPS[1] : h < 17 ? TIME_GROUPS[2] : TIME_GROUPS[3];
+}
+// Minutes after midnight a cron fires, for the Schedule time sort. No single fixed time = last.
+function cronMinutes(expr) {
+  const [m, h] = String(expr || '').trim().split(/\s+/);
+  return /^\d+$/.test(m || '') && /^\d+$/.test(h || '') ? Number(h) * 60 + Number(m) : Infinity;
 }
 // Per-viewer page preferences (grouping, sort, collapsed groups). Browser storage can be missing or
 // throw (private window, blocked site data) - the page then just opens on the defaults.
@@ -1267,8 +1273,17 @@ export default function DumpScheduler() {
     const g = readPrefs().groupBy; return GROUP_MODES.some(m => m.value === g) ? g : 'type';
   });
   const [sortBy, setSortBy]       = useState(() => {
-    const s = readPrefs().sortBy; return SORT_MODES.some(m => m.value === s) ? s : 'name';
+    const p = readPrefs();
+    // Saved before the Schedule time sort existed: Run time grouping opens on it once, then the pick is kept.
+    if (p.groupBy === 'time' && !p.timeSort && (p.sortBy || 'name') === 'name') return 'time';
+    return SORT_MODES.some(m => m.value === p.sortBy) ? p.sortBy : 'name';
   });
+  // Grouped by run time, the rows read in time order; leaving that grouping goes back to names.
+  const changeGroupBy = (g) => {
+    setGroupBy(g);
+    if (g === 'time') setSortBy('time');
+    else if (sortBy === 'time') setSortBy('name');
+  };
   const [collapsed, setCollapsed] = useState(() => readPrefs().collapsed || {});  // { mode: [groupKey] }
   // Second level inside each group: the Store / DC / RDC level. On by default.
   const [subGrain, setSubGrain]   = useState(() => readPrefs().subGrain !== false);
@@ -2425,7 +2440,7 @@ export default function DumpScheduler() {
   }, [schedules, dayCtx]);
 
   // ── Grouping ────────────────────────────────────────────────────────────────
-  useEffect(() => { writePrefs({ groupBy, sortBy, collapsed, subGrain }); }, [groupBy, sortBy, collapsed, subGrain]);
+  useEffect(() => { writePrefs({ groupBy, sortBy, collapsed, subGrain, timeSort: true }); }, [groupBy, sortBy, collapsed, subGrain]);
   // Sub-grouping by level means nothing when the top level already IS the level, or there is none.
   const subOn = subGrain && groupBy !== 'grain' && groupBy !== 'none';
   // A rail pick belongs to one grouping; switching the grouping drops it rather than leaving the
@@ -2552,8 +2567,13 @@ export default function DumpScheduler() {
   // The visible list cut into its groups, each one sorted by the chosen key.
   const groupedSchedules = useMemo(() => {
     const ts = (d) => (d ? new Date(d).getTime() : NaN);
+    const byName = (a, b) => String(a.NAME).localeCompare(String(b.NAME), undefined, { numeric: true });
     const cmp = {
-      name: (a, b) => String(a.NAME).localeCompare(String(b.NAME), undefined, { numeric: true }),
+      name: byName,
+      time: (a, b) => {
+        const x = cronMinutes(a.CRON_EXPR), y = cronMinutes(b.CRON_EXPR);
+        return x === y ? byName(a, b) : x - y;
+      },
       // Paused jobs have no next run; they go to the bottom rather than the top.
       next: (a, b) => (ts(a.ENABLED ? a.NEXT_RUN : null) || Infinity) - (ts(b.ENABLED ? b.NEXT_RUN : null) || Infinity),
       last: (a, b) => (ts(b.LAST_RUN_AT) || 0) - (ts(a.LAST_RUN_AT) || 0),
@@ -2755,7 +2775,7 @@ export default function DumpScheduler() {
           <div className="w-full sm:w-auto sm:ml-auto flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500">
             <label className="flex items-center gap-1">
               Group by
-              <select value={groupBy} onChange={e => setGroupBy(e.target.value)}
+              <select value={groupBy} onChange={e => changeGroupBy(e.target.value)}
                 className="px-2 py-1 rounded-lg border border-gray-200 bg-white text-[11px] text-gray-700">
                 {GROUP_MODES.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
               </select>
