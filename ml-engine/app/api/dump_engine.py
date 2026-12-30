@@ -36,7 +36,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from .. import sfdb
+from .. import sf_busy, sfdb
 from . import authstore, mailer
 from .env import OPS_SCHEMA
 from .errtext import explain_error
@@ -97,9 +97,9 @@ INSTANCE = (slice_(trim(os.getenv("DUMP_INSTANCE_NAME") or ""), 0, 150)
 POLL_MS = 3000
 _mw = to_number(os.getenv("DUMP_SCHED_MAX_WAIT_MIN") if os.getenv("DUMP_SCHED_MAX_WAIT_MIN") is not None else UNDEF)
 MAX_WAIT_MIN = max(1, _mw if isinstance(_mw, (int, float)) and _mw == _mw and _mw != 0 else 60)
-PROGRESS_DB_MS = 20_000
-# 60 s, was 20 s until 28-Dec-2026: jobs waiting in the queue beat too, ~18,000 UPDATEs a morning. Must stay
-# well under HEARTBEAT_STALE_MIN. A Stop pressed on another server is noticed at the next beat.
+# One beat a minute for ALL open runs of this server (class Beats), queued ones too; until 30-Dec-2026 each run
+# sent its own beat, status check and progress write (~6,500 statements a morning). Must stay well under
+# HEARTBEAT_STALE_MIN. A Stop pressed on another server is noticed at the next beat.
 HEARTBEAT_MS = 60_000
 HEARTBEAT_STALE_MIN = 5
 # A heartbeat / progress write that takes longer than this is abandoned (and the next one tries
@@ -140,7 +140,8 @@ class D:
     @staticmethod
     def query(sql: str, params: dict | None = None, conn=None) -> list[dict]:
         """SELECT -> rows with Snowflake's UPPERCASE keys (plain dicts; timestamps stay datetimes)."""
-        return [dict(r.as_dict()) for r in sfdb.query(sql, params or None, warehouse=D.WH, conn=conn)]
+        with sf_busy.quiet():
+            return [dict(r.as_dict()) for r in sfdb.query(sql, params or None, warehouse=sf_busy.background_wh(D.WH), conn=conn)]
 
     @staticmethod
     def one(sql: str, params: dict | None = None):
@@ -149,11 +150,13 @@ class D:
 
     @staticmethod
     def exec(sql: str, params: dict | None = None, conn=None) -> int:
-        return int(sfdb.execute(sql, params or None, warehouse=D.WH, conn=conn) or 0)
+        with sf_busy.quiet():
+            return int(sfdb.execute(sql, params or None, warehouse=sf_busy.background_wh(D.WH), conn=conn) or 0)
 
     @staticmethod
     def next_id(seq: str) -> int:
-        return int(sfdb.scalar(f"SELECT {seq}.NEXTVAL AS ID", warehouse=D.WH))
+        with sf_busy.quiet():
+            return int(sfdb.scalar(f"SELECT {seq}.NEXTVAL AS ID", warehouse=sf_busy.background_wh(D.WH)))
 
     @staticmethod
     def transaction(fn):
@@ -1321,6 +1324,88 @@ def thread_stack(name_prefix, limit=6) -> str:
     return " < ".join(f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in reversed(frames[-limit:]))
 
 
+class Beats:
+    """The "I am still alive" ticker of every open run on this server, as ONE pair of statements a minute:
+    an UPDATE that beats all of them and saves their progress, and a SELECT that notices a run closed by
+    another server. The thread lives only while there are runs."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._runs: dict = {}            # run id -> {"on_closed": fn, "progress": tuple | None}
+        self._alive = False
+
+    def add(self, run_id, on_closed) -> None:
+        with self._lock:
+            self._runs[int(run_id)] = {"on_closed": on_closed, "progress": None}
+            if self._alive:
+                return
+            self._alive = True
+        threading.Thread(target=self._loop, name="dump-beat", daemon=True).start()
+
+    def progress(self, run_id, files, timing, job_id) -> None:
+        """Saved with the next beat; only the latest one counts."""
+        with self._lock:
+            if int(run_id) in self._runs:
+                self._runs[int(run_id)]["progress"] = (files, timing, job_id)
+
+    def remove(self, run_id) -> None:
+        with self._lock:
+            self._runs.pop(int(run_id), None)
+
+    def _loop(self):
+        while True:
+            time.sleep(HEARTBEAT_MS / 1000)
+            with self._lock:
+                if not self._runs:
+                    self._alive = False
+                    return
+            try:
+                self.tick()
+            except Exception as e:  # noqa: BLE001
+                log.warning("[dump-sched] heartbeat: %s", (str(e) or type(e).__name__).split("\n")[0])
+
+    def tick(self):
+        with self._lock:
+            runs = {i: dict(r) for i, r in self._runs.items()}
+            for r in self._runs.values():
+                r["progress"] = None
+        if not runs:
+            return
+        ids = ", ".join(map(str, sorted(runs)))
+        sets, p = "", {}
+        moved = [(i, r["progress"]) for i, r in sorted(runs.items()) if r["progress"]]
+        for col, k in (("ROWS_SYNCED", 0), ("TIMING_INFO", 1), ("JOB_ID", 2)):
+            if moved:
+                whens = " ".join(f"WHEN {i} THEN @p{k}_{i}" for i, _ in moved)
+                sets += f", {col}=CASE ID {whens} ELSE {col} END"
+                p.update({f"p{k}_{i}": v[k] for i, v in moved})
+        try:
+            # Deadline-bound: a hung statement costs one beat, not every beat after it. Only open rows: a run
+            # that ended meanwhile keeps its final figures.
+            _bounded("heartbeat", lambda: D.exec(
+                f"UPDATE {D.T['RUN']} SET HEARTBEAT_AT=CURRENT_TIMESTAMP(){sets} "
+                f"WHERE ID IN ({ids}) AND STATUS IN ('RUNNING','QUEUED')", p or None))
+        except Exception as e:  # noqa: BLE001
+            log.warning("[dump-sched] heartbeat of runs %s: %s", ids, (str(e) or type(e).__name__).split("\n")[0])
+            with self._lock:                       # keep the progress for the next beat
+                for i, v in moved:
+                    if i in self._runs and self._runs[i]["progress"] is None:
+                        self._runs[i]["progress"] = v
+        rows = _bounded("run status", lambda: D.query(f"SELECT ID, STATUS FROM {D.T['RUN']} WHERE ID IN ({ids})"))
+        for row in rows:
+            i = int(row["ID"])
+            with self._lock:
+                open_here = i in self._runs
+            if open_here and row.get("STATUS") and row["STATUS"] not in ("RUNNING", "QUEUED"):
+                try:
+                    runs[i]["on_closed"]()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+BEATS = Beats()
+
+
 def _mins(ms):
     """'52m' / '1h 05m' / '<1m' for a span in ms - the run history's waited / ran note."""
     m = int(max(0, ms) // 60000)
@@ -1652,26 +1737,11 @@ def run_schedule_once(schedule_id, opts) -> dict:
             pass
 
     # "I am still alive" ticker; it also cancels the job when another server closed our row.
-    stop_beat = threading.Event()
-
-    def beat():
-        while not stop_beat.wait(HEARTBEAT_MS / 1000):
-            try:
-                # Deadline-bound: a hung statement costs one beat, not every beat after it.
-                _bounded(f"{label}: heartbeat", lambda: D.exec(
-                    f"UPDATE {D.T['RUN']} SET HEARTBEAT_AT=CURRENT_TIMESTAMP() WHERE ID=@id", {"id": run_id}))
-                r = _bounded(f"{label}: status", lambda: D.one(
-                    f"SELECT STATUS FROM {D.T['RUN']} WHERE ID=@id", {"id": run_id}))
-                s = r.get("STATUS") if r else None
-                if s and s not in ("RUNNING", "QUEUED") and st["jobId"]:
-                    log.info("[dump-sched] %s: stopped from another server - cancelling %s", label, st["jobId"])
-                    try:
-                        _dumps().cancel(st["jobId"])
-                    except Exception:  # noqa: BLE001
-                        pass
-            except Exception:  # noqa: BLE001
-                pass
-    threading.Thread(target=beat, name=f"dump-beat-{run_id}", daemon=True).start()
+    def closed_elsewhere():
+        if st["jobId"]:
+            log.info("[dump-sched] %s: stopped from another server - cancelling %s", label, st["jobId"])
+            _dumps().cancel(st["jobId"])
+    BEATS.add(run_id, closed_elsewhere)
 
     # ── Cross-instance duplicate guard: INSERT-THEN-CHECK, fail-closed ──
     time.sleep(GUARD_SETTLE_MS / 1000)
@@ -1686,7 +1756,7 @@ def run_schedule_once(schedule_id, opts) -> dict:
              ORDER BY r.STARTED_AT, r.HOST_NAME LIMIT 1""", {"sid": schedule_id, "rid": run_id, "host": INSTANCE}),
                           label=f"{label}: overlap check")
     if "error" in guard:
-        stop_beat.set()
+        BEATS.remove(run_id)
         why = (f"Not started: the check for the same schedule running on another server failed "
                f"({explain_error(guard['error'])}) - skipped rather than risk two servers writing the same files")
         log.error("[dump-sched] %s: %s", label, why)
@@ -1701,7 +1771,7 @@ def run_schedule_once(schedule_id, opts) -> dict:
         return {"status": "FAILED", "error": why}
     conflict = guard.get("conflict")
     if conflict:
-        stop_beat.set()
+        BEATS.remove(run_id)
         msg = (f"Already {js_str(conflict.get('STATUS')).lower()} on {js_str(conflict.get('HOST_NAME'))} — "
                f"skipped to avoid two servers writing the same files")
         log.info("[dump-sched] %s: skipped (%s)", label, msg)
@@ -1745,7 +1815,7 @@ def run_schedule_once(schedule_id, opts) -> dict:
         except Exception:  # noqa: BLE001
             cur = None
         if cur and cur.get("STATUS") not in ("RUNNING", "QUEUED"):
-            stop_beat.set()
+            BEATS.remove(run_id)
             log.info("[dump-sched] %s: stopped before it started", label)
             return {"status": cur.get("STATUS")}
         res = _dispatch(view_kind, config)
@@ -1755,20 +1825,10 @@ def run_schedule_once(schedule_id, opts) -> dict:
             _dumps().set_file_name(job_id, file_name, started_at)
         active_jobs[schedule_id] = job_id
 
-        pub = {"last": 0}
-
         def publish(j):
-            if now_ms() - pub["last"] < PROGRESS_DB_MS:
-                return
-            pub["last"] = now_ms()
             tim = j.get("timing")
-            p = {"id": run_id, "files": j.get("files") or 0,
-                 "tim": slice_(js_str(tim), 0, 200) if truthy(tim) else None, "job": job_id}
-            try:
-                _bounded(f"{label}: progress", lambda: D.exec(
-                    f"UPDATE {D.T['RUN']} SET ROWS_SYNCED=@files, TIMING_INFO=@tim, JOB_ID=@job WHERE ID=@id", p))
-            except Exception:  # noqa: BLE001
-                pass
+            BEATS.progress(run_id, j.get("files") or 0,
+                           slice_(js_str(tim), 0, 200) if truthy(tim) else None, job_id)
 
         def mark_running(_j):
             st["ranAt"] = now_ms()
@@ -1822,7 +1882,7 @@ def run_schedule_once(schedule_id, opts) -> dict:
             trigger=trigger, user=user, origin=origin, why=why)
         return {"status": "FAILED", "error": why}
     finally:
-        stop_beat.set()
+        BEATS.remove(run_id)
         active_jobs.pop(schedule_id, None)
 
 
@@ -2143,6 +2203,7 @@ def init_dump_scheduler():
     if SCHEDULER_ENABLED:
         reap_orphan_runs()
         sweep_stale_staging()
+        sf_busy.install()
         start_stale_sweeper()
     rows = _enabled_rows()
     for s in rows:

@@ -46,7 +46,7 @@ import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
-from .. import sfdb, sf_wh
+from .. import sf_busy, sfdb, sf_wh
 from . import SnapError
 from . import sqlguard as G
 from . import store as S
@@ -594,10 +594,12 @@ def _execute(b: dict, run_type: str, triggered_by: str, on_progress=None, cancel
     def beat():
         while not stop_beat.wait(HEARTBEAT_S):
             try:
-                sfdb.execute(f"UPDATE {S.T['LOCK']} SET HEARTBEAT_AT = CURRENT_TIMESTAMP() "
-                             "WHERE BATCH_ID = @b", {"b": batch_id}, warehouse=sfdb.READ_WH)
-                sfdb.execute(f"UPDATE {S.T['BATCH']} SET HEARTBEAT_AT = CURRENT_TIMESTAMP() WHERE BATCH_ID = @b",
-                             {"b": batch_id}, warehouse=sfdb.READ_WH)
+                with sf_busy.quiet():
+                    wh = sf_busy.background_wh(sfdb.READ_WH)
+                    sfdb.execute(f"UPDATE {S.T['LOCK']} SET HEARTBEAT_AT = CURRENT_TIMESTAMP() "
+                                 "WHERE BATCH_ID = @b", {"b": batch_id}, warehouse=wh)
+                    sfdb.execute(f"UPDATE {S.T['BATCH']} SET HEARTBEAT_AT = CURRENT_TIMESTAMP() WHERE BATCH_ID = @b",
+                                 {"b": batch_id}, warehouse=wh)
             except Exception as e:  # noqa: BLE001
                 log.warning("[report-snap] heartbeat of batch %s failed: %s", batch_id, e)
             if on_progress:
