@@ -6158,6 +6158,8 @@ class RunReq(BaseModel):
     # outlast the export's 30-minute limit. The Dump Scheduler builds it first through /snapshot.
     # Without a snapshot the export runs live exactly as before.
     use_snapshot: Optional[bool] = None
+    # /export-unload only: one file per combination of these output columns; empty = one file.
+    split_by: Optional[List[str]] = None
     # The report page's "Rows by" chips (components/ReportToolbar.jsx, 30-Nov-2026): the saved
     # report's own grouping columns, reordered or with some removed, for THIS run only - never
     # written back, exactly like `filters` and `layout`. Only a subset of the SAVED group_by is
@@ -6817,6 +6819,131 @@ def mis_export(req: RunReq, fmt: str = "csv"):
     # files called the same thing in one downloads folder is how the wrong one gets circulated.
     lay = "" if not turned else f"_{_layout_of(defn)}"
     return _stream_csv(cur, hdr, f"{_slugify(meta['name'])}{lay}_{a}_to_{b}.csv")
+
+
+# FAST CSV FOR THE DUMP SCHEDULER (30-Dec-2026, per schedule: CONFIG fastCsv). ST-MJ-GEN-CLR: 18.1M rows
+# read in under a minute, then 67-126 min in _stream_csv's row loop. Here Snowflake writes the CSV (COPY
+# INTO a temporary stage, gzip, in parallel) and this only downloads, unzips and passes it on.
+# Same as the normal file: header, NA for blank text, CRLF line ends, dates, fixed decimals.
+# Different: text is in quotes, floats print Snowflake's way (1 not 1.0), row order is not guaranteed.
+_UNLOAD_TYPES = {0, 1, 2, 3}     # FIXED, REAL, TEXT, DATE: the types whose text is known to match the row loop
+
+
+def _unload_plan(meta, split):
+    """(select list, [key expression per split column]) for a COPY of a result described by `meta`."""
+    def q(n):
+        return '"' + str(n).replace('"', '""') + '"'
+
+    def out(m):
+        c = q(m.name)
+        return f"IFF(NULLIF(TRIM({c}, ' \\t\\r\\n'), '') IS NULL, 'NA', {c})" if m.type_code == _SF_TEXT_CODE else c
+
+    odd = [m.name for m in meta if m.type_code not in _UNLOAD_TYPES]
+    if odd:
+        raise ValueError(f"column type not supported by fast CSV: {', '.join(odd[:5])}")
+    by = {m.name: m for m in meta}
+    bad = [c for c in split if c not in by or by[c].type_code != _SF_TEXT_CODE]
+    if bad:
+        raise ValueError(f"not a text column of this report: {', '.join(bad)}")
+    return ", ".join(f"{out(m)} AS {q(m.name)}" for m in meta), [out(by[c]) for c in split]
+
+
+@router.post("/export-unload")
+def mis_export_unload(req: RunReq):
+    """The report's CSV written by Snowflake, one file per `split_by` combination.
+
+    Reads the stored snapshot only (409 without one). Everything that can fail early fails before the
+    first byte, so the caller can fall back to /export. The response, all in one stream:
+        {"header": [column names]}\\n
+        per file:  {"values": [...], "rows": n}\\n, then blocks "<bytes>\\n<data>", closed by "0\\n"
+        {"end": true}\\n
+    Each file's gzip parts are downloaded just before they are sent and deleted straight after, so the
+    server's disk holds one file's compressed parts at a time.
+    """
+    import gzip
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    split = [str(c) for c in (req.split_by or []) if str(c)]
+    conn = base._conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(f"ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = {MIS_EXPORT_TIMEOUT_S}")
+        rep = _resolve(cur, req)
+        defn = rep["definition"]
+        if _is_turned(defn):
+            raise HTTPException(400, "fast CSV is for the normal (horizontal) layout only")
+        live, _keys, cols = build_sql(defn, req.from_date, req.to_date, saved_conds=defn.get("col_filters"))
+        sql = _snapshot_or(cur, live, True, "mis-export-unload")
+        if sql == live:
+            raise HTTPException(409, "no stored snapshot of this report to read")
+        body = f"SELECT * FROM ({sql}){_col_where_sql(cols, _outer_conds(defn, req.col_filters))}"
+        meta = cur.describe(body)
+        try:
+            sel, keys = _unload_plan(meta, split)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        files = []                                       # [(values, stage folder, rows)]
+        part = f"TO_VARCHAR(HASH({', '.join(keys)}))" if keys else ""
+        if keys:
+            nums = ", ".join(str(i + 1) for i in range(len(keys)))
+            cur.execute(f"SELECT {', '.join(keys)}, {part}, COUNT(*) FROM ({body}) "
+                        f"GROUP BY {nums}, {len(keys) + 1} ORDER BY {nums}")
+            files = [(list(r[:-2]), str(r[-2]), int(r[-1])) for r in cur.fetchall()]
+            if len({f[1] for f in files}) != len(files):
+                raise HTTPException(500, "two values share one folder")
+        else:
+            cur.execute(f"SELECT COUNT(*) FROM ({body})")
+            files = [([], "all", int(cur.fetchone()[0] or 0))]
+        total = sum(f[2] for f in files)
+        stg = f"{_snap.SNAP_SCHEMA}.MIS_EXP_{uuid.uuid4().hex[:12].upper()}"
+        t0 = time.time()
+        cur.execute(f"CREATE TEMPORARY STAGE {stg}")
+        if total:
+            cur.execute(f"COPY INTO @{stg}/{'' if keys else 'all/'} FROM (SELECT {sel} FROM ({body})) "
+                        + (f"PARTITION BY ({part}) " if keys else "")
+                        + "FILE_FORMAT = (TYPE = CSV COMPRESSION = GZIP FIELD_OPTIONALLY_ENCLOSED_BY = '\"' "
+                          "RECORD_DELIMITER = '\\r\\n' NULL_IF = () EMPTY_FIELD_AS_NULL = FALSE) "
+                          "HEADER = FALSE MAX_FILE_SIZE = 268435456")
+            wrote = sum(int(r[0] or 0) for r in cur.fetchall())
+            if wrote != total:
+                raise HTTPException(500, f"Snowflake wrote {wrote:,} rows, the report has {total:,}")
+        logger.info("[mis-export-unload] %s: %d file(s), %d rows written by Snowflake in %.0fs",
+                    rep.get("name"), len(files), total, time.time() - t0)
+    except Exception:
+        conn.close()
+        raise
+
+    def line(o):
+        return (json.dumps(o) + "\n").encode("utf-8")
+
+    def gen():
+        tmp = Path(tempfile.mkdtemp(prefix="mis_unload_"))
+        try:
+            yield line({"header": [m.name for m in meta]})
+            for vals, folder, n in files:
+                yield line({"values": vals, "rows": n})
+                d = tmp / "f"
+                d.mkdir()
+                if n:
+                    cur.execute(f"GET @{stg}/{folder}/ 'file://{d.as_posix()}/' PARALLEL = 8")
+                for gz in sorted(d.glob("*.gz")):
+                    with gzip.open(gz, "rb") as g:
+                        while chunk := g.read(1 << 20):
+                            yield b"%d\n" % len(chunk)
+                            yield chunk
+                    gz.unlink()
+                yield b"0\n"
+                shutil.rmtree(d, ignore_errors=True)
+            yield line({"end": True})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+            try:
+                conn.close()          # also drops the temporary stage
+            except Exception:  # noqa: BLE001
+                pass
+    return StreamingResponse(gen(), media_type="application/octet-stream")
 
 
 # ══════════════════════════════════════════════════════════════════════════════

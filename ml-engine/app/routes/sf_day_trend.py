@@ -2092,6 +2092,11 @@ def trend_export(req: TrendReq, fmt: str = "xlsx"):
     if fmt == "csv":
         # The connection stays open behind the generator - the same shape _stream_csv has
         # everywhere else in this service. Closing it here would end the cursor mid-stream.
+        if snapped and req.unload:
+            try:
+                return _file_unload(conn, cur, sql, band, head)
+            except Exception as e:  # noqa: BLE001 - the row loop below still works
+                logger.warning("[sf-day-trend] file unload failed, writing rows instead: %s", e)
         cur.execute(sql)
         return _stream_csv_two_row(cur, band, head, "DAY_WISE_SALE_STOCK_TREND.csv")
 
@@ -2444,6 +2449,68 @@ def _split_unload(conn, cur, sql, split, band, head):
                 pass
 
     return StreamingResponse(gen(), media_type="application/octet-stream")
+
+
+def _file_unload(conn, cur, sql, band, head):
+    """/export's one CSV written by Snowflake (30-Dec-2026): single-file and packed -TR dumps with
+    CONFIG fastCsv. Same format as sf_mis_report.mis_export_unload. Raises before anything is sent."""
+    import csv
+    import gzip
+    import io
+    import shutil
+    import tempfile
+    import time
+    import uuid
+    from pathlib import Path
+    from . import mis_snapshot as S
+    from .sf_mis_report import _unload_plan
+
+    body = _strip_order(sql)
+    sel, _keys = _unload_plan(cur.describe(body), [])
+    cur.execute(f"SELECT COUNT(*) FROM ({body})")
+    total = int(cur.fetchone()[0] or 0)
+    stg = f"{S.SNAP_SCHEMA}.DT_FILE_{uuid.uuid4().hex[:12].upper()}"
+    t0 = time.time()
+    tmp = Path(tempfile.mkdtemp(prefix="dt_file_"))
+    try:
+        if total:
+            cur.execute(f"CREATE TEMPORARY STAGE {stg}")
+            cur.execute(f"COPY INTO @{stg}/part FROM (SELECT {sel} FROM ({body})) "
+                        "FILE_FORMAT = (TYPE = CSV COMPRESSION = GZIP FIELD_OPTIONALLY_ENCLOSED_BY = '\"' "
+                        "RECORD_DELIMITER = '\\r\\n' NULL_IF = () EMPTY_FIELD_AS_NULL = FALSE) "
+                        "HEADER = FALSE MAX_FILE_SIZE = 268435456")
+            wrote = sum(int(r[0] or 0) for r in cur.fetchall())
+            if wrote != total:
+                raise ValueError(f"Snowflake wrote {wrote:,} rows, the sheet has {total:,}")
+            cur.execute(f"GET @{stg} 'file://{tmp.as_posix()}/' PARALLEL = 8")
+        parts = sorted(tmp.glob("*.gz"))
+        if total and not parts:
+            raise ValueError("nothing was downloaded")
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    logger.info("[sf-day-trend] file unload: %d rows in %.1fs", total, time.time() - t0)
+    hb = io.StringIO()
+    w = csv.writer(hb)
+    w.writerow(band)
+    w.writerow(head)
+
+    def gen():
+        try:
+            yield hb.getvalue().encode("utf-8")
+            for gz in parts:
+                with gzip.open(gz, "rb") as g:
+                    while chunk := g.read(1 << 20):
+                        yield chunk
+                gz.unlink()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+            try:
+                conn.close()          # also drops the temporary stage
+            except Exception:  # noqa: BLE001
+                pass
+    return StreamingResponse(gen(), media_type="text/csv",
+                             headers={"Content-Disposition": 'attachment; filename="DAY_WISE_SALE_STOCK_TREND.csv"'})
 
 
 @router.post("/export-split")

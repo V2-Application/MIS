@@ -2291,6 +2291,144 @@ def mis_slice_export(job, *, defn, slug, frm, to, colFilters, levels, base, expe
     return written
 
 
+class _Wire:
+    """Reads /export-unload's stream: lines and counted blocks out of arbitrary chunks."""
+
+    def __init__(self, r, job):
+        self.it, self.buf, self.job = r.chunks(), b"", job
+
+    def _more(self):
+        for chunk in self.it:
+            beat(self.job)
+            if chunk:
+                return chunk
+        raise Exception("the response ended part-way through a file")
+
+    def line(self) -> bytes:
+        got = b""
+        while True:
+            nl = self.buf.find(b"\n")
+            if nl >= 0:
+                got += self.buf[:nl]
+                self.buf = self.buf[nl + 1:]
+                return got
+            got += self.buf
+            self.buf = self._more()
+
+    def json(self):
+        return js_loads(self.line().decode("utf-8"))
+
+    def blocks(self):
+        """The current file's bytes, up to its closing 0."""
+        while want := int(self.line()):
+            while want:
+                if not self.buf:
+                    self.buf = self._more()
+                take = self.buf[:want]
+                self.buf = self.buf[len(take):]
+                want -= len(take)
+                yield take
+
+
+def mis_fast_export(job, *, defn, slug, frm, to, colFilters, levels, base, suffix="", cap=0) -> int:
+    """The dump's CSV files written by Snowflake (schedule option fastCsv): one per level combination, or
+    one file without levels (`suffix` names a packed one, `cap` cuts it). Names, header and the _partN cut at MIS_PACK_CSV_ROWS are mis_slice_export's.
+
+    Line counts decide where a part ends, so every file's lines are checked against Snowflake's row count:
+    a line break inside a text value would show up there. Any problem removes this run's files and raises;
+    the caller then writes them the normal way."""
+    r = post_stream("/sf-mis-report/export-unload",
+                    {"slug": slug, "definition": defn, "from_date": frm, "to_date": to,
+                     "col_filters": colFilters or [], "use_snapshot": True, "split_by": levels},
+                    MIS_POST_TIMEOUT_MS)
+    if not r.ok:
+        raise Exception(ml_bad(r, "ml-engine /sf-mis-report/export-unload"))
+    head = file_head(job, slug)
+    files, st = [], {"out": None}            # files: (final stem, [part paths])
+
+    def close():
+        if st["out"] is not None:
+            st["out"].close()
+            st["out"] = None
+
+    try:
+        w = _Wire(r, job)
+        header = (",".join(f'"{c.replace(chr(34), chr(34) * 2)}"' if re.search(r'[",\r\n]', c) else c
+                           for c in w.json()["header"]) + "\r\n").encode("utf-8")
+        seen = set()
+        while not job.get("cancel"):
+            meta = w.json()
+            if meta.get("end"):
+                break
+            vals, rows = meta["values"], int(meta["rows"])
+            suffix = _combo_suffix(levels, vals) if levels else suffix
+            stem = os.path.join(base, f"{head}_{frm}_to_{to}{'__' + suffix if suffix else ''}")
+            if stem.upper() in seen:
+                raise Exception(f"two values give the same file name ({suffix})")
+            seen.add(stem.upper())
+            parts = []
+            files.append((stem, parts))
+            if levels:
+                job["total"] = len(files)
+                job["current"] = _combo_label(levels, vals)
+
+            def open_part():
+                close()
+                parts.append(f"{stem}_part{len(parts) + 1}.csv.part")
+                st["out"] = fs_open_write(parts[-1])
+                st["out"].write(header)
+
+            open_part()
+            most = MIS_PACK_CSV_ROWS if levels else cap       # a whole report in one file was never cut
+            cut = 0 < most < rows
+            lines = in_part = 0
+            for data in w.blocks():
+                if job.get("cancel"):
+                    break
+                n = data.count(b"\n")
+                lines += n
+                # Cut the moment a part is full; the next one opens only when more data comes, so the
+                # first bytes of the next row never land in the full part.
+                while cut and in_part + n >= most:
+                    pos = -1
+                    for _ in range(most - in_part):
+                        pos = data.find(b"\n", pos + 1)
+                    if st["out"] is None:
+                        open_part()
+                    st["out"].write(data[:pos + 1])
+                    close()
+                    n -= most - in_part
+                    data, in_part = data[pos + 1:], 0
+                if data:
+                    if st["out"] is None:
+                        open_part()
+                    in_part += n
+                    st["out"].write(data)
+            close()
+            if not job.get("cancel") and (lines != rows if cut else lines < rows):
+                raise Exception(f"{suffix or head}: {locale(lines)} lines for {locale(rows)} rows")
+        if job.get("cancel"):
+            raise Exception("stopped")
+    except Exception as e:  # noqa: BLE001
+        close()
+        r.close()
+        for _s, parts in files:
+            for p in parts:
+                fs_unlink_quiet(p)
+        if job.get("cancel"):
+            return 0
+        raise Exception(f"fast CSV of {slug} failed ({explain_error(e)})") from None
+    written = 0
+    for stem, parts in files:
+        for i, p in enumerate(parts):
+            fs_rename(p, f"{stem}_part{i + 1}.csv" if len(parts) > 1 else f"{stem}.csv")
+        written += len(parts)
+        if len(parts) > 1 and levels:
+            job["errors"].append(f"{os.path.basename(stem)}: more rows than one Excel sheet holds - "
+                                 f"written as {len(parts)} _part files")
+    return written
+
+
 def mis_pack_plan(defn, level, frm, to, colFilters, cap, snap=None, slug=None):
     body = {"definition": defn, "columns": [level], "from_date": frm, "to_date": to,
             "col_filters": colFilters or [], "with_counts": True}
@@ -2318,7 +2456,7 @@ def mis_pack_plan(defn, level, frm, to, colFilters, cap, snap=None, slug=None):
 
 
 def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filters, colFilters,
-                  packRows=False, singlePass=True, splitBatch=None):
+                  packRows=False, singlePass=True, splitBatch=None, fastCsv=False):
     job = _job(job_id)
     sb = splitBatch if splitBatch is not None and splitBatch is not UNDEF else os.getenv("MIS_SPLIT_BATCH", 25)
     bn = to_number(sb)
@@ -2346,6 +2484,22 @@ def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filter
     snap = mis_dump_snapshot(job, base_defn, defn, filters, frm, to, slug)
     wf = dict(defn=defn, slug=slug, frm=frm, to=to, colFilters=colFilters, useTemplate=use_template, base=out_dir,
               snap=snap)
+    if fastCsv and not use_template and not (lv and packRows):
+        # Snowflake writes the files; anything wrong and the normal way below writes them instead.
+        sc = snap_scope(snap, colFilters, {})
+        try:
+            if sc is None:
+                raise Exception("fast CSV needs the stored report")
+            job["total"] = 1
+            job["files"] = mis_fast_export(job, defn=sc[0], slug=slug, frm=frm, to=to, colFilters=sc[1],
+                                           levels=lv, base=out_dir)
+            if not job["files"] and not job.get("cancel"):
+                job["errors"].append(f"{' + '.join(lv) or slug}: no rows in this range - nothing written")
+            _finish(job)
+            return
+        except Exception as e:  # noqa: BLE001
+            job["errors"].append(_clip(f"{_err_msg(e)} - written the normal way"))
+            job["files"] = 0
     if not lv:
         job["total"] = 1
         if mis_write_file(job, filters={}, suffix="", **wf):
@@ -2369,6 +2523,15 @@ def _run_mis_dump(job_id, *, slug, dateRule, format, base, levels, fixed, filter
                     f"file holds ({locale(cap)}), so the file is cut at that" if use_template else
                     f"{level}={js_str(pk['values'][0])}: ~{locale(pk['rows'])} rows - more than one Excel "
                     "sheet holds on its own, so it was written as _part files")
+            sc = snap_scope(snap, colFilters, {level: pk["values"]}) if fastCsv and not use_template else None
+            if sc is not None:
+                try:
+                    job["files"] += mis_fast_export(job, defn=sc[0], slug=slug, frm=frm, to=to, colFilters=sc[1],
+                                                    levels=[], base=out_dir, cap=cap if oversize else 0,
+                                                    suffix=mis_pack_suffix(level, pk["values"]))
+                    continue
+                except Exception as e:  # noqa: BLE001
+                    job["errors"].append(_clip(f"{label}: {_err_msg(e)} - written the normal way"))
             try:
                 n = mis_write_file(job, filters={level: pk["values"]}, suffix=mis_pack_suffix(level, pk["values"]),
                                    rowCap=cap if oversize and not use_template else 0, **wf)
@@ -2494,7 +2657,8 @@ def start_mis(opts=None):
     wait = 0 if fixed or js_str(date_rule) == "last_month" else _clamp_int(_opt(o, "waitMinutes", 0), 0, 0, 600)
     return start_job(sig, lambda jid: _run_mis_dump(
         jid, slug=js_str(slug), dateRule=date_rule, format=fmt, base=base, levels=levels, fixed=fixed,
-        filters=filters, colFilters=col_filters, packRows=pack, singlePass=single, splitBatch=split_batch),
+        filters=filters, colFilters=col_filters, packRows=pack, singlePass=single, splitBatch=split_batch,
+        fastCsv=truthy(_opt(o, "fastCsv", False)) and js_str(fmt) != "template"),
         before=wait_for_day(wait))
 
 

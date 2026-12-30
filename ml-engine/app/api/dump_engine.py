@@ -1774,7 +1774,10 @@ def run_schedule_once(schedule_id, opts) -> dict:
             st["ranAt"] = now_ms()
             for sql, p in ((f"UPDATE {D.T['RUN']} SET STATUS='RUNNING', JOB_ID=@job WHERE ID=@id", {"id": run_id, "job": job_id}),
                            (f"UPDATE {D.T['SCHEDULE']} SET LAST_STATUS='RUNNING' WHERE ID=@sid AND LAST_RUN_ID=@rid",
-                            {"sid": schedule_id, "rid": run_id})):
+                            {"sid": schedule_id, "rid": run_id}),
+                           # The real start: STARTED_AT is when the run joined the queue. Its own statement, so
+                           # a database without the column yet still gets the RUNNING above.
+                           (f"UPDATE {D.T['RUN']} SET RAN_AT=CURRENT_TIMESTAMP() WHERE ID=@id", {"id": run_id})):
                 try:
                     _bounded(f"{label}: mark running", lambda sql=sql, p=p: D.exec(sql, p))
                 except Exception:  # noqa: BLE001

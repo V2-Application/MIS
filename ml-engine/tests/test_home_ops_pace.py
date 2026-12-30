@@ -36,5 +36,30 @@ class PaceTests(unittest.TestCase):
         self.assertIsNone(_pace(_ran_ms(10 * MIN, "waited 9m · ran 1m"), 1.4 * MIN))   # batch queue, not slow
 
 
+class QueuedIsNotRunning(unittest.TestCase):
+    def test_wait_never_counts_as_run_time(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest import mock
+        from app.api import dump_engine as E, dump_sched_rules as R, home
+        now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+        if now.hour < 2:
+            self.skipTest("needs two hours of today")
+        ago = lambda m: now - timedelta(minutes=m)
+        sch = [{"ID": i, "NAME": n, "VIEW_KIND": "mis_report", "CRON_EXPR": "0 5 * * *", "ENABLED": True}
+               for i, n in ((1, "RUN"), (2, "WAIT"), (3, "DONE"))]
+        run = lambda i, st, **k: {"ID": i, "SCHEDULE_ID": i, "STATUS": st, "STARTED_AT": ago(60), **k}
+        runs = [run(1, "RUNNING", RAN_AT=ago(3)), run(2, "QUEUED"),
+                run(3, "DONE", RAN_AT=ago(10), COMPLETED_AT=ago(8), DURATION_MS=52 * MIN)]
+        hist = [{"SCHEDULE_ID": i, "DURATION_MS": 4 * MIN, "TIMING_INFO": None} for i in (1, 2, 3) for _ in range(3)]
+        with mock.patch.object(E.D, "query", side_effect=[sch, runs, hist]), mock.patch.dict(R.COLS, {"ranAt": True}), \
+                mock.patch.object(E, "owns_view_kind", return_value=True):
+            d = home._load_ops()
+        self.assertEqual((d["tally"]["running"], d["tally"]["queued"], d["tally"]["done"], d["tally"]["slow"]), (1, 1, 1, 0))
+        self.assertEqual(round(d["running"][0]["elapsedMs"] / MIN), 3)
+        self.assertEqual([w["name"] for w in d["waiting"]], ["WAIT"])
+        self.assertEqual(round(d["runtime"]["queued"][0]["waitMs"] / MIN), 50)
+        self.assertEqual(d["runtime"]["longest"][0]["durMs"], 2 * MIN)
+
+
 if __name__ == "__main__":
     unittest.main()

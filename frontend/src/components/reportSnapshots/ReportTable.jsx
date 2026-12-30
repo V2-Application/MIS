@@ -5,7 +5,7 @@ import { AlertTriangle, CalendarClock, Eye, History, Loader2, Play, Power, Setti
 import { rsHistory } from '../../services/reportSnapshotApi';
 import { pageCan, pageDenyTitle } from '../../services/permGate';
 import { apiError } from '../../lib/apiError';
-import { STATUS_COLOR, STATUS_ICON, isBusy, slotState, describeCron, relTime, whenLabel, dayLabel, timeOnly, isToday, fmt, fmtDur } from '../../lib/dumpSchedule';
+import { STATUS_COLOR, STATUS_ICON, isBusy, slotState, describeCron, relTime, whenLabel, dayLabel, timeOnly, isToday, fmt, fmtDur, RunTimes } from '../../lib/dumpSchedule';
 
 const num = (v) => (v == null ? '' : Number(v).toLocaleString('en-IN'));
 const ms = (v) => (v ? new Date(v).getTime() : 0);
@@ -16,14 +16,19 @@ const TO_DUMP = { SUCCESS: 'DONE' };            // the run log says SUCCESS wher
 /** One state per report, in the Dump Scheduler's terms. The schedule's own row wins when it is the later
  *  news: a run that failed waiting for data, or is still waiting, never reached the report's run log. */
 function merge(r, s) {
-  const own = { st: r.LAST_STATUS ? (TO_DUMP[r.LAST_STATUS] || r.LAST_STATUS) : null, at: r.LAST_START, err: r.LAST_ERROR,
+  const own = { st: r.LAST_STATUS ? (TO_DUMP[r.LAST_STATUS] || r.LAST_STATUS) : null, at: r.LAST_START, end: r.LAST_END, err: r.LAST_ERROR,
                 dur: r.LAST_DURATION_SEC == null ? null : r.LAST_DURATION_SEC * 1000 };
   const viaSched = s?.LAST_RUN_AT && s.LAST_STATUS !== 'DONE' && ms(s.LAST_RUN_AT) > ms(r.LAST_END || r.LAST_START);
-  const last = viaSched ? { st: s.LAST_STATUS, at: s.LAST_RUN_AT, err: s.LAST_ERROR, dur: s.LAST_DURATION_MS } : own;
+  const last = viaSched ? { st: s.LAST_STATUS, at: s.LAST_START_AT || s.LAST_RUN_AT, end: s.LAST_END_AT, err: s.LAST_ERROR, dur: s.LAST_RAN_MS ?? s.LAST_DURATION_MS } : own;
+  // The queue time belongs to the schedule's run: shown only when that is the run on screen, not a Run now.
+  const q = ms(s?.LAST_QUEUED_AT), at = ms(last.at);
+  if (q && (viaSched || (at >= q && (isBusy(s.LAST_STATUS) || at <= ms(s.LAST_RUN_AT))))) last.queued = s.LAST_QUEUED_AT;
   const on = s ? s.ENABLED : !!r.IS_ACTIVE;
   const slot = s ? slotState({ ...s, CREATED_AT: s.UPDATED_AT || s.CREATED_AT, LAST_STATUS: last.st, LAST_RUN_AT: last.at }) : null;
   const notRun = !!slot && slot.kind !== 'ran';
-  const state = isBusy(last.st) ? 'busy' : !on ? 'paused' : !s ? 'unset' : notRun ? 'missed'
+  // As of TODAY only: a run that finished on an earlier day is not Done, it is Not run (yet) today.
+  const oldDone = last.st === 'DONE' && !isToday(last.at);
+  const state = isBusy(last.st) ? (last.st === 'QUEUED' ? 'queued' : 'busy') : !on ? 'paused' : !s ? 'unset' : notRun || oldDone ? 'missed'
     : last.st === 'FAILED' ? 'failed' : last.st === 'DONE' ? 'done' : 'waiting';
   return { r, s, last, on, slot: notRun ? slot : null, state };
 }
@@ -34,13 +39,13 @@ const Pill = ({ st, children }) => (
 );
 
 function LastRun({ x }) {
-  const { last, slot } = x;
-  if (slot) {
-    const ahead = slot.slot > Date.now();
+  const { last, slot, state } = x;
+  if (slot || state === 'missed') {
+    const ahead = slot && slot.slot > Date.now();
     return (
       <>
         <Pill>NOT RUN</Pill>
-        <span className={`block text-[10px] mt-0.5 ${ahead ? 'text-slate-500' : 'text-amber-700'}`}>due {isToday(slot.slot) ? 'today' : dayLabel(slot.slot).toLowerCase()} {timeOnly(slot.slot)}</span>
+        {slot && <span className={`block text-[10px] mt-0.5 ${ahead ? 'text-slate-500' : 'text-amber-700'}`}>due {isToday(slot.slot) ? 'today' : dayLabel(slot.slot).toLowerCase()} {timeOnly(slot.slot)}</span>}
         <span className="block text-[10px] text-gray-400">{last.at ? `last ${String(last.st || '').toLowerCase()} ${whenLabel(last.at)}` : 'never run'}</span>
       </>
     );
@@ -49,9 +54,8 @@ function LastRun({ x }) {
   return (
     <>
       {interrupted(last.st, last.err) ? <Pill>INTERRUPTED</Pill> : <Pill st={last.st} />}
-      <span className="block text-[10px] text-gray-400 mt-0.5" title={fmt(last.at)}>{whenLabel(last.at)}
-        {!isBusy(last.st) && last.dur != null && <span className="text-gray-500"> · took {fmtDur(last.dur)}</span>}
-        {last.st === 'DONE' && x.r.LAST_ROWS != null && <span className="text-gray-500"> · {num(x.r.LAST_ROWS)} rows</span>}</span>
+      <RunTimes st={last.st} queued={last.queued} start={last.at} end={last.end} ranMs={last.dur}
+        extra={last.st === 'DONE' && x.r.LAST_ROWS != null && <span className="text-gray-500"> · {num(x.r.LAST_ROWS)} rows</span>} />
       {last.st === 'FAILED' && last.err && <span className="block text-[10px] text-red-600 max-w-[18rem] truncate" title={last.err}>{last.err}</span>}
     </>
   );
@@ -92,6 +96,7 @@ const CHIPS = [
   ['all', 'All', 'bg-gray-800 text-white border-gray-800', 'bg-white text-gray-600 border-gray-200'],
   ['done', 'Done', 'bg-green-600 text-white border-green-600', 'bg-white text-green-700 border-green-300'],
   ['busy', 'Running', 'bg-blue-600 text-white border-blue-600', 'bg-white text-blue-700 border-blue-200'],
+  ['queued', 'Queued', 'bg-amber-600 text-white border-amber-600', 'bg-white text-amber-700 border-amber-300'],
   ['failed', 'Failing', 'bg-red-600 text-white border-red-600', 'bg-white text-red-600 border-red-200'],
   ['missed', 'Not run', 'bg-amber-600 text-white border-amber-600', 'bg-white text-amber-700 border-amber-300'],
   ['unset', 'No schedule', 'bg-slate-600 text-white border-slate-600', 'bg-white text-slate-600 border-slate-300'],

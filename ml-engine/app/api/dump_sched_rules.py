@@ -22,7 +22,7 @@ ACCESS_RANK = {"view": 1, "edit": 2, "owner": 3}
 VIEW_KINDS = list(engine.MIS_VIEW_KINDS)
 
 # Optional-column state (cols() / ensureCols() in Node). `share` is settled by the routes module.
-COLS = {"allowedRoles": True, "owner": True, "triggeredBy": True, "folder": True, "share": False}
+COLS = {"allowedRoles": True, "owner": True, "triggeredBy": True, "folder": True, "share": False, "ranAt": False}
 
 
 def cols():
@@ -521,6 +521,9 @@ def validate_kind(body, mis_book_plan):
             wait = _clamp_int(g("waitMinutes"), 0, 0, 600)
             if wait and not sheets:
                 config["waitMinutes"] = wait
+            # Snowflake writes the CSV files (dumps.mis_fast_export); a template dump cannot use it.
+            if fmt == "raw" and not sheets and truthy(g("fastCsv")):
+                config["fastCsv"] = True
         if level_values:
             config["levelValues"] = level_values
         if levels and truthy(g("packRows")):

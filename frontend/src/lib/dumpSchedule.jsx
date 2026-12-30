@@ -92,14 +92,17 @@ export function slotState(s) {
   if (!s || !s.ENABLED || s.RUN_ONCE || !s.PREV_RUN || isBusy(s.LAST_STATUS)) return null;
   const slot = new Date(s.PREV_RUN).getTime();
   if (isNaN(slot)) return null;
+  const next = s.NEXT_RUN ? new Date(s.NEXT_RUN).getTime() : NaN;
+  const dueToday = !isToday(s.LAST_RUN_AT) && !isNaN(next) && isToday(s.NEXT_RUN);
   const made = s.CREATED_AT ? new Date(s.CREATED_AT).getTime() : NaN;
-  if (!isNaN(made) && made > slot) return null;
+  // Made after its last slot: that slot was not missed, but today's can still be ahead (30-Dec-2026: 27
+  // snapshots made the afternoon before kept yesterday's DONE all morning).
+  if (!isNaN(made) && made > slot) return dueToday ? { kind: 'later', slot: next } : null;
   const last = s.LAST_RUN_AT ? new Date(s.LAST_RUN_AT).getTime() : NaN;
   if (!isNaN(last) && last >= slot - SLOT_SKEW_MS) {
     // Ran for its last slot, but that was before today and today's run is still ahead: the page is
     // read as "how is TODAY going", so yesterday's FAILED / DONE is not today's state.
-    const next = s.NEXT_RUN ? new Date(s.NEXT_RUN).getTime() : NaN;
-    if (!isToday(s.LAST_RUN_AT) && !isNaN(next) && isToday(s.NEXT_RUN)) return { kind: 'later', slot: next };
+    if (dueToday) return { kind: 'later', slot: next };
     return { kind: 'ran', slot };
   }
   // Time changed after the slot had passed (29-Dec-2026: 35 jobs moved at 08:28, 12 that had finished at
@@ -116,6 +119,29 @@ export function fmtDur(ms) {
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
   return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+
+/* A run's two times, kept apart: when it joined the queue (and how long it waited), and when it really
+ * started (and how long it ran, to its end). `queued` is missing for a run made by hand or by an older backend. */
+export function RunTimes({ st, queued, start, end, ranMs, extra }) {
+  const t = (d) => (d ? new Date(d).getTime() : NaN);
+  const wait = (st === 'QUEUED' ? Date.now() : t(start)) - t(queued);
+  const ran = st === 'RUNNING' ? Date.now() - t(start) : ranMs;
+  const line = 'block text-[10px] text-gray-400 mt-0.5';
+  return (
+    <>
+      {queued && (
+        <span className={line} title={`Joined the queue ${fmt(queued)}`}>queued {whenLabel(queued)}
+          {wait >= 0 && <span className="text-amber-700"> · {st === 'QUEUED' ? 'waiting' : 'waited'} {fmtDur(wait)}</span>}</span>
+      )}
+      <span className={line} title={start && st !== 'QUEUED' ? `Started running ${fmt(start)}` : undefined}>
+        {st === 'QUEUED' || !start ? 'not started yet' : (
+          <>started {whenLabel(start)}
+            {ran != null && ran >= 0 && <span className="text-gray-500"> · {st === 'RUNNING' ? 'running' : 'ran'} {fmtDur(ran)}</span>}{extra}</>
+        )}</span>
+      {end && start && !isBusy(st) && <span className={line} title={`Ended ${fmt(end)}`}>ended {whenLabel(end)}</span>}
+    </>
+  );
 }
 
 // DB datetime -> the 'YYYY-MM-DDTHH:mm' value a datetime-local input expects (local wall clock).

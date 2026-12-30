@@ -7,7 +7,7 @@ import { FOCUS } from './CollectionCard';
 
 /* HOME › OPERATIONS TODAY (14-Dec-2026) — the Dump Scheduler for the whole company, today (IST):
  * every enabled MIS job due today counted by what happened (done / failed / running / missed /
- * still to come), the failures with their error, what is running now and what runs next.
+ * still to come), queued apart from running (30-Dec-2026: times count from the real start), the failures with their error, what is running now and what runs next.
  * Run time: each job's run today against its usual time (median of its DONE runs, last 14 days):
  * "slower" = 1.5x or more AND 5+ min over; "faster" = half or less AND 5+ min under (a dump that
  * suddenly takes seconds usually wrote far less data - worth a look). Running jobs past their usual
@@ -20,6 +20,7 @@ const time = iso => (iso ? new Date(iso).toLocaleTimeString('en-IN', { hour: '2-
 const COUNTS = [
   ['done', 'Done', TOK.good],
   ['running', 'Running', TOK.run],
+  ['queued', 'Queued', '#F59E0B'],
   ['failed', 'Failed', TOK.bad],
   ['missed', 'Missed', TOK.warn],
   ['upcoming', 'Still to run', TOK.idle],
@@ -154,7 +155,7 @@ export default function OpsToday({ ops }) {
         <h2 id="hm-ops" className="hud-title flex items-center gap-2 text-[0.75rem] tracking-[0.22em]">
           <CalendarClock size={13} aria-hidden="true" className="text-neon-cyan" />Operations today
         </h2>
-        {state === 'ok' && <span className={`hm-led ${bad ? 'is-red' : t.running ? 'is-amber' : 'is-green'}`} aria-hidden="true" />}
+        {state === 'ok' && <span className={`hm-led ${bad ? 'is-red' : t.running || t.queued ? 'is-amber' : 'is-green'}`} aria-hidden="true" />}
         <Link to="/sf-dump-scheduler" className={`ml-auto inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline ${FOCUS}`}>
           Dump Scheduler <ArrowRight size={12} aria-hidden="true" />
         </Link>
@@ -184,7 +185,7 @@ export default function OpsToday({ ops }) {
           <p className="text-[11px] text-content-muted">
             {d.jobs} scheduled jobs{t.paused ? ` · ${t.paused} paused` : ''}{t.skipped ? ` · ${t.skipped} skipped` : ''} · updated {time(d.checkedAt)}
           </p>
-          {!bad && !t.running && t.done > 0 && (
+          {!bad && !t.running && !t.queued && t.done > 0 && (
             <p className="text-[12.5px] text-success">Every job due so far today has run.</p>
           )}
           <List title="Failed" tone="text-danger" rows={d.failed} render={r => (<>
@@ -197,10 +198,16 @@ export default function OpsToday({ ops }) {
           )} />
           <List title={`Running now${d.running.length > RUNNING_ROWS ? ` · ${d.running.length}` : ''}`} tone="text-[#2563EB]" rows={d.running.slice(0, RUNNING_ROWS)} render={r => (<>
             <span className="w-11 shrink-0 tabular-nums text-content-muted">{time(r.at)}</span>
-            <span className="min-w-0 flex-1 truncate font-medium text-content">{r.name}</span>
+            <span className="min-w-0 flex-1 truncate font-medium text-content"
+                  title={r.queuedAt ? `Queued ${time(r.queuedAt)}, waited ${mins(r.waitMs)}, started ${time(r.at)}` : undefined}>{r.name}</span>
             <span className={`shrink-0 tabular-nums text-[11px] ${r.pace === 'slow' ? 'font-semibold text-danger' : 'text-content-muted'}`}>
               {mins(r.elapsedMs)}{r.usualMs ? ` / usual ${mins(r.usualMs)}` : ''}
             </span>
+          </>)} />
+          <List title={`Queued · ${(d.waiting || []).length} waiting for a free slot`} tone="text-warning" rows={(d.waiting || []).slice(0, RUNNING_ROWS)} render={r => (<>
+            <span className="w-11 shrink-0 tabular-nums text-content-muted">{time(r.at)}</span>
+            <span className="min-w-0 flex-1 truncate font-medium text-content">{r.name}</span>
+            <span className="shrink-0 tabular-nums text-[11px] text-content-muted">waiting {mins(r.waitMs)}{r.usualMs ? ` · usually runs ${mins(r.usualMs)}` : ''}</span>
           </>)} />
           {d.upcoming?.length > 0 && (
             <div>

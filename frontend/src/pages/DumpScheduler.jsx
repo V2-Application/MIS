@@ -10,7 +10,7 @@ import { apiError } from '../lib/apiError';
 import {
   DEFAULT_TZ, DOW, STATUS_COLOR, STATUS_ICON, isBusy, fmt, timeOnly, dayLabel, relTime,
   whenLabel, isToday, slotState, fmtDur, toLocalInput, clamp, buildTrigger, describeCron,
-  parseCronToForm,
+  parseCronToForm, RunTimes,
 } from '../lib/dumpSchedule';
 import MisBookSheets from '../components/MisBookSheets';
 import { sheetsOf, syncSheets, sheetsProblem } from '../lib/misBook';
@@ -50,6 +50,8 @@ import { ownsViewKind, DEFAULT_VIEW_KIND } from '../config/appModule';
 import { currentUsername } from '../services/api';
 import RecipientPicker from '../components/RecipientPicker';
 import OwnerShare from '../components/schedule/OwnerShare';
+import SnapshotScheduleForm from '../components/reportSnapshots/ScheduleForm';
+import { rsGet, rsSchedules } from '../services/reportSnapshotApi';
 const FY_MONTHS = ['APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC', 'JAN', 'FEB', 'MAR'];
 const MONTH_OPTS = FY_MONTHS.map(m => ({ value: m, label: m }));
 // The report kinds a schedule can dump. 'plan'/'gap' are the D-Report / D-Gap dump and
@@ -273,6 +275,15 @@ const TYPE_FAMILY = {
   mis_cc_rebuild: 'Loaders & checks (no files)',
   report_snapshot: 'Loaders & checks (no files)',
 };
+/* A Report Snapshots job copies a view into a table, and MAY also write a file ("Also dump to a folder",
+   CONFIG_JSON.dump). Returns {reportId, dump}, or null for any other kind. */
+const snapOf = (s) => {
+  if (s.VIEW_KIND !== 'report_snapshot') return null;
+  let c = {};
+  try { c = JSON.parse(s.CONFIG_JSON || '{}') || {}; } catch (_) { /* unreadable config = no dump */ }
+  return { reportId: c.reportId ?? null, dump: c.dump?.base ? c.dump : null };
+};
+const typeFamily = (s) => (snapOf(s)?.dump ? 'Report Snapshots (with files)' : TYPE_FAMILY[s.VIEW_KIND || 'plan']);
 const GROUP_MODES = [
   { value: 'type',   label: 'Report type' },
   { value: 'grain',  label: 'Level (Store / DC / RDC)' },
@@ -292,7 +303,7 @@ const SORT_MODES = [
 ];
 const UNFILED = 'Unfiled';
 // Status groups in the order they want attention.
-const STATUS_GROUPS = ['Failing', 'Late data', 'Not run', 'Running', 'Paused', 'OK', 'Not run yet'];
+const STATUS_GROUPS = ['Failing', 'Late data', 'Not run', 'Running', 'Queued', 'Paused', 'OK', 'Not run yet'];
 const TIME_GROUPS = ['Night (00-06)', 'Morning (06-12)', 'Afternoon (12-17)', 'Evening (17-24)', 'Repeating / other'];
 // The leading token of a name, which is how the jobs here are already named: ST-MJ-FIT-TR -> ST,
 // DC-MJ-WEAVE-02-TR -> DC, MR-DC-VERTICAL-ALL-GRID -> MR.
@@ -887,13 +898,17 @@ const DOT_COLOR = {
 // the overlay lands, or the overlay clears a beat before the row does), so EITHER signal on its own
 // means "queued". Both fields are optional — an older backend sends neither and nothing changes.
 const isQueued = (r) => r?.STATUS === 'QUEUED' || r?.liveQueued === true;
+// When the last run really STARTED. LAST_RUN_AT is the queue time while a job waits or runs, and the end
+// time once it is done; an older backend sends only that. null = queued, not started yet.
+const lastStart = (s) => (s.LAST_START_AT !== undefined ? s.LAST_START_AT : s.LAST_RUN_AT);
+const lastRan   = (s) => (s.LAST_RAN_MS != null ? s.LAST_RAN_MS : s.LAST_DURATION_MS);
 function fmtNum(n) {
   if (n === null || n === undefined) return '—';
   return Number(n).toLocaleString('en-IN');
 }
 // ONE state per job, so the chips never overlap. The Dump Scheduler is a once-a-day activity, so the
 // question is "how did this job do on THIS day":
-//  - Today (day = null): busy; else not run yet today / missed its slot = Not run (even when today's
+//  - Today (day = null): busy (running) or queued (waiting for a free slot); else not run yet today / missed its slot = Not run (even when today's
 //    time is still ahead: an old FAILED or DONE from yesterday is not today's result); else the
 //    outcome of today's run.
 //  - A past day (day = { key, by }): that day's latest run (by /dump-scheduler/day-status), or Not
@@ -907,13 +922,13 @@ function jobState(s, day) {
   if (day) {
     const d = day.by[String(s.ID)];
     if (!d) return null;
-    if (isBusy(d.st)) return 'busy';
+    if (isBusy(d.st)) return d.st === 'QUEUED' ? 'queued' : 'busy';
     if (d.st === 'FAILED') return isLateErr(d.err) ? 'late' : 'failed';
     if (d.st === 'DONE') return 'done';
     if (!d.st && d.due) return 'missed';
     return null;
   }
-  if (isBusy(s.LAST_STATUS)) return 'busy';
+  if (isBusy(s.LAST_STATUS)) return s.LAST_STATUS === 'QUEUED' ? 'queued' : 'busy';
   // Paused: no run is due, so an old FAILED / DONE is not "how today is going" - the job counts
   // under Paused only (ST-MJ-VERTICAL-ALL-GRID showed under Failing for a run 2 days before).
   if (!s.ENABLED) return null;
@@ -927,7 +942,6 @@ const isMissed  = (s, day) => jobState(s, day) === 'missed';
 const isDoneNow = (s, day) => jobState(s, day) === 'done';
 const isLate    = (s, day) => jobState(s, day) === 'late';
 const isFailing = (s, day) => jobState(s, day) === 'failed';
-const isBusyOn  = (s, day) => jobState(s, day) === 'busy';
 
 // ── Live progress (RUNNING rows only) ────────────────────────────────────────
 // /dump-scheduler/runs decorates rows that still have an in-memory job with liveFiles / liveSkipped /
@@ -1267,7 +1281,7 @@ export default function DumpScheduler() {
     for (const [id, per] of Object.entries(dayData.status || {})) if (per[dayKey]) by[id] = per[dayKey];
     return { key: dayKey, by };
   }, [dayKey, dayData]);
-  const [statusFilter, setStatusFilter] = useState('all');   // all | failed | busy | paused
+  const [statusFilter, setStatusFilter] = useState('all');   // all | failed | busy | queued | paused | ...
   // How the list is grouped and sorted, and which groups are folded - remembered per viewer.
   const [groupBy, setGroupBy]     = useState(() => {
     const g = readPrefs().groupBy; return GROUP_MODES.some(m => m.value === g) ? g : 'type';
@@ -1567,6 +1581,24 @@ export default function DumpScheduler() {
     setModalOpen(true);
   };
 
+  /* A Report Snapshots job is edited in that page's own form: the form here has no fields for its report, dump
+     folder, format or filters, so they looked empty. Read fresh, so the form opens on what is stored. */
+  const [snapEdit, setSnapEdit] = useState(null);      // {report, schedule, canEdit}
+  const editJob = async (s) => {
+    const rid = snapOf(s)?.reportId;
+    if (rid == null) { openEdit(s); return; }
+    try {
+      const [rep, sch] = await Promise.all([rsGet(rid), rsSchedules()]);
+      const schedule = sch.data.schedules?.[rid];
+      // A duplicate is not the report's own schedule; saving that form would change the original.
+      if (schedule?.ID !== s.ID) { openEdit(s); return; }
+      setSnapEdit({ report: rep.data.report, schedule, canEdit: !!sch.data.canEdit && rowCan(s, 'edit') });
+    } catch (err) {
+      if (err?.response?.status === 403) openEdit(s);  // no Report Snapshots access: the general form still reads
+      else toast.error(apiError(err, 'Edit'));
+    }
+  };
+
   // Login names are compared case-insensitively, the same way the server does —
   // auth lowercases them at login, but CREATED_BY (which seeded OWNER_USERNAME)
   // kept whatever casing the token carried.
@@ -1728,6 +1760,7 @@ export default function DumpScheduler() {
                      levels: many ? [] : (restCfg.levels || []),
                      // Packing only means something with a level split on one report.
                      packRows: !many && (restCfg.levels || []).length ? !!restCfg.packRows : false,
+                     ...(!many && restCfg.fastCsv ? { fastCsv: true } : {}),   // the server drops it for a template
                      // Picked values of the CURRENT levels only; an untouched level means all values.
                      levelValues: many ? {} : Object.fromEntries((restCfg.levels || [])
                        .map(l => [l, (restCfg.levelValues || {})[l] || []]).filter(([, v]) => v.length)),
@@ -1903,6 +1936,14 @@ export default function DumpScheduler() {
     if (s.LAST_STATUS === 'RUNNING' && liveBySchedule[s.ID]?.liveQueued) return 'QUEUED';
     return s.LAST_STATUS;
   };
+  // Running and Queued are separate chips and counts. Today they follow rowStatus, so a job is always
+  // counted under the same word its pill shows.
+  const stateNow = useCallback((s) => {
+    const st = jobState(s, dayCtx);
+    return st === 'busy' && !dayCtx && liveBySchedule[s.ID]?.liveQueued ? 'queued' : st;
+  }, [dayCtx, liveBySchedule]);
+  const isRunningOn = useCallback((s) => stateNow(s) === 'busy', [stateNow]);
+  const isQueuedOn  = useCallback((s) => stateNow(s) === 'queued', [stateNow]);
 
   // One-line "what this schedule dumps" summary for the table. Store-plan roll-ups carry no levels,
   // so show the report kind on the first line instead of an empty list.
@@ -1942,7 +1983,7 @@ export default function DumpScheduler() {
             {sl.length > 1 ? `${sl.length} reports → 1 workbook` : (sl[0] || '—')}
           </span>
           <span className="block text-[10px] text-gray-400">
-            {misRule(c.dateRule)} · {c.format || 'raw'}
+            {misRule(c.dateRule)} · {c.format || 'raw'}{c.fastCsv ? ' · fast csv' : ''}
             {c.waitMinutes ? ` · waits up to ${c.waitMinutes} min for data` : ''}
             {(c.levels || []).length ? ` · by ${(c.levels || []).join(', ')}` : ''}
             {(c.levels || []).length && c.packRows ? ' · packed' : ''}
@@ -1953,10 +1994,27 @@ export default function DumpScheduler() {
         </>
       );
     }
+    // A snapshot that also writes a file: what it writes and where, not "no files".
+    const snap = snapOf(s);
+    if (snap?.dump) {
+      const nf = Object.keys(snap.dump.filters || {}).length;
+      return (
+        <>
+          <span className="block text-[10px] text-gray-400">
+            {snap.dump.format === 'template' ? 'format' : 'csv'} · {nf ? `${nf} filter${nf === 1 ? '' : 's'}` : 'full data'}
+          </span>
+          <span className="block text-[10px] text-gray-500 break-all" title="Files land in a dated subfolder, YYYY_MM_DD">
+            {snap.dump.base}
+          </span>
+        </>
+      );
+    }
     // The file-less kinds. Saying so explicitly is the point: the row still has a Files column and
     // a green DONE pill, and without this the reader is left looking for output that never existed.
     if (NO_FILE_VIEWS.has(vk)) {
-      const scope = KPI_LOAD_VIEWS.has(vk)
+      const scope = snap
+        ? `view → table copy${c.waitMinutes ? ` · waits up to ${c.waitMinutes} min for data` : ''}`
+        : KPI_LOAD_VIEWS.has(vk)
         ? `${c.fy || 'current FY'} · ${c.calMonth || 'CURRENT'}`
         : vk === MIS_HEALTH_VIEW
           ? `last ${c.days || 7} days`
@@ -2191,8 +2249,8 @@ export default function DumpScheduler() {
           <span className={`block text-[10px] mt-0.5 ${ahead ? 'text-slate-500' : 'text-amber-700'}`}>
             due {when}
           </span>
-          <span className="block text-[10px] text-gray-400" title={s.LAST_RUN_AT ? fmt(s.LAST_RUN_AT) : undefined}>
-            {s.LAST_RUN_AT ? `last ${String(s.LAST_STATUS || '').toLowerCase()} ${whenLabel(s.LAST_RUN_AT)}` : 'never run'}
+          <span className="block text-[10px] text-gray-400" title={lastStart(s) ? fmt(lastStart(s)) : undefined}>
+            {lastStart(s) ? `last ${String(s.LAST_STATUS || '').toLowerCase()} ${whenLabel(lastStart(s))}` : 'never run'}
           </span>
         </>
       );
@@ -2270,7 +2328,7 @@ export default function DumpScheduler() {
       </button>
       {/* Edit stays available without :manage — it is the only way to READ a schedule's full
           configuration, and Save is disabled inside the modal. */}
-      <button onClick={() => openEdit(s)}
+      <button onClick={() => editJob(s)}
         title={can.manage && rowCan(s, 'edit') ? 'Edit' : 'View configuration (read-only)'}
         className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 transition-colors">
         <Pencil size={14} />
@@ -2326,8 +2384,8 @@ export default function DumpScheduler() {
               <thead>
                 <tr className="text-gray-400">
                   {[['#', ''], ['User', ''], ['Trigger', 'hidden sm:table-cell'], ['Server', 'hidden md:table-cell'],
-                    ['Status', ''], ['Started', ''], ['Completed', 'hidden lg:table-cell'],
-                    ['Duration', ''], ['Files', 'hidden sm:table-cell'], ['Error', '']].map(([h, cls], i) => (
+                    ['Status', ''], ['Queued', 'hidden sm:table-cell'], ['Waited', 'hidden sm:table-cell'], ['Started', ''], ['Completed', 'hidden lg:table-cell'],
+                    ['Ran', ''], ['Files', 'hidden sm:table-cell'], ['Error', '']].map(([h, cls], i) => (
                     <th key={i} className={`px-2 py-1 text-left font-medium whitespace-nowrap ${cls}`}>{h}</th>
                   ))}
                 </tr>
@@ -2351,10 +2409,13 @@ export default function DumpScheduler() {
                         <span className="block text-[10px] text-gray-400 max-w-[14rem] truncate" title={liveLine(r)}>{liveLine(r)}</span>
                       )}
                     </td>
-                    <td className="px-2 py-1 text-gray-500 whitespace-nowrap">{fmt(r.STARTED_AT)}</td>
+                    <td className="px-2 py-1 text-gray-500 whitespace-nowrap hidden sm:table-cell">{fmt(r.STARTED_AT)}</td>
+                    <td className="px-2 py-1 text-amber-700 whitespace-nowrap hidden sm:table-cell" title="Queue to start">
+                      {fmtDur(isQueued(r) ? Date.now() - new Date(r.STARTED_AT) : r.RUN_START_AT ? new Date(r.RUN_START_AT) - new Date(r.STARTED_AT) : null)}</td>
+                    <td className="px-2 py-1 text-gray-500 whitespace-nowrap">{fmt(r.RUN_START_AT !== undefined ? r.RUN_START_AT : r.STARTED_AT)}</td>
                     <td className="px-2 py-1 text-gray-500 whitespace-nowrap hidden lg:table-cell">{fmt(r.COMPLETED_AT)}</td>
                     <td className="px-2 py-1 text-gray-500 whitespace-nowrap">
-                      {fmtDur(r.DURATION_MS)}
+                      {fmtDur(r.RAN_MS != null ? r.RAN_MS : r.DURATION_MS)}
                       {r.TIMING_INFO && <span className="block text-[10px] text-gray-400">{r.TIMING_INFO}</span>}
                     </td>
                     <td className="px-2 py-1 font-mono text-gray-600 hidden sm:table-cell">{isQueued(r) ? <span className="text-gray-400">—</span> : fmtNum(r.ROWS_SYNCED)}</td>
@@ -2395,6 +2456,11 @@ export default function DumpScheduler() {
             <span className="h-1.5 w-1.5 rounded-full bg-blue-500 animate-pulse" />{g.busy} running
           </span>
         )}
+        {g.queued > 0 && (
+          <span className="shrink-0 inline-flex items-center gap-1 text-[10px] font-medium text-amber-700">
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />{g.queued} queued
+          </span>
+        )}
         {g.paused > 0 && <span className="shrink-0 text-[10px] text-gray-400">{g.paused} paused</span>}
       </div>
     );
@@ -2427,17 +2493,18 @@ export default function DumpScheduler() {
   // leave standing — a chip reading "2" that then filters the list down to 2 is the only way for
   // it to be readable as "there are 2 failing jobs" rather than "2 rows survive".
   const counts = useMemo(() => {
-    let failed = 0, late = 0, busy = 0, paused = 0, missed = 0, done = 0;
+    let failed = 0, late = 0, busy = 0, queued = 0, paused = 0, missed = 0, done = 0;
     for (const s of schedules) {
       if (isFailing(s, dayCtx)) failed++;
       if (isLate(s, dayCtx)) late++;
       if (isMissed(s, dayCtx)) missed++;
       if (isDoneNow(s, dayCtx)) done++;
-      if (isBusyOn(s, dayCtx)) busy++;
+      if (isRunningOn(s)) busy++;
+      if (isQueuedOn(s)) queued++;
       if (!s.ENABLED) paused++;
     }
-    return { all: schedules.length, failed, late, busy, paused, missed, done };
-  }, [schedules, dayCtx]);
+    return { all: schedules.length, failed, late, busy, queued, paused, missed, done };
+  }, [schedules, dayCtx, isRunningOn, isQueuedOn]);
 
   // ── Grouping ────────────────────────────────────────────────────────────────
   useEffect(() => { writePrefs({ groupBy, sortBy, collapsed, subGrain, timeSort: true }); }, [groupBy, sortBy, collapsed, subGrain]);
@@ -2459,7 +2526,7 @@ export default function DumpScheduler() {
   /** The group a schedule falls in under the current mode. */
   const groupOf = useCallback((s) => {
     switch (groupBy) {
-      case 'type':   return TYPE_FAMILY[s.VIEW_KIND || 'plan'] || shortView(s.VIEW_KIND || 'plan');
+      case 'type':   return typeFamily(s) || shortView(s.VIEW_KIND || 'plan');
       case 'folder': return (s.FOLDER || '').trim() || UNFILED;
       case 'prefix': return namePrefix(s.NAME);
       case 'grain':  return grainOf(s.NAME);
@@ -2467,7 +2534,8 @@ export default function DumpScheduler() {
       case 'status':
         if (isFailing(s, dayCtx)) return 'Failing';
         if (isLate(s, dayCtx)) return 'Late data';
-        if (isBusyOn(s, dayCtx)) return 'Running';
+        if (isRunningOn(s)) return 'Running';
+        if (isQueuedOn(s)) return 'Queued';
         if (!s.ENABLED) return 'Paused';
         if (isMissed(s, dayCtx)) return 'Not run';
         return s.LAST_STATUS ? 'OK' : 'Not run yet';
@@ -2475,7 +2543,7 @@ export default function DumpScheduler() {
       default:       return 'All jobs';
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groupBy, myName, dayCtx]);
+  }, [groupBy, myName, dayCtx, isRunningOn, isQueuedOn]);
 
   // Every folder already in use, for the modal's suggestions and the Move-to box.
   const folderNames = useMemo(() =>
@@ -2511,15 +2579,16 @@ export default function DumpScheduler() {
     const bump = (g, s) => {
       g.n++;
       if (isFailing(s, dayCtx)) g.failed++;
-      if (isBusyOn(s, dayCtx)) g.busy++;
+      if (isRunningOn(s)) g.busy++;
+      if (isQueuedOn(s)) g.queued++;
     };
     for (const s of schedules) {
       const k = groupOf(s);
-      const g = m.get(k) || { key: k, label: k, depth: 0, n: 0, failed: 0, busy: 0, subs: new Map() };
+      const g = m.get(k) || { key: k, label: k, depth: 0, n: 0, failed: 0, busy: 0, queued: 0, subs: new Map() };
       bump(g, s);
       if (subOn) {
         const sk = grainOf(s.NAME);
-        const sub = g.subs.get(sk) || { key: k + SUB_SEP + sk, label: sk, depth: 1, n: 0, failed: 0, busy: 0 };
+        const sub = g.subs.get(sk) || { key: k + SUB_SEP + sk, label: sk, depth: 1, n: 0, failed: 0, busy: 0, queued: 0 };
         bump(sub, s);
         g.subs.set(sk, sub);
       }
@@ -2533,7 +2602,7 @@ export default function DumpScheduler() {
       if (!(subs.length === 1 && subs[0] === 'Other')) for (const x of subs) out.push(g.subs.get(x));
     }
     return out;
-  }, [schedules, groupOf, orderGroups, subOn, dayCtx]);
+  }, [schedules, groupOf, orderGroups, subOn, dayCtx, isRunningOn, isQueuedOn]);
 
   // A status pill hides when its count falls to 0 (a Running job finishes). If that pill was the
   // active filter the list showed "0 of N" with no visible way out (14-Dec-2026) - fall back to All.
@@ -2546,7 +2615,8 @@ export default function DumpScheduler() {
     return schedules.filter(s => {
       if (statusFilter === 'failed' && !isFailing(s, dayCtx)) return false;
       if (statusFilter === 'late'   && !isLate(s, dayCtx)) return false;
-      if (statusFilter === 'busy'   && !isBusyOn(s, dayCtx)) return false;
+      if (statusFilter === 'busy'   && !isRunningOn(s)) return false;
+      if (statusFilter === 'queued' && !isQueuedOn(s)) return false;
       if (statusFilter === 'paused' && s.ENABLED) return false;
       if (statusFilter === 'missed' && !isMissed(s, dayCtx)) return false;
       if (statusFilter === 'done'   && !isDoneNow(s, dayCtx)) return false;
@@ -2558,11 +2628,11 @@ export default function DumpScheduler() {
       // Searched against what the row SHOWS — name, owner, the friendly view label, its folder —
       // and what it DUMPS: the config carries the report slugs, levels and filter values, so
       // "vendor" finds ST-MJ-M-VND-TR by its MERGE_VENDOR_CODE split.
-      return [s.NAME, s.OWNER_USERNAME, VIEW_LABELS[s.VIEW_KIND] || s.VIEW_KIND, TYPE_FAMILY[s.VIEW_KIND],
+      return [s.NAME, s.OWNER_USERNAME, VIEW_LABELS[s.VIEW_KIND] || s.VIEW_KIND, typeFamily(s),
               s.FOLDER, s.DESCRIPTION, s.CONFIG_JSON]
         .some(v => String(v || '').toLowerCase().includes(needle));
     });
-  }, [schedules, q, statusFilter, railGroup, groupOf, dayCtx]);
+  }, [schedules, q, statusFilter, railGroup, groupOf, dayCtx, isRunningOn, isQueuedOn]);
 
   // The visible list cut into its groups, each one sorted by the chosen key.
   const groupedSchedules = useMemo(() => {
@@ -2576,10 +2646,11 @@ export default function DumpScheduler() {
       },
       // Paused jobs have no next run; they go to the bottom rather than the top.
       next: (a, b) => (ts(a.ENABLED ? a.NEXT_RUN : null) || Infinity) - (ts(b.ENABLED ? b.NEXT_RUN : null) || Infinity),
-      last: (a, b) => (ts(b.LAST_RUN_AT) || 0) - (ts(a.LAST_RUN_AT) || 0),
+      last: (a, b) => (ts(lastStart(b)) || 0) - (ts(lastStart(a)) || 0),
       failing: (a, b) => (isFailing(b, dayCtx) - isFailing(a, dayCtx))
         || (isMissed(b, dayCtx) - isMissed(a, dayCtx))
-        || (isBusyOn(b, dayCtx) - isBusyOn(a, dayCtx))
+        || (isRunningOn(b) - isRunningOn(a))
+        || (isQueuedOn(b) - isQueuedOn(a))
         || String(a.NAME).localeCompare(String(b.NAME), undefined, { numeric: true }),
     }[sortBy] || (() => 0);
     const m = new Map();
@@ -2594,7 +2665,8 @@ export default function DumpScheduler() {
     const section = (key, label, depth, items, leaf, parent) => ({
       key, label, depth, items, leaf, parent,
       failed: items.filter(x => isFailing(x, dayCtx)).length,
-      busy: items.filter(x => isBusyOn(x, dayCtx)).length,
+      busy: items.filter(isRunningOn).length,
+      queued: items.filter(isQueuedOn).length,
       paused: items.filter(s => !s.ENABLED).length,
     });
     const out = [];
@@ -2612,7 +2684,7 @@ export default function DumpScheduler() {
       if (split) for (const x of subs) out.push(section(k + SUB_SEP + x, x, 1, bySub.get(x), true, k));
     }
     return out;
-  }, [visibleSchedules, groupOf, orderGroups, sortBy, subOn, dayCtx]);
+  }, [visibleSchedules, groupOf, orderGroups, sortBy, subOn, dayCtx, isRunningOn, isQueuedOn]);
 
   // A search opens every group that has a hit — a match hidden inside a folded group is a match
   // you were not shown.
@@ -2754,6 +2826,9 @@ export default function DumpScheduler() {
           {counts.busy > 0 && chip('busy', 'Running', counts.busy, {
             on: 'bg-blue-600 text-white border-blue-600',
             off: 'bg-white text-blue-700 border-blue-200' })}
+          {counts.queued > 0 && chip('queued', 'Queued', counts.queued, {
+            on: 'bg-amber-600 text-white border-amber-600',
+            off: 'bg-white text-amber-700 border-amber-300' })}
           {counts.failed > 0 && chip('failed', 'Failing', counts.failed, {
             on: 'bg-red-600 text-white border-red-600',
             off: 'bg-white text-red-600 border-red-200' })}
@@ -2842,7 +2917,7 @@ export default function DumpScheduler() {
             {GROUP_MODES.find(m => m.value === groupBy)?.label}
           </div>
           <nav className="max-h-[calc(100vh-14.5rem)] overflow-y-auto py-1">
-            {[{ key: null, n: counts.all, failed: counts.failed, busy: counts.busy }, ...railGroups].map(g => {
+            {[{ key: null, n: counts.all, failed: counts.failed, busy: counts.busy, queued: counts.queued }, ...railGroups].map(g => {
               const on = railGroup === g.key;
               return (
                 <button key={g.key ?? '__all'} onClick={() => setRailGroup(on ? null : g.key)}
@@ -2853,6 +2928,7 @@ export default function DumpScheduler() {
                   {groupBy === 'folder' && g.key !== null && !g.depth && <FolderOpen size={12} className="shrink-0 text-gray-400" />}
                   <span className={`truncate flex-1 ${g.depth ? 'text-gray-500' : ''}`}>{g.label ?? 'All jobs'}</span>
                   {g.busy > 0 && <span className="shrink-0 h-1.5 w-1.5 rounded-full bg-blue-500 animate-pulse" title={`${g.busy} running`} />}
+                  {g.queued > 0 && <span className="shrink-0 h-1.5 w-1.5 rounded-full bg-amber-400" title={`${g.queued} queued`} />}
                   {g.failed > 0 && (
                     <span className="shrink-0 px-1 rounded bg-red-50 text-red-600 text-[10px] font-semibold tabular-nums" title={`${g.failed} failing`}>
                       {g.failed}
@@ -2960,14 +3036,7 @@ export default function DumpScheduler() {
                     <td className="px-3 py-2.5 align-top whitespace-nowrap">
                       {renderStatus(s)}
                       {!dayCtx && s.LAST_RUN_AT && !(slotState(s) && slotState(s).kind !== 'ran') && (
-                        <span className="block text-[10px] text-gray-400 mt-0.5" title={fmt(s.LAST_RUN_AT)}>
-                          {whenLabel(s.LAST_RUN_AT)}
-                          {/* How long that run took - only for a finished run (a running one has no
-                              duration yet; its progress shows in the status badge). */}
-                          {!isBusy(s.LAST_STATUS) && s.LAST_DURATION_MS != null && (
-                            <span className="text-gray-500"> · took {fmtDur(s.LAST_DURATION_MS)}</span>
-                          )}
-                        </span>
+                        <RunTimes st={rowStatus(s)} queued={s.LAST_QUEUED_AT} start={lastStart(s)} end={s.LAST_END_AT} ranMs={lastRan(s)} />
                       )}
                     </td>
                     <td className="px-3 py-2.5 align-top sticky right-0 bg-white shadow-[-6px_0_6px_-6px_rgba(0,0,0,0.12)]">{renderActions(s, { history: true })}</td>
@@ -3032,7 +3101,7 @@ export default function DumpScheduler() {
                 {s.LAST_RUN_AT && (
                   <>
                     <span className="text-gray-300">·</span>
-                    <span className="text-gray-400" title={fmt(s.LAST_RUN_AT)}>last {whenLabel(s.LAST_RUN_AT)}</span>
+                    <span className="text-gray-400" title={lastStart(s) ? fmt(lastStart(s)) : undefined}>{s.LAST_QUEUED_AT ? `queued ${whenLabel(s.LAST_QUEUED_AT)} · ` : ''}{lastStart(s) ? `started ${whenLabel(lastStart(s))}` : 'not started yet'}</span>
                   </>
                 )}
               </div>
@@ -3061,6 +3130,10 @@ export default function DumpScheduler() {
       {/* Recent Activity feed removed: run history is read per job, from the history icon on
           each row. The `activity` list is still loaded — it drives polling and the RUNNING pill. */}
 
+      {snapEdit && (
+        <SnapshotScheduleForm {...snapEdit} onClose={() => setSnapEdit(null)}
+          onSaved={() => { setSnapEdit(null); loadSchedules(); }} />
+      )}
       {modalOpen && (
         <ScheduleModal
           form={form} setForm={setForm} fys={fys} levelOpts={levelOpts}
@@ -4620,6 +4693,18 @@ function ScheduleModal({ form, setForm, fys, levelOpts, filterOpts, preview, sav
                   A report with no template uploaded falls back to CSV and notes it on the run,
                   rather than failing a nightly schedule.
                 </p>
+                {(form.config.format || 'raw') === 'raw' && (<>
+                  <label className="flex items-center gap-2 mt-2 text-xs text-gray-700 dark:text-gray-300">
+                    <input type="checkbox" checked={!!form.config.fastCsv}
+                      onChange={e => setCfg('fastCsv', e.target.checked)} />
+                    Fast CSV — Snowflake writes the files
+                  </label>
+                  <p className="text-[10px] text-gray-400 mt-0.5">
+                    For reports with lakhs of rows. Text is in quotes and decimals print Snowflake&apos;s
+                    way (1 not 1.0); file names, header, NA and the _part files stay the same. Row order
+                    inside a file may differ. If it fails, the files are written the normal way.
+                  </p>
+                </>)}
                 </>)}
                 {misSlugsOf(form.config).length > 1 ? (
                   <p className="text-[10px] text-gray-400 mt-2">

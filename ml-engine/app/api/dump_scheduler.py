@@ -10,9 +10,10 @@ Timestamps go out as ISO-Z strings, as res.json() printed the JS Dates db/dumpSt
     dump_scheduler.start()          # at startup: the equivalent of initDumpScheduler()
 """
 
+import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import Depends, Request
 from starlette.concurrency import run_in_threadpool
@@ -44,6 +45,7 @@ RUN_COLS = """ID, SCHEDULE_ID, TRIGGER_TYPE, STATUS, JOB_ID, STARTED_AT, COMPLET
 def start() -> None:
     """initDumpScheduler, in the background so app startup never waits on Snowflake."""
     def go():
+        ensure_ran_at()
         try:
             engine.init_dump_scheduler()
         except Exception as e:  # noqa: BLE001
@@ -119,6 +121,51 @@ def ensure_cols():
         finally:
             _share_state["checked_at"] = time.time()
     return c
+
+
+_ran_state = {"checked_at": 0.0}
+
+
+def ensure_ran_at() -> bool:
+    """DUMP_SCHEDULE_RUN.RAN_AT: when a run got its slot and began (STARTED_AT is when it was queued)."""
+    if R.COLS["ranAt"] or time.time() - _ran_state["checked_at"] < 600:
+        return R.COLS["ranAt"]
+    with _share_lock:
+        if R.COLS["ranAt"] or time.time() - _ran_state["checked_at"] < 600:
+            return R.COLS["ranAt"]
+        try:
+            try:
+                D.one(f"SELECT RAN_AT FROM {D.T['RUN']} LIMIT 1")
+            except Exception:  # noqa: BLE001
+                D.exec(f"ALTER TABLE {D.T['RUN']} ADD COLUMN IF NOT EXISTS RAN_AT TIMESTAMP_LTZ")
+                D.one(f"SELECT RAN_AT FROM {D.T['RUN']} LIMIT 1")
+            R.COLS["ranAt"] = True
+        except Exception as e:  # noqa: BLE001 - the pages fall back to the "waited" note
+            engine.log.warning("[dump-scheduler] RAN_AT unavailable: %s", e)
+        finally:
+            _ran_state["checked_at"] = time.time()
+    return R.COLS["ranAt"]
+
+
+def ran_col(a: str = "") -> str:
+    return f", {a}RAN_AT" if ensure_ran_at() else ""
+
+
+_WAITED = re.compile(r"^waited (?:(\d+)h )?(\d+)m\b")
+
+
+def with_start(run: dict) -> dict:
+    """RUN_START_AT = when the run really began (None while it is queued), RAN_MS = how long it then ran.
+    A run from before RAN_AT existed: queued time + the "waited 10m" of its timing note (to the minute)."""
+    if run.get("STATUS") == "QUEUED":
+        return {**run, "RUN_START_AT": None, "RAN_MS": None}
+    start = run.get("RAN_AT")
+    if start is None and run.get("STARTED_AT") is not None:
+        m = _WAITED.match(run.get("TIMING_INFO") or "")
+        start = run["STARTED_AT"] + timedelta(hours=int(m[1] or 0), minutes=int(m[2])) if m else run["STARTED_AT"]
+    end = run.get("COMPLETED_AT")
+    ms = max(0, int((end - start).total_seconds() * 1000)) if start is not None and end is not None else None
+    return {**run, "RUN_START_AT": start, "RAN_MS": ms}
 
 
 def opt_cols(p: str = "") -> str:
@@ -250,7 +297,7 @@ def _list(user, owner_q):
     # rather than a join, so SCHED_COLS / opt_cols keep their plain column names.
     try:
         durs = {r["ID"]: r for r in D.query(
-            f"SELECT ID, DURATION_MS, CONTAINS(ERROR_MSG, '{LATE_DATA}') AS LATE FROM {D.T['RUN']} WHERE ID IN "
+            f"SELECT ID, STATUS, STARTED_AT, COMPLETED_AT, TIMING_INFO{ran_col()}, DURATION_MS, CONTAINS(ERROR_MSG, '{LATE_DATA}') AS LATE FROM {D.T['RUN']} WHERE ID IN "
             f"(SELECT LAST_RUN_ID FROM {D.T['SCHEDULE']} WHERE LAST_RUN_ID IS NOT NULL)")}
     except Exception as e:  # noqa: BLE001 - the list must still load without durations
         engine.log.warning("[dump-sched] last-run durations: %s", e)
@@ -258,6 +305,10 @@ def _list(user, owner_q):
     for r in rows:
         run = durs.get(r.get("LAST_RUN_ID")) or {}
         r["LAST_DURATION_MS"] = run.get("DURATION_MS")
+        if run:
+            began = with_start(run)
+            r["LAST_QUEUED_AT"], r["LAST_END_AT"] = run.get("STARTED_AT"), run.get("COMPLETED_AT")
+            r["LAST_START_AT"], r["LAST_RAN_MS"] = began["RUN_START_AT"], began["RAN_MS"]
         # The freshness check worked and found late tables: shown as "Late data", not as a failed job.
         r["LAST_LATE_DATA"] = r.get("LAST_STATUS") == "FAILED" and bool(run.get("LATE"))
     shared, want = _scope(user, owner_q)
@@ -550,9 +601,9 @@ def _runs_of(user, sid):
     if bad:
         return bad
     ensure_cols()
-    runs = D.query(f"""SELECT {RUN_COLS}{run_col()}, {stale_expr()} FROM {D.T['RUN']}
+    runs = D.query(f"""SELECT {RUN_COLS}{run_col()}{ran_col()}, {stale_expr()} FROM {D.T['RUN']}
       WHERE SCHEDULE_ID=@id ORDER BY ID DESC LIMIT 50""", {"id": sid})
-    return out(with_live(runs))
+    return out(with_live([with_start(r) for r in runs]))
 
 
 # ── GET /runs ──────────────────────────────────────────────────────────────────────────────────
@@ -572,7 +623,7 @@ def _recent(user, limit_q, owner_q):
     scan = limit if admin and not want and not shared else min(1000, limit * 20)
     feed = D.query(f"""SELECT r.ID, r.SCHEDULE_ID, r.TRIGGER_TYPE, r.STATUS, r.JOB_ID,
             r.STARTED_AT, r.COMPLETED_AT, r.DURATION_MS, r.ROWS_SYNCED, r.TIMING_INFO, r.ERROR_MSG,
-            r.HOST_NAME, r.ORIGIN_HOST, r.HEARTBEAT_AT{run_col('r.')}, {stale_expr('r.')},
+            r.HOST_NAME, r.ORIGIN_HOST, r.HEARTBEAT_AT{run_col('r.')}{ran_col('r.')}, {stale_expr('r.')},
             s.ID AS SCHEDULE_EXISTS, s.NAME AS SCHEDULE_NAME, {engine.kind_sql('s.')}{owned}
      FROM {D.T['RUN']} r
      LEFT JOIN {D.T['SCHEDULE']} s ON s.ID = r.SCHEDULE_ID
@@ -584,7 +635,7 @@ def _recent(user, limit_q, owner_q):
     vis = [r for r in vis if not shared or (r.get("SCHEDULE_EXISTS") is not None and R.shared_with_me(user, r))]
     vis = vis[:limit]
     drop = {"SCHEDULE_EXISTS", "ALLOWED_ROLES", "VISIBILITY", "SHARED_USERS", "EVERYONE_ACCESS"}
-    return out(with_live([{k: v for k, v in r.items() if k not in drop} for r in vis]))
+    return out(with_live([with_start({k: v for k, v in r.items() if k not in drop}) for r in vis]))
 
 
 # ── GET /day-status ────────────────────────────────────────────────────────────────────────────

@@ -73,17 +73,18 @@ def list_schedules(user: dict | None = None) -> dict:
     ids = [int(r["LAST_RUN_ID"]) for r in rows.values() if r.get("LAST_RUN_ID")]
     if ids:
         runs = {int(r["ID"]): r for r in DS.D.query(
-            f"SELECT ID, ERROR_MSG, DURATION_MS FROM {DS.D.T['RUN']} WHERE ID IN ({','.join(map(str, ids))})")}
+            f"SELECT ID, STATUS, STARTED_AT, COMPLETED_AT, TIMING_INFO{DS.ran_col()}, ERROR_MSG, DURATION_MS FROM {DS.D.T['RUN']} WHERE ID IN ({','.join(map(str, ids))})")}
     out = {}
     for rid, row in rows.items():
         row = R.with_next_run(R.for_caller(user, row) if user else row)
-        run = runs.get(int(row.get("LAST_RUN_ID") or 0), {})
+        run = DS.with_start(runs.get(int(row.get("LAST_RUN_ID") or 0), {}))
         out[str(rid)] = {
             **{k: row.get(k) for k in ("ID", "NAME", "CRON_EXPR", "LAST_STATUS", "RUN_HOST", "TIMEOUT_MIN")},
             **{k: _iso(row.get(k)) for k in ("CREATED_AT", "UPDATED_AT", "START_AT", "END_AT", "LAST_RUN_AT", "NEXT_RUN", "PREV_RUN")},
             "TIMEZONE": row.get("TIMEZONE") or TZ, "ENABLED": bool(row.get("ENABLED")), "RUN_ONCE": bool(row.get("RUN_ONCE")),
             "WAIT_MINUTES": int(_config(row).get("waitMinutes") or 0), "LAST_ERROR": run.get("ERROR_MSG"),
-            "LAST_DURATION_MS": run.get("DURATION_MS"), "DUMP": _config(row).get("dump") or None,
+            "LAST_DURATION_MS": run.get("DURATION_MS"), "LAST_QUEUED_AT": _iso(run.get("STARTED_AT")), "LAST_END_AT": _iso(run.get("COMPLETED_AT")),
+            "LAST_START_AT": _iso(run["RUN_START_AT"]), "LAST_RAN_MS": run["RAN_MS"], "DUMP": _config(row).get("dump") or None,
             **{k: row.get(k) for k in ("OWNER_USERNAME", "VISIBILITY", "SHARED_USERS", "EVERYONE_ACCESS", "MY_ACCESS")},
             "ALLOWED_ROLES": R.parse_roles(row.get("ALLOWED_ROLES"))}
     return out

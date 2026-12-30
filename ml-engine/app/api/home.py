@@ -178,7 +178,7 @@ def _load_ops() -> dict:
     """Today's Dump Scheduler, company-wide: every enabled MIS job due today, by what happened."""
     from zoneinfo import ZoneInfo
     from . import dump_engine as E
-    from .dump_scheduler import _due_on
+    from .dump_scheduler import _due_on, ran_col, with_start
     tz = ZoneInfo("Asia/Kolkata")
     now = datetime.now(tz)
     day0 = datetime.combine(now.date(), datetime.min.time(), tz)
@@ -189,7 +189,7 @@ def _load_ops() -> dict:
     scheds = [s for s in D.query(f"""SELECT ID, NAME, {E.kind_sql()}, CRON_EXPR, TIMEZONE, ENABLED, RUN_ONCE, RUN_HOST
                                        FROM {D.T['SCHEDULE']}""") if E.owns_view_kind(s.get("VIEW_KIND"))]
     runs = D.query(f"""SELECT ID, SCHEDULE_ID, STATUS, STARTED_AT, COMPLETED_AT, ERROR_MSG, HOST_NAME, DURATION_MS,
-                              TIMING_INFO
+                              TIMING_INFO{ran_col()}
                          FROM {D.T['RUN']} WHERE STARTED_AT >= DATEADD(HOUR, -30, CURRENT_TIMESTAMP())""")
     # Usual run time per job: DONE runs before today, last HISTORY_DAYS days.
     hist = {}
@@ -214,8 +214,8 @@ def _load_ops() -> dict:
         key = (rank.get(r.get("STATUS"), 0) > 1, ms)
         if not cur or key > cur["_k"]:
             last[sid] = {**r, "_ms": ms, "_k": key}
-    tally = {"done": 0, "failed": 0, "running": 0, "missed": 0, "upcoming": 0, "skipped": 0, "paused": 0}
-    failed, running, missed, upcoming, timed = [], [], [], [], []
+    tally = {"done": 0, "failed": 0, "running": 0, "queued": 0, "missed": 0, "upcoming": 0, "skipped": 0, "paused": 0}
+    failed, running, waiting, missed, upcoming, timed = [], [], [], [], [], []
     for s in scheds:
         sid, name = s.get("ID"), s.get("NAME")
         if not s.get("ENABLED"):
@@ -227,11 +227,17 @@ def _load_ops() -> dict:
             st = run.get("STATUS")
             at = E.iso_ms(run["_ms"])
             u = usual.get(sid)
-            if st in ("RUNNING", "QUEUED"):
+            began = with_start(run)            # STARTED_AT is the queue time; this is when it really ran
+            start = E.js_date_ms(began["RUN_START_AT"]) if began["RUN_START_AT"] is not None else run["_ms"]
+            wait = max(0, start - run["_ms"])
+            if st == "QUEUED":
+                tally["queued"] += 1           # no run time yet, so never "slower than usual"
+                waiting.append({"id": sid, "name": name, "at": at, "waitMs": max(0, now_ms - run["_ms"]), "usualMs": u})
+            elif st == "RUNNING":
                 tally["running"] += 1
-                el = now_ms - run["_ms"]
-                running.append({"id": sid, "name": name, "at": at, "host": run.get("HOST_NAME"),
-                                "elapsedMs": el, "usualMs": u, "pace": "slow" if _pace(el, u) == "slow" else None})
+                el = max(0, now_ms - start)
+                running.append({"id": sid, "name": name, "at": E.iso_ms(start), "queuedAt": at, "waitMs": wait,
+                                "host": run.get("HOST_NAME"), "elapsedMs": el, "usualMs": u, "pace": "slow" if _pace(el, u) == "slow" else None})
             elif st == "FAILED":
                 tally["failed"] += 1
                 failed.append({"id": sid, "name": name, "at": at, "error": (run.get("ERROR_MSG") or "")[:240]})
@@ -241,8 +247,8 @@ def _load_ops() -> dict:
                 tally["done"] += 1
                 dur = run.get("DURATION_MS")
                 if dur is not None and int(dur) > 0:
-                    ran, wait = _ran_ms(dur, run.get("TIMING_INFO")), _wait_ms(run.get("TIMING_INFO"))
-                    timed.append({"id": sid, "name": name, "at": at, "durMs": ran, "waitMs": wait,
+                    ran = began["RAN_MS"] if began["RAN_MS"] is not None else _ran_ms(dur, run.get("TIMING_INFO"))
+                    timed.append({"id": sid, "name": name, "at": E.iso_ms(start), "queuedAt": at, "durMs": ran, "waitMs": wait,
                                   "usualMs": u, "pace": _pace(ran, u)})
             continue
         if s.get("RUN_ONCE"):
@@ -258,6 +264,8 @@ def _load_ops() -> dict:
             tally["upcoming"] += 1
             upcoming.append({"id": sid, "name": name, "at": nxt[0] if nxt else None})
     upcoming.sort(key=lambda u: u["at"] or "")
+    waiting.sort(key=lambda w: w["at"])
+    running.sort(key=lambda r: r["at"])
     failed.sort(key=lambda f: f["at"], reverse=True)
     slow = sorted((t for t in timed if t["pace"] == "slow"), key=lambda t: t["durMs"] / t["usualMs"], reverse=True)
     fast = sorted((t for t in timed if t["pace"] == "fast"), key=lambda t: t["durMs"] / t["usualMs"])
@@ -271,7 +279,7 @@ def _load_ops() -> dict:
                         "slow": slow[:8], "fast": fast[:8], "longest": longest,
                         "rule": {"slow": SLOW_RATIO, "fast": FAST_RATIO, "minGapMin": MIN_GAP_MS // 60_000,
                                  "historyDays": HISTORY_DAYS, "historyRuns": HISTORY_RUNS}},
-            "jobs": sum(1 for s in scheds), "failed": failed[:20], "running": running,
+            "jobs": sum(1 for s in scheds), "failed": failed[:20], "running": running, "waiting": waiting,
             "missed": missed[:20], "upcoming": upcoming[:6]}
 
 
