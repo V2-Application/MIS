@@ -4025,12 +4025,10 @@ DCTR_RATIOS = {f"{w}__AVG_{k}_PSF_PCT": f"{w} AVG-{k}-PSF"
 # <=25 D, <=50 VV, <=90 V, <=125 N, <=170 H, <=200 HH, >200 G; otherwise, or when any % is blank, NA. The
 # same bands as the Variant page's H/V (base._hv_band), without its stock and low-GP gates.
 # The formula is applied as given when the category's GP PSF is negative.
-# ST-MJ-GEN-CLR ONLY has its own formula (hv="stock", asked for later on 22-Dec-2026), two rules before the bands:
-#   1  the row's own 0001 STOCK Q <= 0 (or none)                     NA
-#   2  TD, L7D and L30D AVG-GP-PSF all < 6 (blank counts as 0)       VV
-# A row with no line in the trend table has no GP to judge: NA, not VV. A report without stock tag 0001: blank.
+# ST-MJ-GEN-CLR ONLY has its own formula (hv="stock", asked for later on 22-Dec-2026), one rule before the bands:
+# the row's own 0001 STOCK Q <= 0 (or none) -> NA. Its second rule (TD, L7D and L30D AVG-GP-PSF all < 6 -> VV) was
+# removed on request 30-Dec-2026; the Variant page's H/V keeps its own. A report without stock tag 0001: blank.
 DCTR_HV_STK = "K_0001__STOCK_Q"
-DCTR_HV_LOW_GP = 6
 DCTR_HV = "NOW__HV_STATUS"
 DCTR_HV_PCTS = [f"{w}__AVG_GP_PSF_PCT" for w in ("TD", "L7D", "L30D")]
 # Every KPI any trend table has - what _clean_def keeps; each report then reads only its own.
@@ -4043,8 +4041,7 @@ def _trend_set(label, table, keys, missing=(), prefix="TR_", key="dctr_measures"
     ms = ([m for m in DCTR_BY_ID if DCTR_BY_ID[m] not in set(missing)] + (list(DCTR_RATIOS) if ratio_to else [])
           + ([DCTR_HV] if hv else []))              # hv needs ratio_to: it reads the ratio KPIs
     kx = " x ".join(keys)
-    hv_first = (f"NA when the row's 0001 STOCK Q is 0 or less; VV when its AVG GP PSF is below {DCTR_HV_LOW_GP} for all of "
-                "TD, L7D and L30D; otherwise " if hv == "stock" else "")
+    hv_first = "NA when the row's 0001 STOCK Q is 0 or less; otherwise " if hv == "stock" else ""
     return {"label": label, "table": table, "keys": keys, "measures": ms,
             # Its columns are <prefix><id>; the KPIs picked are kept in definition[key]. A definition
             # WITHOUT the key - the report as saved before the section existed - keeps all of them.
@@ -4169,9 +4166,7 @@ def _dctr_one(defn, ts, res):
             if ts["hv"] == "stock":
                 if DCTR_HV_STK not in cols:
                     return "CAST(NULL AS VARCHAR)"
-                low = " AND ".join(f'NVL(t."{DCTR_RATIOS[p]}", 0) < {DCTR_HV_LOW_GP}' for p in DCTR_HV_PCTS)
-                first = (f"WHEN NVL(f.\"{DCTR_HV_STK}\", 0) <= 0 OR t.DCTR_HIT IS NULL THEN 'NA' "
-                         f"WHEN {low} THEN 'VV' ")
+                first = f"WHEN NVL(f.\"{DCTR_HV_STK}\", 0) <= 0 OR t.DCTR_HIT IS NULL THEN 'NA' "
             return f"CASE {first}WHEN {any_null} THEN 'NA' WHEN {a} = {b7} AND {a} = {b30} THEN {a} ELSE 'NA' END"
         if m in DCTR_RATIOS:
             if not rt:
