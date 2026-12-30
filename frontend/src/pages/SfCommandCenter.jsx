@@ -764,7 +764,7 @@ function SfCommandCenter() {
                        onSave={saveView} onDelete={removeView} onClose={() => setBuilder({ open: false, editing: null })} />
 
       <CcPresentation open={presenting} onClose={() => setPresenting(false)} kpis={kpis} yday={yday} insights={insights}
-                      asOf={asOf} scope={scope} filters={node} win={win} cmp={cmp} />
+                      asOf={asOf} scope={scope} filters={node} win={win} cmp={cmp} cohort={coh} />
 
       <CcWhyDrawer tile={why} label={whyTile?.label} scope={scope} onClose={() => setWhy(null)} onDrill={goDrill}
                    params={{ asof: asOf, ...node, win, cmp, cohort: coh }} />
