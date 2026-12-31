@@ -211,6 +211,10 @@ DEFAULT_LAYOUT = "MONTHS"
 # CM row carries it. A group x month with nothing in it (no PO, no plan) is not a row.
 MONTH_LAYOUTS = ("MONTHS", "MONTHS_V")
 V_DIMS = ["BAND", "DEL_MONTH"]
+# month_label = MMM-YY (user 2026-12-31): the vertical sheet names its month DEC-26 / JAN-27 in DEL_MONTH and
+# drops BAND. Off unless the report asks: V2Pulse reads VW_VAR_PO_PR_PO_MJ_RPT_V by BAND / DEL_MONTH.
+MONTH_LABELS = ("MMM-YY",)
+_MON = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 MAX_DEL_MONTHS = 12
 # (column suffix, the PO column summed, the PO-date window it is narrowed to - None = any PO date)
 DM_MEASURES = [
@@ -642,6 +646,7 @@ def _dm_columns(b, months, rng):
 class PoReq(BaseModel):
     layout: Optional[str] = None           # MONTHS (the delivery-month sheet) / WINDOWS
     months: Optional[int] = None           # MONTHS: how many delivery months, CM first; default 12
+    month_label: Optional[str] = None      # MONTHS_V: MMM-YY = one month column, DEC-26; default BAND + 2026-12
     plan_level: Optional[str] = None       # MONTHS: OFF (default - old reports unchanged) / MAJ / SZ ...
     group_by: Optional[list] = None        # default ST_CD x the variant labels
     windows: Optional[list] = None         # default TD / LW / MTD / YTD
@@ -682,6 +687,11 @@ def layout_of(req):
     return DEFAULT_LAYOUT
 
 
+def _mmm_yy(iso):
+    """'2026-12-01' -> 'DEC-26'."""
+    return f"{_MON[int(iso[5:7]) - 1]}-{iso[2:4]}"
+
+
 def _build_v(req):
     """MONTHS_V: the MONTHS sheet (no conditions, no sort) as a CTE, unpivoted a band per row. The
     conditions, sort and paging then run on the turned rows, over the band-less column names."""
@@ -712,7 +722,10 @@ def _build_v(req):
 
     # One read of h, crossed with the month list - h is the whole plan sheet, and a UNION of twelve
     # SELECTs over it made Snowflake build it twelve times.
-    mlist = ", ".join(f"({i}, '{band}', '{irng[band][0][:7]}')" for i, band in enumerate(bands))
+    named = str(req.month_label or "").strip().upper() in MONTH_LABELS
+    mtext = _mmm_yy if named else (lambda iso: iso[:7])
+    v_dims = ["DEL_MONTH"] if named else V_DIMS
+    mlist = ", ".join(f"({i}, '{band}', '{mtext(irng[band][0])}')" for i, band in enumerate(bands))
     sel = [f"h.{q(d)}" for d in dims] + ['m.B AS "BAND"', 'm.D AS "DEL_MONTH"', 'm.I AS "__MI"']
     for c in meas:
         if c in grc_cols:
@@ -743,7 +756,7 @@ def _build_v(req):
             raise HTTPException(400, f"the condition on {field} needs a number, got '{raw}'")
         where.append(f"NVL({q(field)}, 0) {_OPS[op]} {val}")   # blank reads as 0, as shown
 
-    out_dims = list(dims) + V_DIMS
+    out_dims = list(dims) + v_dims
     cols = out_dims + meas
     with_ = f"WITH h AS ({isql}), v AS ({' UNION ALL '.join(months)})"
     frm = f"FROM v WHERE {' AND '.join(where)}"

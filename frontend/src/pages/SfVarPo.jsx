@@ -156,6 +156,9 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
   // MONTHS_V = the same delivery-month sheet turned: a row per group x month (BAND / DEL_MONTH).
   const isMonths = layout === 'MONTHS' || layout === 'MONTHS_V';
   const [months, setMonths] = useState(seed?.months || 12);
+  // Vertical only: 'MMM-YY' = one month column (DEC-26) instead of BAND + DEL_MONTH. Saved with the report.
+  const [monthLabel, setMonthLabel] = useState(seed?.month_label || null);
+  const monthLabelOut = layout === 'MONTHS_V' ? monthLabel : null;
   // Plan columns beside each delivery band (MONTHS only): OFF or the plan level the plan is keyed on.
   // A fresh page opens on MAJ CAT; a saved report without the key predates them and stays OFF.
   const [planLevel, setPlanLevel] = useState(seed ? (seed.plan_level || 'OFF') : 'MAJ');
@@ -230,15 +233,15 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
     [conds]);
   const condKey = useMemo(() => JSON.stringify(activeConds), [activeConds]);
 
-  useEffect(() => { setPage(1); }, [layout, months, planLevel, dims, wins, meas, openMeas, filterKey, condKey, scope, search]);
+  useEffect(() => { setPage(1); }, [layout, months, monthLabelOut, planLevel, dims, wins, meas, openMeas, filterKey, condKey, scope, search]);
 
   const body = useMemo(() => ({
-    layout, months, plan_level: isMonths ? planLevel : null,
+    layout, months, month_label: monthLabelOut, plan_level: isMonths ? planLevel : null,
     group_by: dims, windows: wins, measures: meas, open_measures: openMeas,
     filters: Object.keys(activeFilters).length ? activeFilters : null,
     conditions: activeConds.length ? activeConds : null,
     from_date: from || null, to_date: to || null, search: search || null,
-  }), [layout, months, planLevel, dims, wins, meas, openMeas, activeFilters, activeConds, from, to, search]);
+  }), [layout, months, monthLabelOut, planLevel, dims, wins, meas, openMeas, activeFilters, activeConds, from, to, search]);
 
   const load = useCallback(async () => {
     if (mode === 'tree' && layout !== 'MONTHS_V') return;   // the tree fetches its own levels (none when vertical)
@@ -326,7 +329,7 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
       ...draft, name: info.name.trim(), slug: info.slug.trim(), description: info.description,
       isShared: info.isShared, showInSidebar: info.showInSidebar,
       definition: {
-        layout, months, plan_level: isMonths ? planLevel : 'OFF',
+        layout, months, month_label: monthLabelOut, plan_level: isMonths ? planLevel : 'OFF',
         group_by: dims, windows: wins, measures: meas, open_measures: openMeas,
         filters: activeFilters, conditions: activeConds, search: searchLive.trim() || null, window,
         sort_col: sort.col || null, sort_dir: sort.dir,
@@ -626,6 +629,12 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
                   </select>
                 </label>
               )}
+              {layout === 'MONTHS_V' && (
+                <label className="flex items-center gap-1.5 text-xs text-gray-500" title="On: one month column, DEC-26 / JAN-27. Off: BAND (CM, CM+1) and DEL_MONTH (2026-12).">
+                  <input type="checkbox" checked={monthLabel === 'MMM-YY'} onChange={e => setMonthLabel(e.target.checked ? 'MMM-YY' : null)} />
+                  month as DEC-26
+                </label>
+              )}
               {isMonths && planUi}
             </div>
             {layout === 'WINDOWS' ? (
@@ -886,6 +895,12 @@ export default function SfVarPo({ report = null, draft = null, onSave = null, on
                   <option key={n} value={n}>{n === 1 ? 'CM' : `CM … CM+${n - 1}`}</option>
                 ))}
               </select>
+            </label>
+          )}
+          {layout === 'MONTHS_V' && (
+            <label className="flex items-center gap-1.5 text-xs text-gray-500" title="On: one month column, DEC-26 / JAN-27. Off: BAND (CM, CM+1) and DEL_MONTH (2026-12).">
+              <input type="checkbox" checked={monthLabel === 'MMM-YY'} onChange={e => setMonthLabel(e.target.checked ? 'MMM-YY' : null)} />
+              month as DEC-26
             </label>
           )}
           {isMonths && planUi}

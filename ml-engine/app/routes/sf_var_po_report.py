@@ -167,7 +167,10 @@ def _clean_def(d):
         conds.append({"field": field, "op": op, "value": val})
     sort_col = str(d.get("sort_col") or "").strip() or None
     sort_dir = "desc" if str(d.get("sort_dir") or "").lower() == "desc" else "asc"
-    return {"layout": layout, "months": months, "plan_level": plan_level, "group_by": gb, "windows": wins, "measures": meas, "open_measures": omeas,
+    # Kept only when set, so every other definition stays exactly as it was.
+    label = str(d.get("month_label") or "").strip().upper()
+    extra = {"month_label": label} if layout == "MONTHS_V" and label in po.MONTH_LABELS else {}
+    return {**extra, "layout": layout, "months": months, "plan_level": plan_level, "group_by": gb, "windows": wins, "measures": meas, "open_measures": omeas,
             "filters": flt, "conditions": conds,
             "search": str(d.get("search") or "").strip()[:200] or None,
             "window": _window(d.get("window")), "sort_col": sort_col, "sort_dir": sort_dir}
@@ -190,6 +193,7 @@ def resolve(defn, today=None):
     return {"layout": defn.get("layout") or ("WINDOWS" if defn.get("windows") else None),
             "months": defn.get("months") or None,
             "plan_level": defn.get("plan_level") or None,
+            "month_label": defn.get("month_label") or None,
             "group_by": defn.get("group_by") or None,
             "windows": defn.get("windows") or [],
             "measures": defn.get("measures") or [],
