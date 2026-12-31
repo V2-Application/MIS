@@ -18,7 +18,7 @@ The finished result of build_sql() - the exact text the export and the grid wrap
 nothing here re-implements a single measure.
 
 The table name is a hash of (sql text, IST date, newest LAST_ALTERED of the base tables the sql
-names). The same report with the same dates and filters on the same data maps to the same table,
+names; for the two day-wise facts their contents instead, see FACT_SIG). The same report with the same dates and filters on the same data maps to the same table,
 so a split dump, its fallbacks, a retry and a second schedule on the same report all reuse one
 build. A new day-wise load changes the fingerprint and therefore the name - a stale copy is never
 picked up, it just ages out. Views cannot be fingerprinted (their LAST_ALTERED is DDL time), so a
@@ -57,6 +57,15 @@ FP_IGNORE = {n.strip().upper() for n in
              (os.getenv("MIS_SNAP_FP_IGNORE")
               # The article-creation portal (NOMINATION, see sf_var_combined.NOM_TBL) writes all day.
               or "GOLD.HUB_INTRANSIT_HU_ART,BRONZE.ARTICLE_CREATION_EXTRACTION_RESULTS_FLAT").split(",") if n.strip()}
+# Snowflake's background upkeep moves LAST_ALTERED without touching a row (documented). 31-Dec-2026 07:44:59
+# it moved on the stock fact, and ST-MJ-GEN-CLR (32 min) was built a second time for the 07:51 dump. So these
+# two tables, which every MIS report reads, are compared by what they hold: row count, newest load stamp and
+# totals. Any load, reload, delete or correction moves at least one of them; upkeep moves none.
+# Unchanged data answers from Snowflake's result cache. MIS_SNAP_FACT_SIG=0 goes back to LAST_ALTERED.
+FACT_SIG = {} if re.match(r"^(0|false|no|off)$", (os.getenv("MIS_SNAP_FACT_SIG") or "1").strip(), re.I) else {
+    "BRONZE.DAY_WISE_ST_VAR_STOCK": ("STOCK_Q", "STOCK_V"),
+    "BRONZE.DAY_WISE_ST_VAR_SALE": ("SALE_Q", "SALE_V", "GM_V", "DISCOUNT_V"),
+}
 ENABLED = not re.match(r"^(0|false|no|off)$", (os.getenv("MIS_DUMP_SNAPSHOT") or "1").strip(), re.I)
 
 _IST = timezone(timedelta(hours=5, minutes=30))
@@ -73,8 +82,21 @@ def _lock(name):
         return lk
 
 
+def _fact_signature(cur, name):
+    """What a day-wise fact holds, as text - or None when it cannot be read (LAST_ALTERED is used then)."""
+    sums = ", ".join(f"SUM({c})" for c in FACT_SIG[name])
+    try:
+        cur.execute(f"SELECT COUNT(*), MAX(LOG_DATE), MAX(UPDATE_DT), {sums} FROM V2RETAIL.{name}")
+        row = cur.fetchone()
+        return "|".join(str(v) for v in row) if row else None
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[mis-snap] contents check of %s failed, using its LAST_ALTERED: %s", name, e)
+        return None
+
+
 def _fingerprint(cur, sql):
-    """Newest LAST_ALTERED among the BASE TABLES the query names (DML moves it), or '' if unknown.
+    """Newest LAST_ALTERED among the BASE TABLES the query names (DML moves it), plus the contents
+    signature of the day-wise facts (FACT_SIG); '' if unknown.
 
     Tables refreshed all day long (FP_IGNORE) are left out: a snapshot is the day's ONE build, made
     after the morning load (the V2Pulse way, 03-Dec owner). Counting them rebuilt the whole report for
@@ -82,20 +104,25 @@ def _fingerprint(cur, sql):
     ST-MJ-GEN-CLR-MKT only because GOLD.HUB_INTRANSIT_HU_ART had been refreshed in between.
     MAX_AGE_MIN still bounds how old a reused build can be.
     """
-    names = sorted({f"{s.upper()}.{t.upper()}" for s, t in _TBL_RE.findall(sql)
-                    if not t.upper().startswith(SNAP_PREFIX)} - FP_IGNORE)
+    names = {f"{s.upper()}.{t.upper()}" for s, t in _TBL_RE.findall(sql)
+             if not t.upper().startswith(SNAP_PREFIX)} - FP_IGNORE
     if not names:
         return ""
-    lits = ", ".join("'" + n.replace("'", "''") + "'" for n in names)
-    try:
-        cur.execute("SELECT TO_VARCHAR(MAX(LAST_ALTERED)) FROM V2RETAIL.INFORMATION_SCHEMA.TABLES "
-                    "WHERE TABLE_TYPE = 'BASE TABLE' "
-                    f"AND TABLE_SCHEMA || '.' || TABLE_NAME IN ({lits})")
-        row = cur.fetchone()
-        return str(row[0] or "") if row else ""
-    except Exception as e:  # noqa: BLE001 - a missing fingerprint only shortens reuse to the IST day
-        logger.warning("[mis-snap] fingerprint failed: %s", e)
-        return ""
+    sigs = {n: _fact_signature(cur, n) for n in sorted(names & set(FACT_SIG))}
+    sigs = {n: v for n, v in sigs.items() if v is not None}
+    parts = [f"{n}={v}" for n, v in sigs.items()]
+    rest = sorted(names - set(sigs))
+    if rest:
+        lits = ", ".join("'" + n.replace("'", "''") + "'" for n in rest)
+        try:
+            cur.execute("SELECT TO_VARCHAR(MAX(LAST_ALTERED)) FROM V2RETAIL.INFORMATION_SCHEMA.TABLES "
+                        "WHERE TABLE_TYPE = 'BASE TABLE' "
+                        f"AND TABLE_SCHEMA || '.' || TABLE_NAME IN ({lits})")
+            row = cur.fetchone()
+            parts.insert(0, str(row[0] or "") if row else "")
+        except Exception as e:  # noqa: BLE001 - a missing fingerprint only shortens reuse to the IST day
+            logger.warning("[mis-snap] fingerprint failed: %s", e)
+    return "\n".join(p for p in parts if p)
 
 
 def table_name(sql, fp, day):
