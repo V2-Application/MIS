@@ -192,5 +192,31 @@ class GenLevel(unittest.TestCase):
             V.profile_for("st-mj-gen-clr")
 
 
+class Snapshot(unittest.TestCase):
+    """31-Dec-2026: Gen Art Export reads the morning's stored copy; any doubt = calculated as before."""
+    DEF = {"group_by": ["ST_CD"], "conditions": []}
+
+    def ask(self, as_of=None, full=None, have=("ST_CD", "S_Q", "TR_X", "SNAPSHOT_DATE"), row=(10, True), p=V.GEN, boom=None):
+        cur, M = mock.Mock(), mock.Mock(DEF_TBL="D")
+        M._clean_def.side_effect = lambda d: d
+        M._load_def.return_value = {"definition": full or {**self.DEF, "dtw_measures": ["X"]}}
+        M._load_def.side_effect = boom
+        cur.description, cur.fetchone.return_value = [(c,) for c in have], row
+        day = as_of or V.resolve_date("yesterday")
+        return V.from_snapshot(cur, M, self.DEF, ["S_Q", "ST_CD"], day, p)
+
+    def test_reads_only_the_reports_own_columns_of_today(self):
+        sql = self.ask()
+        self.assertTrue(sql.startswith('SELECT "ST_CD", "S_Q" FROM V2RETAIL.REPORTING.T_ST_MJ_GEN_CLR WHERE SNAPSHOT_DATE = '))
+        self.assertIn(V._today().isoformat(), sql)
+
+    def test_any_doubt_calculates(self):
+        for kw in ({"as_of": "2026-11-30"}, {"row": (0, None)}, {"row": (10, False)}, {"row": (10, None)}, {"have": ("ST_CD",)},
+                   {"full": {**self.DEF, "conditions": [1]}}, {"boom": RuntimeError("down")}, {"p": V.VAR}):
+            self.assertIsNone(self.ask(**kw), kw)
+        with mock.patch.dict("os.environ", VARIANT_EXPORT_SNAPSHOT="0"):
+            self.assertIsNone(self.ask())
+
+
 if __name__ == "__main__":
     unittest.main()

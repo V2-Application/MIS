@@ -28,3 +28,10 @@ Lists: `APP_OPS.GEN_EXPORT_LIST` and `_ROW` (created on first use). Schedules ar
   categories of those articles (`deep_narrow`).
 * Checked 18-Dec-2026 against the unfiltered report as at 17-Dec: 2 generic articles, 305 rows, every column
   identical, 64 s instead of 485 s.
+
+## Morning snapshot (31-Dec-2026)
+
+"Yesterday" reads `REPORTING.T_ST_MJ_GEN_CLR` (stored daily, ready about 07:45) instead of calculating: about 9 s
+instead of 87 s for 2 articles. Allocation columns are the morning's. It calculates as before when the date is another
+one, today's copy is not there yet, one of the two reports was edited after the copy, or a column is missing.
+`VARIANT_EXPORT_SNAPSHOT=0` turns it off. Variant Art Export has no snapshot and always calculates.

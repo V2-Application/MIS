@@ -17,6 +17,12 @@ report also has a 28-day sale-per-area block that compares each article with its
 that block is narrowed to the categories of the uploaded articles, not to the articles (`deep_narrow`): 2 articles
 64 s against 485 s, every row identical (checked 18-Dec-2026). The two pages differ only in their `Profile`.
 
+THE DAY'S SNAPSHOT (31-Dec-2026). For "yesterday" the generic page reads REPORTING.T_ST_MJ_GEN_CLR, the copy of
+ST-MJ-GEN-CLR stored every morning, instead of calculating: same report, plus columns this one does not have. Any
+doubt - other date, today's copy not there yet, a report edited since, a column missing - and it calculates as
+before (`from_snapshot`). The allocation columns are then the morning's, like the morning dumps, not the latest ARS run's. No variant-level snapshot exists (too big to build daily), so that page always calculates.
+VARIANT_EXPORT_SNAPSHOT=0 turns it off.
+
 SAVED LISTS live in APP_OPS.VARIANT_EXPORT_LIST / _ROW (GEN_EXPORT_LIST / _ROW for the generic page). A list's schedule is an ordinary Dump Scheduler row of
 kind `mis_report` with `exportListId` in its config - deliberately not a new kind: the Planning app shares the
 scheduler tables and fires every kind that is missing from its own list of MIS kinds.
@@ -56,19 +62,21 @@ SCHEMA = os.getenv("VARIANT_EXPORT_SCHEMA") or "V2RETAIL.APP_OPS"
 class Profile:
     """What differs between the Variant Art Export and the Gen Art Export page."""
 
-    def __init__(self, key, slug, view, page, table, sched_name, variants, sources):
+    def __init__(self, key, slug, view, page, table, sched_name, variants, sources, snap=None):
         self.key, self.slug, self.view, self.page = key, slug, view, page
         self.variants = variants                   # ARTICLE_NUMBER in the upload and the report; GEN_ART_NUMBER needed
         self.sources = sources                     # how many sources narrow() should find in the report
         self.t_list, self.t_row, self.seq = f"{SCHEMA}.{table}", f"{SCHEMA}.{table}_ROW", f"{SCHEMA}.SEQ_{table}"
         self.sched_name = sched_name
+        self.snap = snap                           # (report it is a copy of, its daily snapshot table) or None
 
     def __repr__(self):
         return f"Profile({self.key})"
 
 
 VAR = Profile("var", SLUG, VIEW, "Variant Art Export", "VARIANT_EXPORT_LIST", "VARIANT LIST", True, 3)
-GEN = Profile("gen", GEN_SLUG, "V2RETAIL.SILVER.VW_MIS_ST_MJ_GEN_CLR_RETAIL", "Gen Art Export", "GEN_EXPORT_LIST", "GEN LIST", False, 5)
+GEN = Profile("gen", GEN_SLUG, "V2RETAIL.SILVER.VW_MIS_ST_MJ_GEN_CLR_RETAIL", "Gen Art Export", "GEN_EXPORT_LIST", "GEN LIST", False, 5,
+              snap=("st-mj-gen-clr", "V2RETAIL.REPORTING.T_ST_MJ_GEN_CLR"))
 PROFILES = {VAR.slug: VAR, GEN.slug: GEN}
 
 
@@ -417,6 +425,41 @@ def unknown(keys) -> dict:
         {"st": r[0], "article": int(r[1]) if r[1] is not None else None, "gen": int(r[2]) if r[2] is not None else None, "clr": r[3], "why": r[4]} for r in rows[:100]]}
 
 
+# Add-on columns: they never change which rows a report has nor its other figures.
+_ADD_ONS = ("dtw_measures", "dctr_measures", "stmj_tr_measures")
+
+
+def from_snapshot(cur, M, defn, cols, as_of: str, p: Profile) -> str | None:
+    """SELECT of the report's own columns from today's stored copy, or None when it must be calculated."""
+    if not p.snap or (os.getenv("VARIANT_EXPORT_SNAPSHOT") or "1").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    slug, table = p.snap
+    today = _today()
+    if as_of != (today - dt.timedelta(days=1)).isoformat():
+        return None                                 # the copy of day D holds the figures as at D-1
+    try:
+        full = M._clean_def(M._load_def(cur, slug)["definition"])
+        if {k: v for k, v in full.items() if k not in _ADD_ONS} != {k: v for k, v in defn.items() if k not in _ADD_ONS}:
+            why = "the two reports differ"
+        else:
+            cur.execute(f"SELECT * FROM {table} LIMIT 0")
+            have = [d[0] for d in cur.description]
+            cur.execute(f"""SELECT COUNT(*), MIN(LOAD_TS) >= (SELECT MAX(UPDATED_AT)::TIMESTAMP_LTZ FROM {M.DEF_TBL}
+                              WHERE IS_DELETED = FALSE AND SLUG IN ('{slug}', '{p.slug}'))
+                              FROM {table} WHERE SNAPSHOT_DATE = '{today.isoformat()}'::DATE""")
+            n, newer = cur.fetchone()
+            missing = [c for c in cols if c not in have]
+            why = ("today's copy is not there yet" if not n else "a report was edited after the copy" if not newer
+                   else f"column {missing[0]} is not in it" if missing else "")
+    except Exception as e:  # noqa: BLE001 - never a reason to fail an export
+        why = str(getattr(e, "detail", None) or e).split("\n")[0][:200]
+    if why:
+        log.info("[variant-export] %s calculated, not read from %s: %s", p.slug, table, why)
+        return None
+    names = ", ".join('"' + c.replace('"', '""') + '"' for c in have if c in set(cols))   # the calculated file's order
+    return f"SELECT {names} FROM {table} WHERE SNAPSHOT_DATE = '{today.isoformat()}'::DATE"
+
+
 def run_export(keys, as_of: str, p: Profile = VAR):
     """(rows, a generator of CSV bytes) of the report as at `as_of`, for these keys only."""
     from .routes import sf_mis_report as M
@@ -428,7 +471,8 @@ def run_export(keys, as_of: str, p: Profile = VAR):
             defn = M._load_def(cur, p.slug)["definition"]
         except HTTPException:
             raise ExportError(404, f"The report {p.slug} was deleted or renamed in Report Builders.") from None
-        sql = M.build_sql(M._clean_def(defn), as_of, as_of)[0]
+        defn = M._clean_def(defn)
+        sql, _keys, cols = M.build_sql(defn, as_of, as_of)
         t = _key_table(cur, keys)
         by_store = all(k[0] for k in keys)
         if p.variants:
@@ -436,9 +480,13 @@ def run_export(keys, as_of: str, p: Profile = VAR):
             match, order = match_sql(t), "v.ST_CD, v.GEN_ART_NUMBER, v.ARTICLE_NUMBER"
         else:
             kc, gens = gen_keys(cur, t)
-            sql, hits = narrow(M.prune_moves(sql), t, by_store, gens)
-            sql, more = deep_narrow(cur, sql, t, by_store, gens, t)
-            hits += more
+            stored = from_snapshot(cur, M, defn, cols, as_of, p)
+            if stored:
+                sql, hits = stored, p.sources
+            else:
+                sql, hits = narrow(M.prune_moves(sql), t, by_store, gens)
+                sql, more = deep_narrow(cur, sql, t, by_store, gens, t)
+                hits += more
             match, order = gen_match_sql(kc), "v.ST_CD, v.GEN_ART_NUMBER, v.NEW_COLOR_CODE"
         if hits < p.sources:
             log.warning("[variant-export] only %d of %d sources narrowed - %s was edited, or the rows name no article: this run will be slow",
