@@ -17,6 +17,7 @@ import re
 from fastapi import APIRouter, Body, Depends
 from fastapi.responses import Response, StreamingResponse
 
+from .. import export_table as X
 from .. import variant_export as V
 from .http import ApiError
 from .security import require_permission
@@ -80,10 +81,11 @@ def make_router(p: V.Profile, mod: str) -> APIRouter:
         from . import dumps
         me, admin = _who(user), _is_admin(user)
         return {"lists": [{**r, "canEdit": admin or r.get("CREATED_BY") == me} for r in V.all_lists(p)], "view": p.view, "report": p.slug.upper(),
-                "roots": dumps._dump_roots(), "maxRows": V.MAX_ROWS, "canSchedule": "dump_sched:manage" in (user.get("permissions") or [])}
+                "roots": dumps._dump_roots(), "maxRows": V.MAX_ROWS,
+                "canSchedule": "dump_sched:manage" in (user.get("permissions") or [])}
 
     def _cut(k):
-        return list(k) if p.variants else [k[0], k[2], k[3]]
+        return list(k[:4]) if p.variants else [k[0], k[2], k[3]]
 
     @router.get("")
     @_api
@@ -94,8 +96,9 @@ def make_router(p: V.Profile, mod: str) -> APIRouter:
     @_api
     def check(body: dict = Body(...), user: dict = Depends(can_upload)):
         """What was read from the file, and which rows can never match (wrong article, colour, variant or store)."""
-        keys, dup = V.parse_upload(body, p)
-        return {**V.summary(keys), "duplicates": dup, **V.unknown(keys),
+        cells = V.read_rows(body)
+        keys, dup = V.parse_upload(body, p, cells)
+        return {**V.summary(keys), "duplicates": dup, "ignored": V.ignored_headings(cells, p)[:30], **V.unknown(keys, p),
                 "sample": [{"st": k[0], "article": k[1], "gen": k[2], "clr": k[3]} for k in keys[:5]]}
 
     @router.post("/download")
@@ -110,7 +113,7 @@ def make_router(p: V.Profile, mod: str) -> APIRouter:
             keys, name = V.parse_upload(body, p)[0], p.slug.upper()
         n, chunks = V.run_export(keys, as_of, p)
         if not n:
-            raise ApiError(404, f"No data for these {len(keys):,} row(s) as at {as_of}.")
+            raise ApiError(404, f"No C-ART records for these {len(keys):,} row(s) as at {as_of}.")
         stem = f"{_safe(name)}_{as_of}"
         if n > V.PART_ROWS:         # more than one Excel sheet: several files in one ZIP
             res = StreamingResponse(V.zip_parts(chunks, stem), media_type="application/zip",
@@ -119,6 +122,45 @@ def make_router(p: V.Profile, mod: str) -> APIRouter:
             res = _csv(f"{stem}.csv", chunks)
         res.headers["X-Row-Count"] = str(n)
         return res
+
+    # The table: its rows are the export's data, so it needs the export permission.
+    @router.post("/table/prepare")
+    @_api
+    def table_prepare(body: dict = Body(...), user: dict = Depends(can_export)):
+        """An upload ({file_b64, file_name} / {paste}) of the articles, plus the date."""
+        cells = V.read_rows(body)
+        keys, dup = V.parse_upload(body, p, cells)
+        return {**X.prepare(keys, V.resolve_date(body.get("date")), p), "duplicates": dup, "ignored": V.ignored_headings(cells, p)[:30]}
+
+    @router.get("/table/choices")
+    @_api
+    def table_choices(user: dict = Depends(can_export)):
+        return X.choices()
+
+    @router.post("/table/page")
+    @_api
+    def table_page(body: dict = Body(...), user: dict = Depends(can_export)):
+        return X.page(body.get("token"), V.resolve_date(body.get("asOf")), body.get("conds"), p, _int(body.get("page") or 1),
+                      _int(body.get("limit") or 100), body.get("sort"), bool(body.get("desc")))
+
+    @router.post("/table/values")
+    @_api
+    def table_values(body: dict = Body(...), user: dict = Depends(can_export)):
+        return X.values(body.get("token"), V.resolve_date(body.get("asOf")), body.get("column"), body.get("conds"), p)
+
+    @router.post("/table/export")
+    @_api
+    def table_export(body: dict = Body(...), user: dict = Depends(can_export)):
+        """The filtered rows: CSV (one workbook per 10 lakh rows, in a ZIP) or, when small enough, Excel."""
+        as_of = V.resolve_date(body.get("asOf"))
+        kind, a, chunks = X.export(body.get("token"), as_of, body.get("conds"), p, "xlsx" if body.get("format") == "xlsx" else "csv")
+        if kind == "xlsx":
+            return a
+        stem = f"{V.file_stem(p)}_{as_of}"
+        if a > V.PART_ROWS:
+            return StreamingResponse(V.zip_parts(chunks, stem), media_type="application/zip",
+                                     headers={"Content-Disposition": f'attachment; filename="{stem}.zip"'})
+        return _csv(f"{stem}.csv", chunks)
 
     @router.post("/lists", dependencies=[Depends(can_schedule)])
     @_api
@@ -165,8 +207,10 @@ def make_router(p: V.Profile, mod: str) -> APIRouter:
         row = V.get_list(_int(lid), p)
         f = io.StringIO()
         w = csv.writer(f)
-        w.writerow(heads)
-        w.writerows([["" if c is None else c for c in _cut(k)] for k in V.list_rows(row, p)])
+        keys = V.list_rows(row, p)
+        more = V.summary(keys)["filters"]
+        w.writerow(heads + more)
+        w.writerows([["" if c is None else c for c in _cut(k) + [dict(k[4]).get(m) for m in more if len(k) > 4]] for k in keys])
         return Response(f.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{_safe(row["NAME"])}_LIST.csv"'})
 
     return router

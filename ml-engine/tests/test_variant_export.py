@@ -23,13 +23,11 @@ class Upload(unittest.TestCase):
 
     def test_bad_rows_are_named_not_skipped(self):
         h = ["ST_CD", "ARTICLE_NUMBER", "GEN_ART_NUMBER", "CLR"]
-        for row, why in ((["", "", "121", ""], "row 2: CLR is missing"), (["", "", "", "WHT"], "GEN_ART_NUMBER is missing"),
+        for row, why in ((["", "", "12X", ""], "row 2: GEN_ART_NUMBER is not a number"),
                          (["", "1.21E+12", "121", "WHT"], "Excel shortened it"), (["H B", "", "121", "WHT"], "ST_CD")):
             with self.assertRaises(V.ExportError) as e:
                 V.parse_rows([h, row])
             self.assertIn(why, e.exception.message)
-        with self.assertRaises(V.ExportError):
-            V.parse_rows([["ST_CD", "GEN_ART_NUMBER"], ["HB05", "121"]])
 
     def test_paste_keeps_blank_first_cells_and_spaces_in_colours(self):
         self.assertEqual(V.parse_upload({"paste": "\t\t121\tDARK GREY\nHB05\t\t122\tWHT\n"})[0],
@@ -154,8 +152,7 @@ class GenLevel(unittest.TestCase):
         self.assertEqual(dup, 1)
         self.assertEqual(V.parse_rows([["121", "WHT"]], V.GEN)[0], [(None, None, 121, "WHT")])
         self.assertEqual(V.parse_rows([["HB05", "", "WHT"]], V.GEN)[0], [("HB05", None, None, "WHT")])
-        for rows, why in (([["ST_CD", "GEN_ART_NUMBER", "CLR"], ["HB05", "121", ""]], "CLR is missing"),
-                          ([["ST_CD", "GEN_ART_NUMBER"], ["HB05", "121"]], "heading CLR"),
+        for rows, why in (([["ST_CD", "GEN_ART_NUMBER", "CLR", "NOTE"], ["", "", "", "x"]], "row 2: every column this page uses is blank"),
                           ([["ST_CD", "ARTICLE_NUMBER", "GEN_ART_NUMBER", "CLR"], ["", "1", "121", "WHT"]], "generic article level"),
                           ([["CLR", "GEN_ART_NUMBER"], ["WHT", "1.21E+12"]], "Excel shortened it")):
             with self.assertRaises(V.ExportError) as e:
@@ -216,6 +213,115 @@ class Snapshot(unittest.TestCase):
             self.assertIsNone(self.ask(**kw), kw)
         with mock.patch.dict("os.environ", VARIANT_EXPORT_SNAPSHOT="0"):
             self.assertIsNone(self.ask())
+
+
+class MasterColumns(unittest.TestCase):
+    """31-Dec-2026: any store / product master column beside or instead of the main keys."""
+
+    def test_old_lists_stay_as_they_were(self):
+        for p, rows in ((V.GEN, [["CLR", "NOTE"], ["WHT", "x"]]), (V.VAR, [["GEN_ART", "CLR"], ["121", "WHT"]])):
+            keys, _ = V.parse_rows(rows, p)
+            self.assertEqual((len(keys[0]), V.is_filtered(keys)), (4, False))
+
+    def test_columns_by_any_usual_heading(self):
+        keys, dup = V.parse_rows([["Region", "Major Category", "mrp", "ST_CD", "REMARK"], ["r13", "l_jeans", 499.0, "", "a"],
+                                  ["R13", "L_JEANS", "499", None, "b"], [None, None, None, "hb05", None]], V.GEN)
+        self.assertEqual(keys, [(None, None, None, None, (("MAJ_CAT", "L_JEANS"), ("MRP", "499"), ("REG", "R13"))), ("HB05", None, None, None, ())])
+        self.assertEqual(dup, 1)
+        self.assertEqual(V.ignored_headings([["Region", "REMARK"], ["R13", "a"]], V.GEN), ["REMARK"])
+        self.assertEqual(V.summary(keys)["filters"], ["MAJ_CAT", "MRP", "REG"])
+        with self.assertRaises(V.ExportError) as e:
+            V.parse_rows([["REG", "REGION"], ["R1", "R2"]], V.GEN)
+        self.assertIn("both REG", e.exception.message)
+
+    def test_one_blank_colour_makes_the_whole_list_filtered(self):
+        keys, _ = V.parse_rows([["GEN_ART", "CLR"], ["121", "WHT"], ["122", ""]], V.GEN)
+        self.assertEqual({len(k) for k in keys}, {5})
+
+    def plan(self, rows, p=V.GEN):
+        from app import export_filters as F
+        self.cur = mock.Mock()
+        return F.Plan(self.cur, V.parse_rows(rows, p)[0], "K", p.variants)
+
+    def test_the_reports_own_column_is_compared_directly_others_through_the_master(self):
+        plan = self.plan([["MAJ_CAT", "STATE"], ["L_JEANS", "BIHAR"]])
+        sql = plan.match(["ST_CD", "MAJ_CAT"])
+        self.assertIn('v."MAJ_CAT"', sql)
+        self.assertIn("UPPER(TRIM(v.ST_CD))", sql)
+        self.assertNotIn("STATE", sql)
+        made = self.cur.execute.call_args[0][0]
+        self.assertIn("s.STATE = k.", made)
+
+    def test_reach_is_open_when_any_row_is(self):
+        self.assertEqual(self.plan([["MAJ_CAT", "ST_CD"], ["L_JEANS", ""], ["", "HB05"]]).reach(), (None, None))
+        self.assertEqual(self.plan([["MAJ_CAT", "ST_CD"], ["L_JEANS", "HB05"]]).reach(), ("K_ST", "K_GN"))
+        self.assertEqual(self.plan([["M_FIT", "ST_CD"], ["NA", "HB05"]]).reach(), ("K_ST", None))      # blank in the master
+
+    def test_saved_list_round_trip(self):
+        for rows in ([["REG", "MRP"], ["R13", "499"]], [["ST_CD", "CLR"], ["HB05", "WHT"]]):
+            keys, saved = V.parse_rows(rows, V.GEN)[0], []
+            with mock.patch.object(V.sfdb, "write_rows", side_effect=lambda t, c, r: saved.extend(dict(zip(c, x)) for x in r)):
+                V._write_rows(1, 1, keys, V.GEN)
+            with mock.patch.object(V.sfdb, "query", return_value=saved):
+                self.assertEqual(V.list_rows({"LIST_ID": 1, "VERSION": 1, "NAME": "X", "ROW_COUNT": len(keys)}, V.GEN), keys)
+
+    def test_heading_with_a_dash_is_the_main_column(self):
+        self.assertEqual(V.parse_rows([["GEN-ART", "St.Cd", "CLR"], ["121", "hb05", "wht"]], V.GEN)[0], [("HB05", None, 121, "WHT")])
+
+
+class Table(unittest.TestCase):
+    """31-Dec-2026: the table with column filters; the export holds exactly the rows on screen."""
+    COLS = [{"name": n} for n in ("REG", "MAJ_CAT", "S_Q")]
+
+    def test_filters_are_applied_or_refused_never_dropped(self):
+        from app import export_table as X
+        w = X.where(self.COLS, [{"col": "REG", "op": "in", "vals": ["R13", "R8"]}, {"col": "S_Q", "op": "gte", "v1": "10"}])
+        self.assertIn("REG", w)
+        self.assertIn(">= 10", w)
+        self.assertEqual(X.where(self.COLS, []), "")
+        for bad in ({"col": "NOPE", "op": "eq", "v1": "1"}, {"col": "REG", "op": "in", "vals": []}, {"col": "REG", "op": "what", "v1": "1"},
+                    {"col": "REG", "op": "in", "vals": [str(i) for i in range(501)]}, {}):
+            with self.assertRaises(V.ExportError):
+                X.where(self.COLS, [bad])
+
+    def test_only_cart_rows_or_nothing(self):
+        self.assertIn("IS NOT NULL", V.cart_rule(["ST_CD", V.GEN_CART], V.GEN))
+        with self.assertRaises(V.ExportError):          # without the column: refused, never every row
+            V.cart_rule(["ST_CD"], V.GEN)
+
+    def test_articles_without_a_cart_row_are_named(self):
+        from app import export_table as X
+        cur = mock.Mock()
+        cur.fetchall.side_effect = [[(None, None, 121, "A_MIX", None), (None, None, 122, "WHT", None)], [("A_MIX", "ASSORTED")]]
+        keys = [(None, None, 121, "A_MIX", ()), (None, None, 121, "ASSORTED", ()), (None, None, 122, None, ()), (None, None, 122, "RED", ()), (None, None, 9, None, ())]
+        self.assertEqual([k[2:4] for k in X._missing(cur, "T", keys, V.GEN)], [(122, "RED"), (9, None)])
+        cur.fetchall.side_effect = [[("HB05", 121001, 121, "A_MIX", "ASSORTED")]]
+        keys = [("HB05", None, 121, "ASSORTED"), ("HB06", None, 121, "A_MIX"), (None, 121001, 121, "A_MIX"), (None, 121002, 121, "A_MIX")]
+        self.assertEqual(X._missing(cur, "T", keys, V.VAR), [keys[1], keys[3]])
+
+    def test_a_bare_column_of_articles(self):
+        for p in (V.GEN, V.VAR):
+            self.assertEqual(V.parse_rows([["1210054449"], [1251058132.0]], p)[0], [(None, None, 1210054449, None, ()), (None, None, 1251058132, None, ())])
+
+    def test_source_takes_only_its_own_tokens(self):
+        from app import export_table as X
+        self.assertTrue(X.source("A" * 24, V.VAR).endswith(".MIS_SNAP_VX_VAR_" + "A" * 24))
+        for bad in ("", None, "x; DROP TABLE Y", "a" * 24, "A" * 23, "snap"):
+            with self.assertRaises(V.ExportError):
+                X.source(bad, V.VAR)
+
+
+class Choices(unittest.TestCase):
+    def test_the_filters_before_the_list_come_from_the_masters(self):
+        from app import export_table as X
+        cur = mock.Mock()
+        cur.fetchall.side_effect = [[("HB06", "R1"), ("HB05", "R1")], [("APP", "KIDS", "IG", "IG_SUIT")]]
+        conn = mock.Mock(cursor=mock.Mock(return_value=cur))
+        with mock.patch.object(X, "_connect", return_value=conn):
+            out = X.choices()
+        self.assertEqual(out["store"], {"columns": ["ST_CD", "REG"], "rows": [["HB05", "R1"], ["HB06", "R1"]]})
+        self.assertEqual(out["product"]["columns"], ["SEG", "DIV", "SUB_DIV", "MAJ_CAT"])
+        conn.close.assert_called_once()
 
 
 if __name__ == "__main__":

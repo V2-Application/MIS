@@ -35,3 +35,29 @@ Lists: `APP_OPS.GEN_EXPORT_LIST` and `_ROW` (created on first use). Schedules ar
 instead of 87 s for 2 articles. Allocation columns are the morning's. It calculates as before when the date is another
 one, today's copy is not there yet, one of the two reports was edited after the copy, or a column is missing.
 `VARIANT_EXPORT_SNAPSHOT=0` turns it off. Variant Art Export has no snapshot and always calculates.
+
+## Store and product master columns (31-Dec-2026, both export pages)
+
+Any store or product master column can be a heading of the upload (`app/export_filters.py`; the page lists them). Every
+column is optional, each row needs one value. Values in a row must all match; rows are added together. A column the
+report shows is compared with the report's own value, any other is looked up in the master. Dates and costs are not
+offered. Headings that are not a filter are named as "Not used". On the variant page a row without any product column
+may cover 10 stores at most. Lists with only the main keys run exactly as before. Saved rows keep the master columns
+in `EXTRA` (JSON) of the `_ROW` tables; the column is added the first time the page opens after deployment.
+
+## The page (redesigned 31-Dec-2026, both export pages)
+
+One flow: 1. the user gives generic articles + colours (any mix of divisions, pasted or a file; colour optional, ST_CD
+can be added), 2. filters their rows with dropdowns that hold only values of those articles, 3. downloads what is left.
+
+- C-ART records only (`variant_export.CART_ONLY`), also in scheduled files. The generic report has the status
+  (`E_NOW__C_ART_STATUS`); on the variant page it is joined in code (`base.cart_sql`) as the last column `C_ART_STATUS`.
+- `app/export_table.py`: `prepare` stores the list's rows in `MIS_SNAP.MIS_SNAP_VX_*` (dropped after about 36 h) and
+  names the articles without a row, with the reason. `page` / `values` filter that table, `export` downloads it.
+- Store, region, segment, division, sub division and major category can be chosen before the articles are given: their
+  values come from the masters (`/table/choices`) and apply when the rows arrive. The other filters need the rows.
+- A filter that cannot be applied is refused, never dropped.
+- Up to 50,000 rows: one .xlsx. Above: CSV. Above 10,00,000: one CSV workbook per 10,00,000, in a ZIP.
+- A list can have 2,00,000 lines (`MAX_ROWS`). Variant page: it can cover 1 crore stock lines (`MAX_VARIANT_ROWS`). A real
+  list of 71,909 lines = 15 lakh rows (generic, 1 minute) and 24 lakh (variant, about 2 minutes).
+- Needs the page's `upload` and `export` permissions. Scheduled lists do not use the filters of step 2.

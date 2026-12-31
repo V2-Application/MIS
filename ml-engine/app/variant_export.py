@@ -48,7 +48,7 @@ log = logging.getLogger("variant-export")
 SLUG = "st-mj-var-art-retail"
 VIEW = "V2RETAIL.SILVER.VW_MIS_ST_MJ_VAR_ART_RETAIL"
 GEN_SLUG = "st-mj-gen-clr-retail"
-MAX_ROWS = 50_000
+MAX_ROWS = 200_000             # lines in one list; what one list can really cover is export_filters.MAX_VARIANT_ROWS
 KIND = "mis_report"
 TZ = "Asia/Kolkata"
 DATE_RULES = ("yesterday", "last_month")
@@ -103,31 +103,63 @@ GEN_HDR = ("GEN_ART_NUMBER", "GENERIC_ARTICLE", "GENRIC_ARTICLE", "GENERIC_ARTIC
            "GEN_ARTICLE_NUMBER", "GEN_ART", "GEN_ART_NO", "GENERIC", "GENRIC")
 
 
+def _headings(first, p: Profile):
+    """({main key: column number}, {column number: master column}, [headings not used]) of a heading row."""
+    from . import export_filters as F
+    from .routes import sf_mis_report as M
+    hdr = [str(c if c is not None else "").strip().upper() for c in first]
+    hdr = [re.sub(r"[^A-Z0-9]+", "_", h).strip("_") for h in hdr]          # GEN-ART, Gen Art. = GEN_ART
+    main = {"s": M._hdr_idx(hdr, M._ST_HDR), "a": M._hdr_idx(hdr, ART_HDR), "g": M._hdr_idx(hdr, GEN_HDR), "c": M._hdr_idx(hdr, M._CLR_HDR)}
+    extra, ignored = {}, []
+    for i, h in enumerate(hdr):
+        if i in main.values() or not h:
+            continue
+        col = F.column(h)
+        if col and col in extra.values():
+            raise ExportError(400, f"Two columns are both {col} ({h}) - remove one.")
+        if col:
+            extra[i] = col
+        else:
+            ignored.append(h)
+    return main, extra, ignored
+
+
+def ignored_headings(rows, p: Profile = VAR) -> list[str]:
+    first = next((r for r in rows if r and any(str(c if c is not None else "").strip() for c in r)), [])
+    main, extra, ignored = _headings(first, p)
+    return ignored if extra or any(x is not None for x in main.values()) else []
+
+
 def parse_rows(rows, p: Profile = VAR) -> tuple[list[tuple], int]:
     """([(ST_CD|None, ARTICLE|None, GEN|None, CLR)], duplicates dropped) from a 2-D list.
 
-    Variant page: columns by header, else in the order ST_CD, ARTICLE_NUMBER, GEN_ART_NUMBER, CLR (or just GEN, CLR).
-    Generic page: ST_CD, GEN_ART_NUMBER, CLR (or GEN, CLR); ARTICLE is always None and GEN may be.
-    Nothing is skipped quietly: a row that cannot be used refuses the file, with its row number."""
-    if not p.variants:
-        return _parse_gen_rows(rows)
+    Columns by heading; without headings ST_CD, ARTICLE_NUMBER, GEN_ART_NUMBER, CLR on the variant page and ST_CD,
+    GEN_ART_NUMBER, CLR on the generic one (or just GEN, CLR). Any column can be blank as long as the row has a value.
+    When a row uses a master column (export_filters), or leaves out CLR (or GEN on the variant page), every row gets a
+    fifth part: its master columns. Nothing is skipped quietly: a row that cannot be used refuses the file."""
+    from . import export_filters as F
     from .routes import sf_mis_report as M
     src = [(n, list(r)) for n, r in enumerate(rows, 1) if r and any(str(c if c is not None else "").strip() for c in r)]
     if not src:
         return [], 0
-    hdr = [str(c if c is not None else "").strip().upper() for c in src[0][1]]
-    g, c = M._hdr_idx(hdr, GEN_HDR), M._hdr_idx(hdr, M._CLR_HDR)
-    s, a = M._hdr_idx(hdr, M._ST_HDR), M._hdr_idx(hdr, ART_HDR)
-    if any(x is not None for x in (g, c, s, a)):
-        if g is None or c is None:
-            raise ExportError(400, "The first row needs the headings GEN_ART_NUMBER and CLR (ST_CD and ARTICLE_NUMBER are optional).")
+    main, extra, _ignored = _headings(src[0][1], p)
+    if main["a"] is not None and not p.variants:
+        raise ExportError(400, "This page is at generic article level - remove the ARTICLE_NUMBER (variant) column, or use Variant Art Export.")
+    if extra or any(x is not None for x in main.values()):
         src = src[1:]
-    elif max(len(r) for _, r in src) == 2:
-        g, c = 0, 1
-    elif max(len(r) for _, r in src) >= 4:
-        s, a, g, c = 0, 1, 2, 3
     else:
-        raise ExportError(400, "Add a heading row: ST_CD, ARTICLE_NUMBER, GEN_ART_NUMBER, CLR.")
+        width = max(len(r) for _, r in src)
+        if width == 1 and all(M._gen_norm(r[0]) for _, r in src):
+            main.update(g=0)                 # a bare column of generic articles: every colour
+        elif width == 2:
+            main.update(g=0, c=1)
+        elif p.variants and width >= 4:
+            main.update(s=0, a=1, g=2, c=3)
+        elif not p.variants and width == 3:
+            main.update(s=0, g=1, c=2)
+        else:
+            raise ExportError(400, "Add a heading row: " + ("ST_CD, ARTICLE_NUMBER, GEN_ART_NUMBER, CLR." if p.variants else "ST_CD, GEN_ART_NUMBER, CLR.")
+                              + " Store master and product master columns can be added beside them.")
 
     def cell(r, i):
         v = r[i] if i is not None and i < len(r) else None
@@ -135,71 +167,36 @@ def parse_rows(rows, p: Profile = VAR) -> tuple[list[tuple], int]:
 
     out, bad = [], []
     for n, r in src:
-        raw_s, raw_a, raw_g, raw_c = cell(r, s), cell(r, a), cell(r, g), cell(r, c)
+        raw_s, raw_a, raw_g, raw_c = (cell(r, main[x]) for x in "sagc")
         st, art, gen, clr = M._st_norm(raw_s), M._gen_norm(raw_a), M._gen_norm(raw_g), M._clr_norm(raw_c)
-        why = ("GEN_ART_NUMBER is missing" if not raw_g else "GEN_ART_NUMBER is not a number" if not gen else
-               "CLR is missing" if not raw_c else "CLR is too long" if not clr else
+        more = tuple(sorted((c, v) for i, c in extra.items() if (v := F.value(cell(r, i)))))
+        why = ("GEN_ART_NUMBER is not a number" if raw_g and not gen else "CLR is too long" if raw_c and not clr else
                "ARTICLE_NUMBER is not a number" if raw_a and not art else
-               "ST_CD is not a store code" if raw_s and not st else None)
+               "ST_CD is not a store code" if raw_s and not st else
+               None if st or art or gen or clr or more else "every column this page uses is blank")
         if why:
             if re.search(r"\dE\+?\d", f"{raw_a} {raw_g}", re.I):
                 why += " (Excel shortened it, e.g. 1.21E+12: format the column as a number and save again)"
             bad.append(f"row {n}: {why}")
             continue
-        out.append((st, int(art) if art else None, int(gen), clr))
+        out.append((st, int(art) if art else None, int(gen) if gen else None, clr, more))
     if bad:
         raise ExportError(400, f"{len(bad)} row(s) cannot be used - " + "; ".join(bad[:5]) + ("; ..." if len(bad) > 5 else ""))
     uniq = list(dict.fromkeys(out))
     if len(uniq) > MAX_ROWS:
         raise ExportError(400, f"{len(uniq):,} rows - the limit is {MAX_ROWS:,}.")
-    return uniq, len(out) - len(uniq)
+    return _plain(uniq, p), len(out) - len(uniq)
 
 
-def _parse_gen_rows(rows) -> tuple[list[tuple], int]:
-    from .routes import sf_mis_report as M
-    src = [(n, list(r)) for n, r in enumerate(rows, 1) if r and any(str(c if c is not None else "").strip() for c in r)]
-    if not src:
-        return [], 0
-    hdr = [str(c if c is not None else "").strip().upper() for c in src[0][1]]
-    g, c, s = M._hdr_idx(hdr, GEN_HDR), M._hdr_idx(hdr, M._CLR_HDR), M._hdr_idx(hdr, M._ST_HDR)
-    if M._hdr_idx(hdr, ART_HDR) is not None:
-        raise ExportError(400, "This page is at generic article level - remove the ARTICLE_NUMBER (variant) column, or use Variant Art Export.")
-    if any(x is not None for x in (g, c, s)):
-        if c is None:
-            raise ExportError(400, "The first row needs the heading CLR (ST_CD and GEN_ART_NUMBER are optional).")
-        src = src[1:]
-    else:
-        width = max(len(r) for _, r in src)
-        if width == 2:
-            g, c = 0, 1
-        elif width == 3:
-            s, g, c = 0, 1, 2
-        else:
-            raise ExportError(400, "Add a heading row: ST_CD, GEN_ART_NUMBER, CLR.")
+def _plain(keys, p: Profile) -> list[tuple]:
+    """4-tuples when every row uses only the main keys, with those the page always needed; else as they are."""
+    if all(k[3] and not k[4] and (k[2] or not p.variants) for k in keys):
+        return [k[:4] for k in keys]
+    return keys
 
-    def cell(r, i):
-        v = r[i] if i is not None and i < len(r) else None
-        return "" if v is None else str(v).strip()
 
-    out, bad = [], []
-    for n, r in src:
-        raw_s, raw_g, raw_c = cell(r, s), cell(r, g), cell(r, c)
-        st, gen, clr = M._st_norm(raw_s), M._gen_norm(raw_g), M._clr_norm(raw_c)
-        why = ("CLR is missing" if not raw_c else "CLR is too long" if not clr else
-               "GEN_ART_NUMBER is not a number" if raw_g and not gen else
-               "ST_CD is not a store code" if raw_s and not st else None)
-        if why:
-            if re.search(r"\dE\+?\d", raw_g, re.I):
-                why += " (Excel shortened it, e.g. 1.21E+12: format the column as a number and save again)"
-            bad.append(f"row {n}: {why}")
-            continue
-        out.append((st, None, int(gen) if gen else None, clr))
-    if bad:
-        raise ExportError(400, f"{len(bad)} row(s) cannot be used - " + "; ".join(bad[:5]) + ("; ..." if len(bad) > 5 else ""))
-    uniq = list(dict.fromkeys(out))
-    if len(uniq) > MAX_ROWS:
-        raise ExportError(400, f"{len(uniq):,} rows - the limit is {MAX_ROWS:,}.")
-    return uniq, len(out) - len(uniq)
+def is_filtered(keys) -> bool:
+    return bool(keys) and len(keys[0]) > 4
 
 
 def _split_text(text: str) -> list[list[str]]:
@@ -210,8 +207,8 @@ def _split_text(text: str) -> list[list[str]]:
     return list(csv.reader(io.StringIO(text), delimiter=sep))
 
 
-def parse_upload(body: dict, p: Profile = VAR) -> tuple[list[tuple], int]:
-    """Rows from {file_b64, file_name} or {paste}."""
+def read_rows(body: dict) -> list:
+    """The cells of {file_b64, file_name} or {paste}."""
     import base64
     if body.get("file_b64"):
         try:
@@ -233,16 +230,21 @@ def parse_upload(body: dict, p: Profile = VAR) -> tuple[list[tuple], int]:
             rows = _split_text(raw.decode("utf-8-sig", errors="replace"))
     else:
         rows = _split_text(str(body.get("paste") or ""))
-    keys, dup = parse_rows(rows, p)
+    return rows
+
+
+def parse_upload(body: dict, p: Profile = VAR, rows=None) -> tuple[list[tuple], int]:
+    keys, dup = parse_rows(read_rows(body) if rows is None else rows, p)
     if not keys:
-        raise ExportError(400, "No rows found - upload a file or paste rows with " + ("GEN_ART_NUMBER and CLR." if p.variants else "CLR."))
+        raise ExportError(400, "No rows found - upload a file or paste rows with at least one filled column.")
     return keys, dup
 
 
 def summary(keys) -> dict:
     return {"rows": len(keys), "stores": len({k[0] for k in keys if k[0]}), "allStoreRows": sum(1 for k in keys if not k[0]),
             "articles": len({k[1] for k in keys if k[1]}), "generics": len({k[2] for k in keys if k[2]}),
-            "allGenericRows": sum(1 for k in keys if not k[2]), "colours": len({k[3] for k in keys})}
+            "allGenericRows": sum(1 for k in keys if not k[2]), "colours": len({k[3] for k in keys if k[3]}),
+            "allColourRows": sum(1 for k in keys if not k[3]), "filters": sorted({c for k in keys if len(k) > 4 for c, _v in k[4]})}
 
 
 # ── the date ─────────────────────────────────────────────────────────────────────────────────────
@@ -393,9 +395,27 @@ def _key_table(cur, keys) -> str:
     return t
 
 
-def unknown(keys) -> dict:
+def _unknown_filtered(keys, p: Profile, limit: int = 100) -> dict:
+    from . import export_filters as F
+    from .routes import mis_snapshot as SNAP
+    from .routes import sf_mis_report as M
+    conn = M.base._conn()
+    try:
+        plan = F.Plan(conn.cursor(), keys, f"{SNAP.SNAP_SCHEMA}.VX_KEYS_{uuid.uuid4().hex[:12].upper()}", p.variants)
+        why = plan.unmatched()
+        stores, gens = plan.reach()
+        found = {"foundStores": plan.count(stores), "foundGenerics": plan.count(gens)}
+    finally:
+        conn.close()
+    return {**found, "unknownCount": len(why), "unknown": [
+        {"st": keys[i][0], "article": keys[i][1], "gen": keys[i][2], "clr": keys[i][3], "filters": F.text(keys[i]), "why": w} for i, w in sorted(why.items())[:limit]]}
+
+
+def unknown(keys, p: Profile = VAR, limit: int = 100) -> dict:
     """Uploaded rows that cannot match anything: no such generic article + colour (+ variant), or store."""
     from .routes import sf_mis_report as M
+    if is_filtered(keys):
+        return _unknown_filtered(keys, p, limit)
     conn = M.base._conn()
     try:
         cur = conn.cursor()
@@ -422,7 +442,7 @@ def unknown(keys) -> dict:
     finally:
         conn.close()
     return {"unknownCount": len(rows), "unknown": [
-        {"st": r[0], "article": int(r[1]) if r[1] is not None else None, "gen": int(r[2]) if r[2] is not None else None, "clr": r[3], "why": r[4]} for r in rows[:100]]}
+        {"st": r[0], "article": int(r[1]) if r[1] is not None else None, "gen": int(r[2]) if r[2] is not None else None, "clr": r[3], "why": r[4]} for r in rows[:limit]]}
 
 
 # Add-on columns: they never change which rows a report has nor its other figures.
@@ -460,8 +480,59 @@ def from_snapshot(cur, M, defn, cols, as_of: str, p: Profile) -> str | None:
     return f"SELECT {names} FROM {table} WHERE SNAPSHOT_DATE = '{today.isoformat()}'::DATE"
 
 
-def run_export(keys, as_of: str, p: Profile = VAR):
-    """(rows, a generator of CSV bytes) of the report as at `as_of`, for these keys only."""
+def _variant_limit(cur, as_of: str, gens, stores) -> None:
+    from . import export_filters as F
+    size = 10 ** 9
+    if gens or stores:
+        cur.execute(f"SELECT COUNT(*) FROM V2RETAIL.BRONZE.DAY_WISE_ST_VAR_STOCK WHERE DT = '{as_of}'"
+                    + (f" AND GEN_ART_NUMBER IN (SELECT GEN FROM {gens})" if gens else "")
+                    + (f" AND ST_CD IN (SELECT ST FROM {stores})" if stores else ""))
+        size = int(cur.fetchone()[0])
+    if size > F.MAX_VARIANT_ROWS:
+        raise ExportError(400, f"These articles have {'too many' if size == 10 ** 9 else f'about {size:,}'} store + variant stock lines; one list can cover "
+                               f"about {F.MAX_VARIANT_ROWS:,}. Give the articles in two or more lists, or add a ST_CD column.")
+
+
+def _filtered(cur, M, defn, sql, cols, keys, as_of: str, p: Profile):
+    """run_export's (key table, sql, match, order, sources narrowed) for rows with master columns or without CLR."""
+    from . import export_filters as F
+    from .routes import mis_snapshot as SNAP
+    t = f"{SNAP.SNAP_SCHEMA}.VX_KEYS_{uuid.uuid4().hex[:12].upper()}"
+    plan = F.Plan(cur, keys, t, p.variants)
+    order = "v.ST_CD, v.GEN_ART_NUMBER, " + ("v.ARTICLE_NUMBER" if p.variants else "v.NEW_COLOR_CODE")
+    stored = from_snapshot(cur, M, defn, cols, as_of, p)
+    if stored:
+        return t, stored, plan.match(cols), order, p.sources
+    stores, gens = plan.reach()
+    if p.variants:                      # nothing stored at this level: refuse before an hour of calculating
+        _variant_limit(cur, as_of, gens, stores)
+    out, hits = narrow(M.prune_moves(sql), stores or t, bool(stores), gens)
+    if not p.variants:
+        out, more = deep_narrow(cur, out, stores or t, bool(stores), gens, t)
+        hits += more
+    return t, out, plan.match(cols), order, hits
+
+
+# Both pages hold C-ART records only (owner, 31-Dec-2026): table, downloads and scheduled files. The generic report
+# has the status itself; the variant one does not, so run_export joins it (alias ca) as the last column.
+GEN_CART = "E_NOW__C_ART_STATUS"
+CART_ONLY = {"var": "ca.C_ART_STATUS IS NOT NULL", "gen": f'v."{GEN_CART}" IS NOT NULL'}
+
+
+def cart_rule(cols, p: Profile) -> str:
+    if GEN_CART not in cols:             # never fall back to every row
+        raise ExportError(409, f"{p.slug.upper()} no longer has the C-ART STATUS column - add it back in Report Builders.")
+    return CART_ONLY[p.key]
+
+
+def file_stem(p: Profile) -> str:
+    return "VARIANT_ART" if p.variants else "GEN_ART"
+
+
+def run_export(keys, as_of: str, p: Profile = VAR, keep: str | None = None):
+    """(rows, a generator of CSV bytes) of the report as at `as_of`, for these keys only.
+    With `keep` the rows stay in that transient table instead and the second part is None (export_table.py).
+    Only C-ART rows are ever returned (CART_ONLY)."""
     from .routes import sf_mis_report as M
     conn = M.base._conn()
     try:
@@ -473,9 +544,15 @@ def run_export(keys, as_of: str, p: Profile = VAR):
             raise ExportError(404, f"The report {p.slug} was deleted or renamed in Report Builders.") from None
         defn = M._clean_def(defn)
         sql, _keys, cols = M.build_sql(defn, as_of, as_of)
-        t = _key_table(cur, keys)
+        if is_filtered(keys):
+            t, sql, match, order, hits = _filtered(cur, M, defn, sql, cols, keys, as_of, p)
+        else:
+            t = _key_table(cur, keys)
         by_store = all(k[0] for k in keys)
-        if p.variants:
+        if is_filtered(keys):
+            pass
+        elif p.variants:
+            _variant_limit(cur, as_of, t, t if by_store else None)
             sql, hits = narrow(M.prune_moves(sql), t, by_store)
             match, order = match_sql(t), "v.ST_CD, v.GEN_ART_NUMBER, v.ARTICLE_NUMBER"
         else:
@@ -492,9 +569,25 @@ def run_export(keys, as_of: str, p: Profile = VAR):
             log.warning("[variant-export] only %d of %d sources narrowed - %s was edited, or the rows name no article: this run will be slow",
                         hits, p.sources, p.slug)
         out = t.replace("VX_KEYS_", "VX_OUT_")
-        cur.execute(f"CREATE TEMPORARY TABLE {out} AS SELECT v.* FROM ({sql}) v WHERE {match} ORDER BY {order}")
+        more, join = "", ""
+        if p.variants:                   # one row per store + variant, so it can never repeat a row of the report
+            more = ", ca.C_ART_STATUS"
+            join = f" LEFT JOIN {M.base.cart_sql()} ca ON ca.ST_CD = UPPER(TRIM(v.ST_CD)) AND ca.ARTICLE_NUMBER = v.ARTICLE_NUMBER"
+            match = f"{match} AND {CART_ONLY[p.key]}"
+        else:
+            match = f"{match} AND {cart_rule(cols, p)}"
+        kind = "TEMPORARY TABLE"
+        if keep:
+            from .routes import mis_snapshot as SNAP
+            SNAP.ensure_schema(cur)
+            SNAP._cleanup(cur)
+            out, kind = keep, "TRANSIENT TABLE"
+        cur.execute(f"CREATE {kind} {out} {'DATA_RETENTION_TIME_IN_DAYS = 0 ' if keep else ''}AS SELECT v.*{more} FROM ({sql}) v{join} WHERE {match} ORDER BY {order}")
         cur.execute(f"SELECT COUNT(*) FROM {out}")
         n = int(cur.fetchone()[0])
+        if keep:
+            conn.close()
+            return n, None
         if not n:
             conn.close()
             return 0, iter(())
@@ -603,6 +696,10 @@ def ensure_tables(p: Profile = VAR) -> None:
             CREATED_BY VARCHAR(100), CREATED_AT TIMESTAMP_LTZ, UPDATED_BY VARCHAR(100), UPDATED_AT TIMESTAMP_LTZ)""")
         sfdb.execute(f"""CREATE TABLE IF NOT EXISTS {p.t_row} (LIST_ID NUMBER(38,0) NOT NULL, VERSION NUMBER(38,0) NOT NULL,
             ST_CD VARCHAR(20), ARTICLE_NUMBER NUMBER(38,0), GEN_ART_NUMBER NUMBER(38,0){' NOT NULL' if p.variants else ''}, CLR VARCHAR(60) NOT NULL)""")
+        # 31-Dec-2026: rows may leave out the article or colour and carry master columns (JSON) instead.
+        sfdb.execute(f"ALTER TABLE {p.t_row} ADD COLUMN IF NOT EXISTS EXTRA VARCHAR")
+        sfdb.execute(f"ALTER TABLE {p.t_row} ALTER COLUMN CLR DROP NOT NULL")
+        sfdb.execute(f"ALTER TABLE {p.t_row} ALTER COLUMN GEN_ART_NUMBER DROP NOT NULL")
         _ready.add(p.key)
 
 
@@ -615,13 +712,14 @@ def get_list(list_id: int, p: Profile = VAR) -> dict:
 
 
 def list_rows(row: dict, p: Profile = VAR) -> list[tuple]:
-    rs = sfdb.query(f"""SELECT ST_CD, ARTICLE_NUMBER, GEN_ART_NUMBER, CLR FROM {p.t_row} WHERE LIST_ID = @id AND VERSION = @v
-                        ORDER BY GEN_ART_NUMBER, CLR, ST_CD, ARTICLE_NUMBER""", {"id": row["LIST_ID"], "v": row["VERSION"]})
+    rs = sfdb.query(f"""SELECT ST_CD, ARTICLE_NUMBER, GEN_ART_NUMBER, CLR, EXTRA FROM {p.t_row} WHERE LIST_ID = @id AND VERSION = @v
+                        ORDER BY GEN_ART_NUMBER, CLR, ST_CD, ARTICLE_NUMBER, EXTRA""", {"id": row["LIST_ID"], "v": row["VERSION"]})
     keys = [(r["ST_CD"], int(r["ARTICLE_NUMBER"]) if r["ARTICLE_NUMBER"] is not None else None,
-             int(r["GEN_ART_NUMBER"]) if r["GEN_ART_NUMBER"] is not None else None, r["CLR"]) for r in rs]
+             int(r["GEN_ART_NUMBER"]) if r["GEN_ART_NUMBER"] is not None else None, r["CLR"],
+             tuple((c, v) for c, v in json.loads(r["EXTRA"] or "[]"))) for r in rs]
     if len(keys) != int(row["ROW_COUNT"]):
         raise ExportError(409, f"List {row['NAME']} has {len(keys)} of its {row['ROW_COUNT']} rows - upload the file again.")
-    return keys
+    return _plain(keys, p)
 
 
 def _clean_name(name) -> str:
@@ -632,8 +730,8 @@ def _clean_name(name) -> str:
 
 
 def _write_rows(list_id, version, keys, p: Profile = VAR) -> None:
-    sfdb.write_rows(p.t_row, ["LIST_ID", "VERSION", "ST_CD", "ARTICLE_NUMBER", "GEN_ART_NUMBER", "CLR"],
-                    ((list_id, version, *k) for k in keys))
+    sfdb.write_rows(p.t_row, ["LIST_ID", "VERSION", "ST_CD", "ARTICLE_NUMBER", "GEN_ART_NUMBER", "CLR", "EXTRA"],
+                    ((list_id, version, *k[:4], json.dumps(k[4]) if len(k) > 4 and k[4] else None) for k in keys))
 
 
 def create_list(name, file_name, keys, who, p: Profile = VAR) -> int:

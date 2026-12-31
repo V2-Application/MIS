@@ -1,24 +1,21 @@
-/* Variant Art Export: upload generic article + colour (store and variant optional) and get only those rows of
- * ST-MJ-VAR-ART-RETAIL - as a download now, or as a file written to a folder on a schedule.
- * Gen Art Export (18-Dec-2026, GenArtExport.jsx) is the same page one level up: colour needed, store and generic
- * article optional, rows of ST-MJ-GEN-CLR-RETAIL. Only `KINDS` differs.
- * A saved list's schedule is a Dump Scheduler job, so it also shows there. Backend: app/api/variant_export.py. */
-import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CalendarClock, CheckCircle2, Download, FileDown, FileUp, Loader2, Play, RefreshCw, Trash2, Upload, X } from 'lucide-react';
+/* Gen Art Export and Variant Art Export (redesigned 31-Dec-2026): 1. give generic articles + colours, 2. filter their
+ * C-ART rows, 3. download them - a second workbook and so on when Excel's limit is reached. The two pages are the same;
+ * only `KINDS` differs. A list can also be saved with a schedule (a Dump Scheduler job), in the closed part at the end.
+ * Backend: ml-engine app/api/variant_export.py. */
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, CalendarClock, CheckCircle2, Download, FileDown, FileUp, Loader2, Play, RefreshCw, Trash2, Upload } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { runDumpScheduleNow } from '../services/api';
 import { variantApi, genApi } from '../services/variantExportApi';
 import { pageCan, pageDenyTitle } from '../services/permGate';
 import { apiError } from '../lib/apiError';
 import { describeCron, fmt } from '../lib/dumpSchedule';
+import ExportTable, { Step, btn, main, num } from '../components/ExportTable';
 import ScheduleDialog, { lbl, inp } from '../components/schedule/ScheduleDialog';
 
-const btn = 'inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50';
-const main = 'inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50';
 const icon = 'p-1.5 rounded-lg disabled:opacity-40';
-const num = (n) => Number(n || 0).toLocaleString('en-IN');
 const FOLDER = '\\\\mis\\01-MIS\\SnowFlake\\09-MR-ST-ARTICLE';
-const DATES = [['yesterday', 'Yesterday'], ['last_month', 'Last day of previous month (same as the view)']];
+const DATES = [['yesterday', 'Yesterday'], ['last_month', 'Last day of previous month']];
 const BUSY = new Set(['RUNNING', 'QUEUED']);
 const TONE = { DONE: 'bg-green-100 text-green-700', FAILED: 'bg-red-100 text-red-700', RUNNING: 'bg-blue-100 text-blue-700', QUEUED: 'bg-amber-100 text-amber-700' };
 
@@ -47,45 +44,29 @@ async function blobError(e, what) {
 }
 
 const KINDS = {
-  var: {
-    api: variantApi, title: 'Variant Art Export', report: 'ST-MJ-VAR-ART-RETAIL', variants: true, file: 'VARIANT_ART',
-    lead: 'Upload generic article + colour',
-    template: 'ST_CD,ARTICLE_NUMBER,GEN_ART_NUMBER,CLR\r\nHB05,1210054449001,1210054449,A_MIX\r\nHB05,,1210054449,A_MIX\r\n,,1210054449,A_MIX\r\n',
-    paste: '…or paste from Excel: ST_CD, ARTICLE_NUMBER, GEN_ART_NUMBER, CLR',
-    rule: <><b>GEN_ART_NUMBER</b> and <b>CLR</b> are needed on every row. <b>ST_CD</b> is optional (blank = all stores), <b>ARTICLE_NUMBER</b> (variant) is
-      optional (blank = all its variants). CLR can be the code (A_MIX) or the name (ASSORTED).</>,
-  },
-  gen: {
-    api: genApi, title: 'Gen Art Export', report: 'ST-MJ-GEN-CLR-RETAIL', variants: false, file: 'GEN_ART',
-    lead: 'Upload colour (store and generic article optional)',
-    template: 'ST_CD,GEN_ART_NUMBER,CLR\r\nHB05,1241093127,A_MIX\r\n,1241093127,A_MIX\r\nHB05,,WHT\r\n',
-    paste: '…or paste from Excel: ST_CD, GEN_ART_NUMBER, CLR',
-    rule: <><b>CLR</b> is needed on every row: the code (A_MIX) or the name (ASSORTED MIX). <b>ST_CD</b> is optional (blank = all stores),
-      <b> GEN_ART_NUMBER</b> is optional (blank = every generic article in that colour - a big file without a store).</>,
-  },
+  var: { api: variantApi, title: 'Variant Art Export', file: 'VARIANT_ART', level: 'one row per store and variant (size)', time: 'usually half a minute to two minutes' },
+  gen: { api: genApi, title: 'Gen Art Export', file: 'GEN_ART', level: 'one row per store, generic article and colour', time: 'usually 15 to 30 seconds' },
 };
+const TEMPLATE = 'GEN_ART_NUMBER,CLR\r\n1241093127,A_MIX\r\n1210054449,WHT\r\n';
 
-/* What the server read from the file, and the rows that can never match. */
-function CheckResult({ c, k }) {
+/* What became of the list: how many articles have C-ART rows, and which do not. */
+function ListResult({ d, file }) {
+  const missing = () => saveBlob(new Blob([`GEN_ART_NUMBER,CLR,ST_CD,ARTICLE_NUMBER,REASON\r\n${d.missing.map(m => [m.gen, m.clr, m.st, m.article, m.why].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n')}\r\n`],
+    { type: 'text/csv' }), `${file}_NOT_FOUND.csv`);
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-700">
-        <span className="flex items-center gap-1 font-semibold text-green-700"><CheckCircle2 size={14} /> {num(c.rows)} rows read</span>
-        <span>{num(c.generics)} generic articles</span><span>{num(c.colours)} colours</span>
-        {k.variants ? <span>{c.articles ? `${num(c.articles)} variants named` : 'all variants'}</span>
-          : c.allGenericRows > 0 && <span>{num(c.allGenericRows)} rows for every article in the colour</span>}
-        <span>{c.stores ? `${num(c.stores)} stores` : 'all stores'}{c.stores && c.allStoreRows ? ` + ${num(c.allStoreRows)} rows for all stores` : ''}</span>
-        {c.duplicates > 0 && <span className="text-gray-500">{num(c.duplicates)} repeated rows ignored</span>}
-      </div>
-      {c.unknownCount > 0 && (
-        <details className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-          <summary className="cursor-pointer font-semibold"><AlertTriangle size={13} className="mr-1 inline" />{num(c.unknownCount)} row(s) will give no data - click to see why</summary>
-          <div className="mt-2 max-h-48 overflow-auto"><table className="w-full"><tbody>
-            {c.unknown.map((u, i) => (
-              <tr key={i} className="border-t border-amber-200"><td className="pr-3">{u.st || 'all stores'}</td>{k.variants && <td className="pr-3">{u.article || 'all variants'}</td>}
-                <td className="pr-3">{u.gen || 'all articles'}</td><td className="pr-3">{u.clr}</td><td>{u.why}</td></tr>
-            ))}
-          </tbody></table>{c.unknownCount > c.unknown.length && <p className="mt-1">… and {num(c.unknownCount - c.unknown.length)} more</p>}</div>
+    <div className="space-y-2 text-xs">
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-gray-50 px-3 py-2 text-gray-700">
+        <span className="flex items-center gap-1 font-semibold text-green-700"><CheckCircle2 size={14} /> {d.named ? `${num(d.found)} of ${num(d.named)} articles have C-ART data` : `${num(d.given)} rows read`}</span>
+        <span><b>{num(d.total)}</b> rows, as at {d.asOf}</span>
+        {d.duplicates > 0 && <span className="text-gray-500">{num(d.duplicates)} repeated lines ignored</span>}</p>
+      {d.ignored?.length > 0 && <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900"><AlertTriangle size={13} className="mr-1 inline" />Columns of your file that were not used: <b>{d.ignored.join(', ')}</b></p>}
+      {d.missingCount > 0 && (
+        <details className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+          <summary className="cursor-pointer font-semibold"><AlertTriangle size={13} className="mr-1 inline" />{num(d.missingCount)} article(s) are not in the result - see why</summary>
+          <button type="button" className="mt-2 inline-flex items-center gap-1 font-medium underline" onClick={missing}><Download size={12} /> Download this list</button>
+          <div className="mt-1 max-h-48 overflow-auto"><table className="w-full"><tbody>{d.missing.slice(0, 200).map((m, i) => (
+            <tr key={i} className="border-t border-amber-200"><td className="pr-3">{m.gen || m.article}</td><td className="pr-3">{m.clr || 'all colours'}</td><td className="pr-3">{m.st || 'all stores'}</td><td>{m.why}</td></tr>))}</tbody></table>
+            {d.missingCount > 200 && <p className="mt-1">The first 200 are shown{d.missingCount > d.missing.length ? `; the download has the first ${num(d.missing.length)}` : '; the download has all'}.</p>}</div>
         </details>
       )}
     </div>
@@ -128,12 +109,17 @@ export default function VariantArtExport({ kind = 'var' }) {
   const k = KINDS[kind];
   const [home, setHome] = useState(null);
   const [loadErr, setLoadErr] = useState('');
-  const [file, setFile] = useState(null);
+  const [fileName, setFileName] = useState('');
   const [paste, setPaste] = useState('');
-  const [payload, setPayload] = useState(null);     // what was checked, and what is exported or saved
-  const [checked, setChecked] = useState(null);
+  const [body, setBody] = useState(null);          // the list as sent: a file or pasted text
+  const [result, setResult] = useState(null);      // the server's answer for `body` and the date
+  const [getting, setGetting] = useState(false);
+  const [getErr, setGetErr] = useState('');
   const [date, setDate] = useState('yesterday');
   const [day, setDay] = useState('');
+  const asAt = date === 'pick' ? day : date;
+  const [conds, setConds] = useState({});          // the filters: kept when the list or the date changes
+  const run = useRef(0);
   const [busy, setBusy] = useState('');
   const [dialog, setDialog] = useState(null);       // {list: null | row}
   const [sure, setSure] = useState(null);
@@ -147,16 +133,21 @@ export default function VariantArtExport({ kind = 'var' }) {
     return () => clearInterval(t);
   }, [running, load]);
 
-  const reset = () => { setPayload(null); setChecked(null); };
-  async function check(f, text) {
-    reset();
-    setBusy('check');
-    try {
-      const body = f ? { file_b64: await readB64(f), file_name: f.name } : { paste: text };
-      const { data } = await k.api.check(body);
-      setPayload(body); setChecked(data);
-    } catch (e) { toast.error(apiError(e, 'Check'), { duration: 10000 }); } finally { setBusy(''); }
+  // The list or the date changed: get the rows again. Only the newest answer is shown.
+  useEffect(() => {
+    const me = ++run.current;
+    setResult(null); setGetErr('');
+    if (!body || !asAt) { setGetting(false); return undefined; }
+    setGetting(true);
+    k.api.tablePrepare({ ...body, date: asAt }).then(({ data }) => { if (me === run.current) setResult(data); })
+      .catch(e => { if (me === run.current) setGetErr(apiError(e, 'List')); }).finally(() => { if (me === run.current) setGetting(false); });
+    return () => { run.current += 1; };
+  }, [body, asAt, k]);
+  async function pickFile(f) {
+    try { const b = { file_b64: await readB64(f), file_name: f.name }; setFileName(f.name); setPaste(''); setBody(b); }
+    catch { toast.error('Could not read the file'); }
   }
+  const clear = () => { setBody(null); setFileName(''); setPaste(''); };
   async function download(body, key, label) {
     if (body.date === '') { toast.error('Pick a date'); return; }
     setBusy(key);
@@ -166,6 +157,16 @@ export default function VariantArtExport({ kind = 'var' }) {
       const n = nameOf(r, `${k.file}.csv`);
       saveBlob(r.data, n);
       toast.success(n.endsWith('.zip') ? `Downloaded ${n}: more rows than one Excel sheet holds, so it has several files` : `Downloaded ${n}`, { id: t, duration: 6000 });
+    } catch (e) { toast.error(await blobError(e, 'Export'), { id: t, duration: 10000 }); } finally { setBusy(''); }
+  }
+  async function exportTable(body, format, rows) {
+    setBusy(`t${format}`);
+    const t = toast.loading(`Exporting ${num(rows)} rows…`);
+    try {
+      const r = await k.api.tableExport({ ...body, format });
+      const n = nameOf(r, `${k.file}.csv`);
+      saveBlob(r.data, n);
+      toast.success(n.endsWith('.zip') ? `Downloaded ${n}: open it, each file inside is a workbook` : `Downloaded ${n}`, { id: t, duration: 6000 });
     } catch (e) { toast.error(await blobError(e, 'Export'), { id: t, duration: 10000 }); } finally { setBusy(''); }
   }
   async function replaceFile(l, f) {
@@ -190,59 +191,55 @@ export default function VariantArtExport({ kind = 'var' }) {
     catch (e) { toast.error(apiError(e, 'Delete')); } finally { setBusy(''); }
   }
 
-  const up = pageCan('upload'), ex = pageCan('export');
+  const up = pageCan('upload'), ex = pageCan('export'), can = up && ex;
   return (
-    <div className="mx-auto max-w-[1200px] space-y-4 p-4">
-      <div>
-        <h1 className="flex items-center gap-2 text-[15px] font-bold text-gray-800"><FileUp size={18} className="text-blue-700" /> {k.title}</h1>
-        <p className="mt-1 text-xs text-gray-600">{k.lead} and get only those rows of <b>{k.report}</b>, every column. Download them now, or
-          save the list and have the file written to a folder on a schedule.</p>
-      </div>
-
-      <section className="space-y-3 rounded-xl border border-gray-200 bg-white p-4">
-        <div className="flex items-center justify-between"><h2 className="text-[13px] font-semibold text-gray-800">1. Upload the list</h2>
-          <button type="button" onClick={() => saveBlob(new Blob([k.template], { type: 'text/csv' }), `${k.file}_TEMPLATE.csv`)} className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline"><Download size={12} /> Template</button></div>
-        <div className="grid gap-3 md:grid-cols-2">
-          <label title={up ? undefined : pageDenyTitle('upload')} className={`flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-gray-300 px-3 py-6 text-sm text-gray-600 hover:border-blue-500 ${up ? '' : 'pointer-events-none opacity-50'}`}>
-            <Upload size={16} className="shrink-0 text-blue-700" /><span className="truncate">{file ? file.name : 'Choose an Excel (.xlsx), CSV or text file'}</span>
-            <input type="file" accept=".xlsx,.xlsm,.csv,.txt" className="hidden" disabled={!up || !!busy}
-              onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) { setFile(f); setPaste(''); check(f); } }} />
-            {file && <button type="button" aria-label="Clear file" onClick={e => { e.preventDefault(); setFile(null); reset(); }} className="ml-auto text-gray-400 hover:text-red-600"><X size={14} /></button>}
-          </label>
-          <div>
-            <textarea value={paste} rows={3} disabled={!up} onChange={e => { setPaste(e.target.value); setFile(null); reset(); }} aria-label="Paste rows"
-              placeholder={k.paste} className={`${inp} font-mono text-xs`} />
-            {paste.trim() && !checked && <button type="button" onClick={() => check(null, paste)} disabled={!!busy} className={`${btn} mt-1`}>Check pasted rows</button>}
-          </div>
+    <div className="mx-auto w-full min-w-0 max-w-[1500px] space-y-4 p-4">
+      <div className="flex flex-wrap items-end gap-3">
+        <div>
+          <h1 className="flex items-center gap-2 text-[15px] font-bold text-gray-800"><FileUp size={18} className="text-blue-700" /> {k.title}</h1>
+          <p className="mt-1 text-xs text-gray-600">Give your articles, filter, download. <b>C-ART records only</b>, {k.level}.</p>
         </div>
-        <p className="text-[11px] text-gray-500">{k.rule} Up to {num(home?.maxRows || 50000)} rows.</p>
-        {busy === 'check' && <p className="flex items-center gap-2 text-xs text-gray-600"><Loader2 size={14} className="animate-spin" /> Checking the rows against the masters…</p>}
-        {checked && <CheckResult c={checked} k={k} />}
-      </section>
-
-      <section className="space-y-3 rounded-xl border border-gray-200 bg-white p-4">
-        <h2 className="text-[13px] font-semibold text-gray-800">2. Get the data</h2>
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="text-xs text-gray-600"><span className={lbl}>Data as at</span>
+        <div className="ml-auto flex items-end gap-2">
+          <label><span className={lbl}>Data as at</span>
             <select value={date} onChange={e => setDate(e.target.value)} className={inp}>
               {[...DATES, ['pick', 'Pick a date']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
           {date === 'pick' && <label><span className={lbl}>Date</span><input type="date" value={day} onChange={e => setDay(e.target.value)} className={inp} /></label>}
-          <button type="button" className={main} disabled={!payload || !!busy || !ex} title={ex ? undefined : pageDenyTitle('export')}
-            onClick={() => download({ ...payload, date: date === 'pick' ? day : date }, 'dl', 'Uploaded list')}>
-            {busy === 'dl' ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />} Export now</button>
-          <button type="button" className={btn} disabled={!payload || !!busy || !up || !home?.canSchedule} onClick={() => setDialog({ list: null })}
-            title={home && !home.canSchedule ? 'You need the Dump Scheduler manage permission' : undefined}><CalendarClock size={14} /> Save and schedule to a folder</button>
-          <span className="w-full text-[11px] text-gray-500 order-last">More than 10,00,000 rows come as several files that each open in Excel: in one ZIP when downloaded, side by side in the folder when scheduled.</span>
-          {!payload && <span className="pb-1.5 text-xs text-gray-400">Upload a list first</span>}
         </div>
-      </section>
+      </div>
 
-      <section className="rounded-xl border border-gray-200 bg-white">
-        <div className="flex items-center justify-between px-4 py-3"><h2 className="text-[13px] font-semibold text-gray-800">Scheduled lists</h2>
-          <button type="button" onClick={load} className={btn}><RefreshCw size={13} /> Refresh</button></div>
+      <Step n={1} title="Your articles" right={<>
+        {body && <button type="button" className={btn} onClick={clear}>New list</button>}
+        <button type="button" onClick={() => saveBlob(new Blob([TEMPLATE], { type: 'text/csv' }), `${k.file}_TEMPLATE.csv`)} className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline"><Download size={12} /> Template</button></>}>
+        {!can && <p className="text-xs text-amber-800">{pageDenyTitle(up ? 'export' : 'upload')}</p>}
+        <div className="grid gap-3 md:grid-cols-2">
+          <div>
+            <textarea value={paste} rows={5} disabled={!can} onChange={e => { setPaste(e.target.value); setFileName(''); setBody(null); }} aria-label="Paste generic article and colour"
+              placeholder={'Paste two columns from Excel: generic article and colour\n1241093127\tA_MIX\n1210054449\tWHT'} className={`${inp} font-mono text-xs`} />
+            <button type="button" className={`${main} mt-1`} disabled={!can || !paste.trim() || getting || !!body} onClick={() => setBody({ paste })}>Get data</button>
+          </div>
+          <label title={can ? undefined : pageDenyTitle(up ? 'export' : 'upload')} className={`flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-gray-300 px-3 py-6 text-xs text-gray-600 hover:border-blue-500 ${can ? '' : 'pointer-events-none opacity-50'}`}>
+            <Upload size={16} className="shrink-0 text-blue-700" /><span className="truncate">{fileName || 'or choose an Excel (.xlsx) or CSV file'}</span>
+            <input type="file" accept=".xlsx,.xlsm,.csv,.txt" className="hidden" disabled={!can} onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) pickFile(f); }} />
+          </label>
+        </div>
+        <p className="text-[11px] text-gray-500">Any mix of divisions, up to {num(home?.maxRows || 200000)} lines. Leave the colour empty for all colours of an article. A ST_CD column can be added to limit the stores.</p>
+        {getting && <p className="flex items-center gap-2 text-xs text-gray-600" role="status"><Loader2 size={14} className="animate-spin" /> Getting the C-ART rows of your articles, {k.time}…</p>}
+        {getErr && <p className="text-xs text-red-700" role="alert">{getErr}</p>}
+        {result && <ListResult d={result} file={k.file} />}
+      </Step>
+
+      <ExportTable key={result?.total ? result.token : 'none'} api={k.api} data={result?.total ? result : null} conds={conds} setConds={setConds} busy={busy} onExport={exportTable} />
+
+      <details className="rounded-xl border border-gray-200 bg-white">
+        <summary className="cursor-pointer px-4 py-3 text-[13px] font-semibold text-gray-800">Daily file to a folder (optional){home?.lists?.length ? ` · ${home.lists.length} saved` : ''}</summary>
+        <div className="flex flex-wrap items-center gap-2 px-4 pb-3">
+          <p className="text-xs text-gray-600">Saves the list above and writes its C-ART rows to a folder on a schedule. The filters of step 2 are not part of it.</p>
+          <span className="ml-auto flex gap-2"><button type="button" className={btn} disabled={!result || !!busy || !up || !home?.canSchedule} onClick={() => setDialog({ list: null })}
+            title={home && !home.canSchedule ? 'You need the Dump Scheduler manage permission' : result ? undefined : 'Give your articles first'}><CalendarClock size={14} /> Save and schedule this list</button>
+            <button type="button" onClick={load} className={btn}><RefreshCw size={13} /> Refresh</button></span></div>
         {loadErr && <p className="px-4 pb-3 text-xs text-red-700">{loadErr}</p>}
         {!home && !loadErr && <p className="px-4 pb-4 text-xs text-gray-500"><Loader2 size={13} className="mr-1 inline animate-spin" />Loading…</p>}
-        {home && !home.lists.length && <p className="px-4 pb-4 text-xs text-gray-500">None yet. Upload a list above and choose &ldquo;Save and schedule to a folder&rdquo;.</p>}
+        {home && !home.lists.length && <p className="px-4 pb-4 text-xs text-gray-500">No saved lists.</p>}
         {home?.lists.length > 0 && (
           <div className="overflow-x-auto"><table className="w-full text-left text-xs">
             <thead className="bg-gray-50 text-[11px] text-gray-500"><tr>{['List', 'Folder', 'Schedule', 'Last run', 'Actions'].map(h => <th key={h} className="px-4 py-2 font-semibold">{h}</th>)}</tr></thead>
@@ -252,7 +249,7 @@ export default function VariantArtExport({ kind = 'var' }) {
               return (
                 <tr key={id} className="border-t border-gray-100 align-top">
                   <td className="px-4 py-2"><div className="font-semibold text-gray-800">{l.NAME}</div>
-                    <div className="text-[11px] text-gray-500">{num(l.ROW_COUNT)} rows · {num(l.GEN_COUNT)} articles · {l.STORE_COUNT ? `${num(l.STORE_COUNT)} stores` : 'all stores'}</div>
+                    <div className="text-[11px] text-gray-500">{num(l.ROW_COUNT)} rows{l.GEN_COUNT ? ` · ${num(l.GEN_COUNT)} articles` : ''}{l.STORE_COUNT ? ` · ${num(l.STORE_COUNT)} stores` : ''}</div>
                     <div className="text-[11px] text-gray-400">{l.UPDATED_BY} · {fmt(l.UPDATED_AT)}</div></td>
                   <td className="max-w-[260px] break-all px-4 py-2 font-mono text-[11px] text-gray-600">{s?.base || '—'}</td>
                   <td className="px-4 py-2 text-gray-700">{s ? <>{describeCron(s.CRON_EXPR, s.RUN_ONCE)}
@@ -275,9 +272,9 @@ export default function VariantArtExport({ kind = 'var' }) {
               );
             })}</tbody></table></div>
         )}
-      </section>
+      </details>
 
-      {dialog && <ListSchedule k={k} list={dialog.list} roots={home?.roots || []} canEdit={!!home?.canSchedule} payload={payload} onClose={() => setDialog(null)} onDone={setHome} />}
+      {dialog && <ListSchedule k={k} list={dialog.list} roots={home?.roots || []} canEdit={!!home?.canSchedule} payload={body} onClose={() => setDialog(null)} onDone={setHome} />}
     </div>
   );
 }

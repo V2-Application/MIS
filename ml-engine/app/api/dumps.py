@@ -3491,7 +3491,7 @@ def _run_variant_export(job_id, *, list_id, base, dateRule, waitMinutes, slug=No
     job["current"] = f"{row['NAME']}: {locale(len(keys))} uploaded row(s) as at {as_of}"
     n, chunks = VX.run_export(keys, as_of, p)
     if not n:
-        raise Exception(f"No data for the {locale(len(keys))} row(s) of list {row['NAME']} as at {as_of} - nothing was written")
+        raise Exception(f"No C-ART records for the {locale(len(keys))} row(s) of list {row['NAME']} as at {as_of} - nothing was written")
 
     stem = os.path.join(out_dir, f"{file_head(job, mis_safe(row['NAME']))}_{as_of}")
     paths = write_csv_parts(job, stem, n, chunks)
